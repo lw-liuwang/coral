@@ -6,15 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"coral/internal/coral"
+	appruntime "coral/internal/runtime"
 )
 
 func run() error {
@@ -44,38 +42,21 @@ func run() error {
 			return err
 		}
 	}
-	app, err := coral.NewApp(config)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *stdio {
+		app, err := coral.NewApp(config)
+		if err != nil {
+			return err
+		}
 		return app.RunStdio(ctx)
 	}
-	listen := *address
-	if listen == "" {
-		listen = net.JoinHostPort(config.Server.Host, fmt.Sprint(config.Server.Port))
-	}
-	listener, err := net.Listen("tcp", listen)
+	server, err := appruntime.Start(config, *address)
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: app, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 * 1024}
-	fmt.Printf("coral: http://%s\nMCP: http://%s/mcp\n", listener.Addr(), listener.Addr())
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	select {
-	case err := <-done:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
-	}
+	fmt.Printf("coral: http://%s\nMCP: http://%s/mcp\n", server.Addr, server.Addr)
+	return server.Wait(ctx)
 }
 func main() {
 	if err := run(); err != nil {

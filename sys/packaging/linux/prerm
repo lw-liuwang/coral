@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            deb-systemd-invoke stop coral.service
+        fi
+        ;;
+    upgrade)
+        # Linux keeps the running executable mapped while dpkg replaces its file.
+        # postinst uses try-restart so enabled-but-stopped services remain stopped.
+        ;;
+esac

@@ -1,0 +1,44 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if ! getent passwd coral >/dev/null; then
+            adduser --system --group --no-create-home --home /var/lib/coral --shell /usr/sbin/nologin coral
+        fi
+        if [ ! -e /var/lib/coral ]; then
+            install -d -o coral -g coral -m 0700 /var/lib/coral
+        fi
+        # Do not follow an administrator's config symlink or change existing note ownership.
+        if [ -f /etc/coral/config.yaml ] && [ ! -L /etc/coral/config.yaml ]; then
+            chgrp coral /etc/coral/config.yaml
+            chmod 0640 /etc/coral/config.yaml
+        fi
+
+        deb-systemd-helper unmask coral.service >/dev/null || true
+        if deb-systemd-helper --quiet was-enabled coral.service; then
+            deb-systemd-helper enable coral.service >/dev/null
+        else
+            deb-systemd-helper update-state coral.service >/dev/null
+        fi
+
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload
+            enabled=$(systemctl --system is-enabled coral.service 2>/dev/null || true)
+            case "$enabled" in
+                masked|masked-runtime) ;;
+                *)
+                    if [ -z "${2:-}" ]; then
+                        deb-systemd-invoke start coral.service
+                    else
+                        # prerm deliberately leaves an upgrading service running.
+                        # try-restart does not start a deliberately stopped service.
+                        deb-systemd-invoke try-restart coral.service
+                    fi
+                    ;;
+            esac
+        fi
+        echo 'Coral installed. Web: http://<server-ip>:8300  MCP: http://<server-ip>:8300/mcp'
+        echo 'Trusted intranet HTTP access has no login. Service: systemctl status coral'
+        ;;
+esac

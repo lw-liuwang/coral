@@ -1,0 +1,7 @@
+server:
+  host: "0.0.0.0"
+  port: 8300
+data_dir: "/var/lib/coral"
+search:
+  results_per_page: 20
+vaults: {}

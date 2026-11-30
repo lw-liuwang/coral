@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+# A pre-existing unrelated account must not become the owner of a knowledge base.
+if getent passwd coral >/dev/null; then
+    entry=$(getent passwd coral)
+    old_ifs=$IFS
+    IFS=:
+    read -r name password uid gid description home shell <<EOF
+$entry
+EOF
+    IFS=$old_ifs
+    if [ "$uid" -eq 0 ] || [ "$home" != /var/lib/coral ] || [ "$(id -gn coral)" != coral ]; then
+        echo 'Coral: the existing coral account belongs to another application. Resolve the account conflict before installing.' >&2
+        exit 1
+    fi
+    case "$shell" in
+        /usr/sbin/nologin|/sbin/nologin|/bin/false) ;;
+        *) echo 'Coral: the existing coral account is an interactive user. Resolve the account conflict before installing.' >&2; exit 1 ;;
+    esac
+elif getent group coral >/dev/null; then
+    echo 'Coral: the existing coral group belongs to another application. Resolve the group conflict before installing.' >&2
+    exit 1
+fi

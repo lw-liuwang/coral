@@ -4,7 +4,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync, gzipSync } from 'node:zlib';
+import { zip, tarGz } from './archives.mjs';
+import { buildDeb } from './package-deb.mjs';
+import { thirdPartyNotices } from './third-party.mjs';
 
 const systemRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = resolve(systemRoot, '..');
@@ -13,8 +15,12 @@ const args = process.argv.slice(2);
 let sourceRef = 'HEAD';
 let output;
 let dryRun = false;
+let portableOnly = false;
+let suppliedInstaller;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--dry-run') dryRun = true;
+  else if (args[i] === '--portable-only') portableOnly = true;
+  else if (args[i] === '--windows-installer' && args[i + 1]) suppliedInstaller = resolve(args[++i]);
   else if (args[i] === '--commit' && args[i + 1]) sourceRef = args[++i];
   else if (args[i] === '--output' && args[i + 1]) output = resolve(args[++i]);
   else throw new Error(`Unknown or incomplete argument: ${args[i]}`);
@@ -51,9 +57,10 @@ const dirty = Boolean(trackedChanges || untrackedCode);
 const go = process.env.CORAL_GO || 'go';
 const goVersion = run(go, ['version']);
 const buildFlags = ['-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid='];
-const source = { version, commit, source_date_epoch: epoch, working_tree: dirty ? 'dirty' : 'clean', go: goVersion };
+const source = { version, commit, tree: run('git', ['rev-parse', `${commit}^{tree}`]), source_date_epoch: epoch,
+  working_tree: dirty ? 'dirty' : 'clean', go: goVersion };
 if (dryRun) {
-  console.log(JSON.stringify({ ...source, output, targets, build_flags: buildFlags }, null, 2));
+  console.log(JSON.stringify({ ...source, output, targets, installers: portableOnly ? [] : ['windows-amd64-setup.exe', 'amd64.deb'], build_flags: buildFlags }, null, 2));
   process.exit(0);
 }
 if (dirty) console.warn('Working tree has unpublished changes. These archives are previews; rebuild from the final clean release commit.');
@@ -74,85 +81,6 @@ function portableReadme(target) {
     '项目与完整说明：https://github.com/lw-liuwang/coral\n';
 }
 
-// Archive headers use source time, fixed ownership and explicit modes.
-const crcTable = Array.from({ length: 256 }, (_, value) => {
-  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
-  return value >>> 0;
-});
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function zip(files) {
-  const date = new Date(Math.max(epoch, 315532800) * 1000);
-  const dosTime = date.getUTCHours() << 11 | date.getUTCMinutes() << 5 | Math.floor(date.getUTCSeconds() / 2);
-  const dosDate = (Math.min(date.getUTCFullYear(), 2107) - 1980) << 9 | (date.getUTCMonth() + 1) << 5 | date.getUTCDate();
-  const local = [], central = [];
-  let offset = 0;
-  for (const file of files) {
-    const name = Buffer.from(file.name);
-    const compressed = deflateRawSync(file.bytes, { level: 9 });
-    const crc = crc32(file.bytes);
-    const header = Buffer.alloc(30);
-    header.writeUInt32LE(0x04034b50, 0);
-    header.writeUInt16LE(20, 4);
-    header.writeUInt16LE(0x800, 6);
-    header.writeUInt16LE(8, 8);
-    header.writeUInt16LE(dosTime, 10);
-    header.writeUInt16LE(dosDate, 12);
-    header.writeUInt32LE(crc, 14);
-    header.writeUInt32LE(compressed.length, 18);
-    header.writeUInt32LE(file.bytes.length, 22);
-    header.writeUInt16LE(name.length, 26);
-    const record = Buffer.alloc(46);
-    record.writeUInt32LE(0x02014b50, 0);
-    record.writeUInt16LE(0x0314, 4);
-    header.copy(record, 6, 4, 30);
-    record.writeUInt32LE(((0o100000 | file.mode) << 16) >>> 0, 38);
-    record.writeUInt32LE(offset, 42);
-    central.push(record, name);
-    local.push(header, name, compressed);
-    offset += header.length + name.length + compressed.length;
-  }
-  const directory = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, directory, end]);
-}
-
-function tarGz(files) {
-  const blocks = [];
-  for (const file of files) {
-    const header = Buffer.alloc(512);
-    if (Buffer.byteLength(file.name) > 100) throw new Error('Archive filename exceeds ustar limit');
-    header.write(file.name, 0, 100);
-    const octal = (value, start, width) => header.write(value.toString(8).padStart(width - 1, '0') + '\0', start, width);
-    octal(file.mode, 100, 8);
-    octal(0, 108, 8);
-    octal(0, 116, 8);
-    octal(file.bytes.length, 124, 12);
-    octal(epoch, 136, 12);
-    header.fill(32, 148, 156);
-    header.write('0', 156);
-    header.write('ustar\0', 257);
-    header.write('00', 263);
-    header.write('root', 265);
-    header.write('root', 297);
-    const checksum = header.reduce((sum, byte) => sum + byte, 0);
-    header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8);
-    blocks.push(header, file.bytes, Buffer.alloc((512 - file.bytes.length % 512) % 512));
-  }
-  const bytes = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level: 9 });
-  bytes[9] = 255;
-  return bytes;
-}
-
 const temp = await mkdtemp(join(tmpdir(), 'coral-release-'));
 if (dirname(temp) !== resolve(tmpdir()) || !basename(temp).startsWith('coral-release-')) throw new Error('Unexpected release temporary directory');
 try {
@@ -161,6 +89,12 @@ try {
   await mkdir(output, { recursive: true });
   const license = await readFile(join(repoRoot, 'LICENSE'));
   const assets = [];
+  const payloads = new Map();
+  const notices = await thirdPartyNotices(go);
+  const recordAsset = async path => {
+    const bytes = await readFile(path);
+    assets.push({ name: basename(path), sha256: sha256(bytes), size: bytes.length });
+  };
   for (const target of targets) {
     const [os, arch] = target.split('-');
     const binaryName = os === 'windows' ? 'coral.exe' : 'coral';
@@ -174,23 +108,60 @@ try {
     const entries = [
       { name: binaryName, bytes: await readFile(binaryPath), mode: 0o755 },
       { name: 'LICENSE', bytes: license, mode: 0o644 },
+      { name: 'THIRD_PARTY_NOTICES.txt', bytes: Buffer.from(notices), mode: 0o644 },
       { name: 'README.md', bytes: Buffer.from(portableReadme(target)), mode: 0o644 },
       { name: 'config.example.yaml', bytes: Buffer.from(portableConfig), mode: 0o644 },
       { name: 'BUILD.json', bytes: Buffer.from(JSON.stringify({ ...source, target, build_flags: buildFlags }, null, 2) + '\n'), mode: 0o644 },
     ];
     if (os === 'windows') entries.push({ name: 'start.cmd', bytes: Buffer.from('@echo off\r\nsetlocal\r\npushd "%~dp0"\r\ncoral.exe %*\r\nset "coral_exit_code=%errorlevel%"\r\npopd\r\nif not "%coral_exit_code%"=="0" pause\r\nexit /b %coral_exit_code%\r\n'), mode: 0o644 });
+    const payload = join(temp, target);
+    await mkdir(payload);
+    for (const entry of entries) await writeFile(join(payload, entry.name), entry.bytes);
+    payloads.set(target, payload);
     const files = entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
       .map(file => ({ ...file, name: `${prefix}/${file.name}` }));
     const name = `${prefix}.${os === 'windows' ? 'zip' : 'tar.gz'}`;
-    const bytes = os === 'windows' ? zip(files) : tarGz(files);
+    const bytes = os === 'windows' ? zip(files, epoch) : tarGz(files, epoch);
     await writeFile(join(output, name), bytes);
     assets.push({ name, sha256: sha256(bytes), size: bytes.length });
+  }
+  if (!portableOnly) {
+    await recordAsset(await buildDeb({ payload: payloads.get('linux-amd64'), output, version, epoch }));
+    const installerName = 'coral-' + version + '-windows-amd64-setup.exe';
+    let installerReceipt;
+    if (suppliedInstaller) {
+      installerReceipt = await readFile(suppliedInstaller + '.json');
+      const receipt = JSON.parse(installerReceipt.toString('utf8'));
+      const bytes = await readFile(suppliedInstaller);
+      if (receipt.commit !== commit || receipt.version !== version || receipt.source_date_epoch !== epoch
+        || receipt.working_tree !== 'clean' || receipt.sha256 !== sha256(bytes)) {
+        throw new Error('Supplied Windows installer does not match the clean source commit');
+      }
+      await writeFile(join(output, installerName), bytes);
+    } else {
+      const iscc = process.env.CORAL_INNO_COMPILER;
+      if (!iscc) throw new Error('Set CORAL_INNO_COMPILER to an existing ISCC.exe, or provide --windows-installer with its source receipt. Use --portable-only to build archives only.');
+      const payload = payloads.get('windows-amd64');
+      run(go, ['build', ...buildFlags, '-ldflags=-H=windowsgui -s -w -buildid=', '-o', join(payload, 'coral-desktop.exe'), './cmd/coral-desktop'], {
+        env: { ...process.env, GOOS: 'windows', GOARCH: 'amd64', GOAMD64: 'v1', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' }, stdio: 'inherit',
+      });
+      const compiler = await readFile(iscc);
+      const innoLicense = await readFile(join(dirname(iscc), 'License.txt'), 'utf8');
+      await writeFile(join(payload, 'THIRD_PARTY_NOTICES.txt'), notices + '\nInno Setup installer engine\n' + innoLicense.replace(/\r\n/g, '\n'));
+      run(iscc, ['/DPayloadDir=' + payload, '/DOutputDir=' + output, '/DAppVersion=' + version, join(systemRoot, 'packaging/windows/coral.iss')], { stdio: 'inherit' });
+      installerReceipt = Buffer.from(JSON.stringify({ ...source, installer_compiler_sha256: sha256(compiler),
+        sha256: sha256(await readFile(join(output, installerName))) }, null, 2) + '\n');
+    }
+    await recordAsset(join(output, installerName));
+    assets.find(asset => asset.name === installerName).build = JSON.parse(installerReceipt.toString('utf8'));
+    await writeFile(join(output, installerName + '.json'), installerReceipt);
+    await recordAsset(join(output, installerName + '.json'));
   }
   const manifest = Buffer.from(JSON.stringify({ ...source, assets }, null, 2) + '\n');
   await writeFile(join(output, 'manifest.json'), manifest);
   await writeFile(join(output, 'SHA256SUMS'), [...assets, { name: 'manifest.json', sha256: sha256(manifest) }]
     .map(asset => `${asset.sha256}  ${asset.name}\n`).join(''));
-  console.log(`Created ${assets.length} archives and SHA256SUMS in ${output}`);
+  console.log(`Created ${assets.length} release files and SHA256SUMS in ${output}`);
 } finally {
   await rm(temp, { recursive: true, force: true });
 }

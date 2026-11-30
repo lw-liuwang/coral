@@ -6,6 +6,7 @@ import { renderMath } from './math-client.js';
 import { mountDirectoryDrafts } from './drafts.js';
 import { mountMotion, reveal, setBusy } from './motion.js';
 import { mountConfirmations } from './confirmation.js';
+import { copyText, showManualCopy } from './copy.js';
 
 const icons = { Library, Search, FilePlus, FolderPlus, Upload, Save, ArrowLeft, Pencil, Download, Trash2, Copy, Folder, FolderOpen, FolderInput, FileText, CornerLeftUp, ChevronLeft, ChevronRight, Check, Undo2, Redo2, Heading2, Bold, Italic, Link, List, ListTodo, Quote, Code, Maximize2, Ellipsis, ScanSearch, RotateCcw, RefreshCw, TextCursorInput };
 createIcons({ icons });
@@ -85,8 +86,8 @@ document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
     clearTimeout(timer);
     let message = '已复制';
     setBusy(button, true);
-    try { await navigator.clipboard.writeText(button.dataset.copy ?? ''); }
-    catch { message = '复制失败，请重试'; }
+    const copied = await copyText(button.dataset.copy ?? '');
+    if (!copied) message = '复制失败，请重试';
     if (current !== attempt) return;
     setBusy(button, false);
     button.style.minInlineSize = Math.ceil(button.getBoundingClientRect().width) + 'px';
@@ -109,6 +110,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
       reveal(button.querySelector('svg'), 'content');
       button.style.removeProperty('min-inline-size');
     }, 1800);
+    if (!copied) showManualCopy(button.dataset.copy ?? '');
   });
 });
 

@@ -6,25 +6,47 @@ Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。�
 
 ## 启动
 
-Coral 后端使用 Go，网页资源打包在可执行文件中。运行已构建的程序不需要 Node.js、npm 或 Go。建议安装 Git，用于保存网页写操作的版本历史。
+Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。安装和运行发行包不需要联网，也不需要 Node.js、npm、Go、WebView2 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
 
 ### 下载安装包
 
-从 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.1.0) 下载对应平台的安装包；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.1.0` 标签。
+从 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.0) 下载对应平台的安装包。可在联网电脑下载后复制到离线电脑或服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.0` 标签。
+
+| 使用方式 | 安装包 |
+|---|---|
+| Windows x64 桌面 | `coral-3.2.0-windows-amd64-setup.exe` |
+| Ubuntu / Debian x86_64 服务器 | `coral_3.2.0_amd64.deb` |
+
+Windows 安装包面向 Windows 10 22H2 / Windows 11，仅为当前用户安装，无需管理员权限。安装后点击 Coral 图标，程序就绪后会打开已有的默认浏览器；关闭网页不会停止程序。托盘菜单提供「打开 Coral」「打开数据目录」「查看日志」和「退出 Coral」，默认不随登录自动启动。程序与用户数据分开存放；也可以在首次安装时选择已有的数据目录或配置文件。
+
+Linux 安装包面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 amd64 服务器。在服务器上执行：
+
+```bash
+sudo dpkg -i coral_3.2.0_amd64.deb
+systemctl status coral
+```
+
+首次安装会启用并启动 `coral.service`。在另一台电脑的浏览器打开 `http://<服务器内网IP>:8300`，HTTP MCP 地址是 `http://<服务器内网IP>:8300/mcp`。服务器不需要浏览器，也不会自动修改防火墙。DEB 默认监听所有网卡，采用可信内网 HTTP 免登录方式；能访问该端口的人都能读写全部笔记。不要直接暴露到公网。
+
+发行包只依赖对应系统的基础组件：Windows 需要已有浏览器；Linux 需要 systemd、`adduser` 和 `init-system-helpers`。安装程序不会下载这些组件，也不会调用 `apt`、npm 或在线安装脚本。笔记引用的外部图片、链接及外部服务仍需要相应网络。
+
+安装、数据迁移、服务管理和卸载说明见[离线安装与数据保留](sys/docs/design/installation.md)。发布页的 `SHA256SUMS` 用于校验下载文件；包内 `BUILD.json` 记录版本、源码提交与构建参数。
+
+### 使用便携版
+
+原有便携包继续提供：
 
 | 平台 | 安装包 |
 |---|---|
-| Windows x64 | `coral-3.1.0-windows-amd64.zip` |
-| Linux x64 | `coral-3.1.0-linux-amd64.tar.gz` |
-| Linux ARM64 | `coral-3.1.0-linux-arm64.tar.gz` |
-| macOS Intel | `coral-3.1.0-darwin-amd64.tar.gz` |
-| macOS Apple 芯片 | `coral-3.1.0-darwin-arm64.tar.gz` |
+| Windows x64 | `coral-3.2.0-windows-amd64.zip` |
+| Linux x64 | `coral-3.2.0-linux-amd64.tar.gz` |
+| Linux ARM64 | `coral-3.2.0-linux-arm64.tar.gz` |
+| macOS Intel | `coral-3.2.0-darwin-amd64.tar.gz` |
+| macOS Apple 芯片 | `coral-3.2.0-darwin-arm64.tar.gz` |
 
 解压后，Windows 双击包内的 `start.cmd`；Linux / macOS 在解压目录运行 `./coral`。打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。
 
 首次运行会在程序旁创建 `obsdian/default/`。更新时保留 `obsdian/`、`.coral/` 和已有的 `config.yaml`，只替换程序与说明文件。无需转换原有 Markdown 或语言版本。需要指定已有数据位置时，使用 `--data-dir`。包内的 `config.example.yaml` 使用当前目录保存数据，复制为 `config.yaml` 后即可按需修改。
-
-发布页的 `SHA256SUMS` 用于校验下载文件；包内 `BUILD.json` 记录版本、源码提交与构建参数。
 
 ### 从源码运行
 
@@ -54,7 +76,7 @@ bash sys/run.sh
 
 启动后，打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)。MCP 地址是 [http://127.0.0.1:8300/mcp](http://127.0.0.1:8300/mcp)。
 
-服务默认只监听本机，目前没有账号或鉴权。需要跨机器访问时，应通过带鉴权的反向代理接入。
+源码版、便携版和 Windows 安装版默认只监听本机，目前没有账号或鉴权。跨越可信内网访问时，应通过带鉴权的反向代理接入；Linux DEB 的监听方式见上面的服务器安装说明。
 
 界面跟随系统的浅色、深色和减少动态效果设置。侧栏、菜单与编辑视图的状态直接生效，连续操作可以立即反向切换；减少动态效果时直接显示最终状态。
 
@@ -94,7 +116,7 @@ MCP 的 `create_vault.name` 仍指定英文目录名和 ID，以英文字母开�
 
 从另一编辑页面恢复的原始草稿会继续保留，避免当前页面的保存或丢弃影响其他标签页。已保存相同内容的来源草稿会收进目录页的「较早草稿」，仍可展开并恢复。
 
-复制后会直接显示「已复制」，失败时显示重试提示。删除笔记或文件夹仍需确认，移入回收站后可从操作结果中的「恢复」撤销这次删除。批量上传会显示逐个文件的结果，失败原因和实际保存路径可展开查看。
+复制后会直接显示「已复制」。普通内网 HTTP 会使用兼容的复制方式；浏览器阻止自动复制时，会提供已选中的链接供手动复制。删除笔记或文件夹仍需确认，移入回收站后可从操作结果中的「恢复」撤销这次删除。批量上传会显示逐个文件的结果，失败原因和实际保存路径可展开查看。
 
 目录页、文档页和编辑页都显示完整的逐级路径，可以点击目录返回。页面不直接展示 Coral URI，只提供复制按钮；复制结果是编码后的标准 URI，方便传给 Agent 或其他程序。文件夹和文档都可以复制 `coral://vault/<id>/<相对路径>` URI。
 
@@ -173,7 +195,7 @@ Markdown 文件上限为 16 MiB，文本读取要求 UTF-8，下载时保留原�
 
 ## 保存、备份和删除
 
-网页和 MCP 的写操作会在每个知识库自己的 `.git/` 中保存历史，只提交本次涉及的路径。编辑时会校验文档版本，保存前的原文件会备份到 `.coral-backups/`。备份不参与查询，也不会自动清理。外部程序仍可能再次修改文件，备份用于保留可恢复的内容。
+安装了 Git 时，网页和 MCP 的写操作会在每个知识库自己的 `.git/` 中保存提交历史，只提交本次涉及的路径。没有 Git 时不生成提交历史，保存、版本检查、本地备份和回收站不受影响。编辑时会校验文档版本，保存前的原文件会备份到 `.coral-backups/`。备份不参与查询，也不会自动清理。外部程序仍可能再次修改文件，备份用于保留可恢复的内容。
 
 通过 Coral 删除文件或文件夹时，内容会移入所属知识库的 `.trash/`；删除整个托管知识库时，会移入 `.coral/vault-trash/`。网页回收站支持恢复、彻底删除和清空。恢复时如果遇到同名内容，会拒绝覆盖。
 
@@ -290,7 +312,7 @@ Agent 可以调用 `get_writing_guide({})` 获取完整指南，或用 `topic` �
 
 ## 配置
 
-默认无需配置。需要修改时，把 `sys/config.example.yaml` 复制为 `sys/config.yaml`：
+安装版会准备独立的配置和数据位置，见[安装说明](sys/docs/design/installation.md)。从源码运行时默认无需配置；需要修改时，把 `sys/config.example.yaml` 复制为 `sys/config.yaml`：
 
 ```yaml
 server:
@@ -302,7 +324,7 @@ search:
 vaults: {}
 ```
 
-`data_dir` 默认指向项目根目录。知识库放在它的 `obsdian/` 下，运行状态放在 `.coral/` 下。配置中的相对路径以配置文件所在目录为基准，因此 Web 和从其他目录启动的 MCP 会使用相同的数据位置。
+源码版的 `data_dir` 默认指向项目根目录；便携版默认使用程序所在目录。知识库放在数据根目录的 `obsdian/` 下，运行状态放在 `.coral/` 下。配置中的相对路径以配置文件所在目录为基准，因此 Web 和从其他目录启动的 MCP 会使用相同的数据位置。
 
 已有的外部仓库可以通过 `vaults` 注册，配置项为 `name`、`description` 和 `path`。
 
@@ -369,9 +391,9 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建上述五个平台。产物写入 `output/coral-3.1.0/release/`，包含安装包、`manifest.json` 和 `SHA256SUMS`。不需要系统 ZIP/TAR 工具或额外 npm 依赖。
+脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建上述五个平台的便携程序，同时准备 Windows 和 Debian 安装包。产物写入 `output/coral-3.2.0/release/`，包含安装包、`manifest.json` 和 `SHA256SUMS`。Windows 安装包的编译工具仅在发布机器上需要，不是用户安装时的依赖。
 
-`--commit` 必须指向当前 `HEAD`；归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.1.0 的变更与升级说明见 [发行说明](sys/docs/releases/3.1.0.md)。
+`--commit` 必须指向当前 `HEAD`；便携归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同便携归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.2.0 的变更与升级说明见[发行说明](sys/docs/releases/3.2.0.md)。
 
 ## License
 

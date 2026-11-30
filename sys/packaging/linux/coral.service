@@ -1,0 +1,18 @@
+[Unit]
+Description=Coral Markdown knowledge base
+After=network.target
+
+[Service]
+Type=simple
+User=coral
+Group=coral
+WorkingDirectory=/var/lib/coral
+ExecStart=/usr/lib/coral/coral --config /etc/coral/config.yaml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

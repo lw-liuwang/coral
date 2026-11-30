@@ -37,7 +37,8 @@ jobs:
         run: |
           $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $compiler)) { throw 'The hosted image has no existing Inno Setup compiler.' }
-          $compilerInfo = (& $compiler '/?' 2>&1 | Out-String)
+          $compilerInfo = (& $compiler '/O-' 'sys\packaging\windows\toolchain.iss' 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'The preinstalled compiler failed its build probe.' }
           Write-Output $compilerInfo
           if ($compilerInfo -notmatch 'Compiler engine version: Inno Setup 6\.7\.1(?:\s|$)') { throw 'Expected Inno Setup 6.7.1. Review the hosted toolchain before updating.' }
           "CORAL_INNO_COMPILER=$compiler" >> $env:GITHUB_ENV

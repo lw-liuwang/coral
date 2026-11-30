@@ -146,10 +146,12 @@ try {
         env: { ...process.env, GOOS: 'windows', GOARCH: 'amd64', GOAMD64: 'v1', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' }, stdio: 'inherit',
       });
       const compiler = await readFile(iscc);
+      const compilerVersion = /Compiler engine version: Inno Setup ([\d.]+)/.exec(run(iscc, ['/?']))?.[1];
+      if (!compilerVersion) throw new Error('Cannot identify the Inno Setup compiler version');
       const innoLicense = await readFile(join(dirname(iscc), 'License.txt'), 'utf8');
       await writeFile(join(payload, 'THIRD_PARTY_NOTICES.txt'), notices + '\nInno Setup installer engine\n' + innoLicense.replace(/\r\n/g, '\n'));
       run(iscc, ['/DPayloadDir=' + payload, '/DOutputDir=' + output, '/DAppVersion=' + version, join(systemRoot, 'packaging/windows/coral.iss')], { stdio: 'inherit' });
-      installerReceipt = Buffer.from(JSON.stringify({ ...source, installer_compiler_sha256: sha256(compiler),
+      installerReceipt = Buffer.from(JSON.stringify({ ...source, installer_compiler_version: compilerVersion, installer_compiler_sha256: sha256(compiler),
         sha256: sha256(await readFile(join(output, installerName))) }, null, 2) + '\n');
     }
     await recordAsset(join(output, installerName));

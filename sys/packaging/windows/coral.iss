@@ -47,6 +47,7 @@ Source: "{#PayloadDir}\BUILD.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\config.example.yaml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\internal\desktop\coral.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "INNO-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked

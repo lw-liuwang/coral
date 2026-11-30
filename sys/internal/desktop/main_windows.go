@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"coral/internal/coral"
@@ -26,7 +25,7 @@ func Main(args []string) int {
 	if err := run(args); err != nil {
 		log.Printf("启动失败：%v", err)
 		for _, arg := range args {
-			if arg == "--configure" || arg == "--quit" || strings.HasPrefix(arg, "--configure=") || strings.HasPrefix(arg, "--quit=") {
+			if arg == "--configure" || arg == "--quit" || arg == "--configure=true" || arg == "--quit=true" {
 				// Installers own their error UI, including fully silent runs.
 				return 1
 			}

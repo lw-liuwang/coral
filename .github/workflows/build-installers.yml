@@ -37,8 +37,9 @@ jobs:
         run: |
           $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $compiler)) { throw 'The hosted image has no existing Inno Setup compiler.' }
-          $version = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
-          if ($version -notmatch '^6\.7\.1(?:\.|$)') { throw "Expected Inno Setup 6.7.1; image provides $version. Review the toolchain before updating." }
+          $compilerInfo = (& $compiler '/?' 2>&1 | Out-String)
+          Write-Output $compilerInfo
+          if ($compilerInfo -notmatch 'Compiler engine version: Inno Setup 6\.7\.1(?:\s|$)') { throw 'Expected Inno Setup 6.7.1. Review the hosted toolchain before updating.' }
           "CORAL_INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
       - name: Install locked build dependencies
         working-directory: sys

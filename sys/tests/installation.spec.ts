@@ -96,6 +96,34 @@ for (const failure of ['missing', 'denied'] as const) {
   });
 }
 
+test('overlapping copy failures preserve the original reading selection and focus', async ({ page, intranetServer }) => {
+  writeFileSync(join(intranetServer.directory, 'obsdian/default/second.md'), '# 第二篇离线笔记\n\n第二篇离线资料，保留阅读选择。');
+  await page.goto(intranetServer.url + '/search?' + new URLSearchParams({ q: '离线', vault: 'default' }));
+  const copies = page.locator('.result-item [data-copy]'); await expect(copies).toHaveCount(2);
+  await page.evaluate(() => {
+    const failures: ((reason: Error) => void)[] = [];
+    (window as Window & { copyFailures?: typeof failures }).copyFailures = failures;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: () => new Promise<void>((_resolve, reject) => failures.push(reject)),
+    } });
+  });
+  await copies.nth(0).click(); await copies.nth(1).click();
+  const selected = await page.evaluate(() => {
+    const range = document.createRange(); range.selectNodeContents(document.querySelector('.result-item .snippet')!);
+    const selection = getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+    return selection.toString();
+  });
+  expect(selected.length).toBeGreaterThan(0);
+  await page.evaluate(() => (window as Window & { copyFailures: ((reason: Error) => void)[] }).copyFailures[0](new Error('First copy denied')));
+  const dialog = page.getByRole('dialog', { name: '手动复制链接', exact: true });
+  const input = dialog.getByRole('textbox', { name: '待复制内容', exact: true });
+  await expect(dialog).toBeVisible(); await expect(input).toHaveValue(await copies.nth(0).getAttribute('data-copy') ?? '');
+  await page.evaluate(() => (window as Window & { copyFailures: ((reason: Error) => void)[] }).copyFailures[1](new Error('Second copy denied')));
+  await expect(dialog).toHaveCount(1); await expect(input).toHaveValue(await copies.nth(1).getAttribute('data-copy') ?? '');
+  await page.keyboard.press('Escape'); await expect(dialog).not.toBeVisible(); await expect(copies.nth(1)).toBeFocused();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe(selected);
+});
+
 test('cold browser loads editor, formulas, diagrams, attachments and HTML with only intranet requests', async ({ page, intranetServer }) => {
   const forbidden: string[] = [], errors: string[] = [], resources: string[] = [];
   page.on('pageerror', error => errors.push(error.message));

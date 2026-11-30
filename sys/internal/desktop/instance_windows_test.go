@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -99,8 +100,22 @@ func TestInstanceObjectsOnlyGrantCurrentUserAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sddl := attrs.SecurityDescriptor.String()
-	if !strings.HasPrefix(name, `Local\Coral.`) || !strings.Contains(sddl, user.User.Sid.String()) || strings.Contains(sddl, ";;;WD)") || strings.Contains(sddl, ";;;AU)") {
-		t.Fatal(name, sddl)
+	control, _, err := attrs.SecurityDescriptor.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 || !strings.HasPrefix(name, `Local\Coral.`) {
+		t.Fatal("instance must have a protected per-session DACL", name, control, err)
+	}
+	dacl, _, err := attrs.SecurityDescriptor.DACL()
+	if err != nil || dacl == nil || dacl.AceCount != 1 {
+		t.Fatal("instance must grant access to exactly one SID", dacl, err)
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(dacl, 0, &ace); err != nil {
+		t.Fatal(err)
+	}
+	// Windows abbreviates well-known SIDs (for example the hosted runner's
+	// Administrator SID) when formatting SDDL. Compare the actual SID instead.
+	sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Mask != windows.GENERIC_ALL || !sid.Equals(user.User.Sid) {
+		t.Fatal("instance grants access to a different user", attrs.SecurityDescriptor.String())
 	}
 }

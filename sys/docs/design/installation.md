@@ -45,6 +45,7 @@ Git 是可选依赖，用于在知识库中生成提交历史。没有 Git 时�
 ```bash
 sudo dpkg -i coral_3.2.0_amd64.deb
 systemctl status coral
+sudo coral --print-urls
 ```
 
 首次安装会创建专用的无登录 `coral` 用户和组，启用并启动 `coral.service`。服务不会以 root 运行。服务器不需要桌面环境或浏览器。
@@ -61,7 +62,7 @@ systemctl status coral
 | 命令行入口 | `/usr/bin/coral` |
 | 运行日志 | systemd journal |
 
-配置由 root 管理、`coral` 组可读。数据根目录初次创建时归 `coral` 所有，不对其他普通用户开放。服务和命令行入口显式使用安装配置，避免把笔记写进程序目录。
+配置由 root 管理、`coral` 组可读。数据根目录初次创建时归 `coral` 所有，不对其他普通用户开放。服务和命令行入口显式使用安装配置，避免把笔记写进程序目录。`--print-urls` 只读取配置并列出当前地址，不启动服务或创建笔记。
 
 ```bash
 sudo systemctl stop coral

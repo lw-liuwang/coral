@@ -75,7 +75,7 @@ export function showManualCopy(text: string) {
       if (manualCopy) manualCopy.selection = undefined;
     });
   }
-  manualCopy.selection = rememberSelection();
+  if (!manualCopy.dialog.open) manualCopy.selection = rememberSelection();
   manualCopy.input.value = text;
   if (!manualCopy.dialog.open) manualCopy.dialog.showModal();
   manualCopy.input.focus({ preventScroll: true }); manualCopy.input.select();

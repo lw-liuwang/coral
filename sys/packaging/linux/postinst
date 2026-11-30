@@ -38,7 +38,10 @@ case "$1" in
                     ;;
             esac
         fi
-        echo 'Coral installed. Web: http://<server-ip>:8300  MCP: http://<server-ip>:8300/mcp'
+        echo 'Coral installed. Configured addresses:'
+        if ! /usr/lib/coral/coral --config /etc/coral/config.yaml --print-urls 2>/dev/null; then
+            echo 'Read /etc/coral/config.yaml for the configured host and port (default: 8300).'
+        fi
         echo 'Trusted intranet HTTP access has no login. Service: systemctl status coral'
         ;;
 esac

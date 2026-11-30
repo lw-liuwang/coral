@@ -10,15 +10,15 @@ Coral 后端使用 Go，网页资源打包在可执行文件中。运行已构�
 
 ### 下载安装包
 
-从 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.0.0) 下载对应平台的安装包；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.0.0` 标签。
+从 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.1.0) 下载对应平台的安装包；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.1.0` 标签。
 
 | 平台 | 安装包 |
 |---|---|
-| Windows x64 | `coral-3.0.0-windows-amd64.zip` |
-| Linux x64 | `coral-3.0.0-linux-amd64.tar.gz` |
-| Linux ARM64 | `coral-3.0.0-linux-arm64.tar.gz` |
-| macOS Intel | `coral-3.0.0-darwin-amd64.tar.gz` |
-| macOS Apple 芯片 | `coral-3.0.0-darwin-arm64.tar.gz` |
+| Windows x64 | `coral-3.1.0-windows-amd64.zip` |
+| Linux x64 | `coral-3.1.0-linux-amd64.tar.gz` |
+| Linux ARM64 | `coral-3.1.0-linux-arm64.tar.gz` |
+| macOS Intel | `coral-3.1.0-darwin-amd64.tar.gz` |
+| macOS Apple 芯片 | `coral-3.1.0-darwin-arm64.tar.gz` |
 
 解压后，Windows 双击包内的 `start.cmd`；Linux / macOS 在解压目录运行 `./coral`。打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。
 
@@ -55,6 +55,8 @@ bash sys/run.sh
 启动后，打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)。MCP 地址是 [http://127.0.0.1:8300/mcp](http://127.0.0.1:8300/mcp)。
 
 服务默认只监听本机，目前没有账号或鉴权。需要跨机器访问时，应通过带鉴权的反向代理接入。
+
+界面跟随系统的浅色、深色和减少动态效果设置。侧栏、菜单与编辑视图的状态直接生效，连续操作可以立即反向切换；减少动态效果时直接显示最终状态。
 
 ## 管理知识库
 
@@ -349,6 +351,15 @@ npm run build
 
 `npm test` 会先构建当前代码，再运行 Go 测试、浏览器状态测试、Web/MCP 对照测试，以及 `tests/reference/` 中冻结的迁移前回归用例。对照实现仅用于测试，不进入可执行文件。原有浏览器流程直接测试 Go 程序，使用临时知识库，不访问正在运行的用户服务。先运行 `npx playwright install chromium`，再运行 `npm run test:browser`；也可通过 `CORAL_BROWSER_EXECUTABLE` 指定本机 Chrome。
 
+### 测量界面切换
+
+```bash
+npm run benchmark:motion -- --output ../output/coral-3.1.0/motion.json
+npm run benchmark:motion -- --cpu-rate 4 --output ../output/coral-3.1.0/motion-stress.json
+```
+
+脚本启动临时知识库，使用 160 个章节、40 个公式和 60 篇相邻笔记测量侧栏、菜单、编辑模式和专注模式切换，覆盖宽窄布局、浅深主题与减少动态效果。输出逐帧时间、长任务及 Chromium 布局次数；可用 `--binary` 指定基线程序。默认不节流，4 倍节流结果用于压力检查，两种结果分别比较。浏览器仍可通过 `CORAL_BROWSER_EXECUTABLE` 指定；不会连接已有服务或真实知识库。
+
 ### 构建发行包
 
 在 `sys/` 中执行：
@@ -358,9 +369,9 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建上述五个平台。产物写入 `output/coral-3.0.0/release/`，包含安装包、`manifest.json` 和 `SHA256SUMS`。不需要系统 ZIP/TAR 工具或额外 npm 依赖。
+脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建上述五个平台。产物写入 `output/coral-3.1.0/release/`，包含安装包、`manifest.json` 和 `SHA256SUMS`。不需要系统 ZIP/TAR 工具或额外 npm 依赖。
 
-`--commit` 必须指向当前 `HEAD`；归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.0.0 的变更与升级说明见 [发行说明](sys/docs/releases/3.0.0.md)。
+`--commit` 必须指向当前 `HEAD`；归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.1.0 的变更与升级说明见 [发行说明](sys/docs/releases/3.1.0.md)。
 
 ## License
 

@@ -4,6 +4,8 @@ import { renderHtmlBlocks } from './html.js';
 import { mountReading } from './reading.js';
 import { renderMath } from './math-client.js';
 import { mountDirectoryDrafts } from './drafts.js';
+import { mountMotion, reveal, setBusy } from './motion.js';
+import { mountConfirmations } from './confirmation.js';
 
 const icons = { Library, Search, FilePlus, FolderPlus, Upload, Save, ArrowLeft, Pencil, Download, Trash2, Copy, Folder, FolderOpen, FolderInput, FileText, CornerLeftUp, ChevronLeft, ChevronRight, Check, Undo2, Redo2, Heading2, Bold, Italic, Link, List, ListTodo, Quote, Code, Maximize2, Ellipsis, ScanSearch, RotateCcw, RefreshCw, TextCursorInput };
 createIcons({ icons });
@@ -44,10 +46,12 @@ for (const drawer of Array.from(document.querySelectorAll<HTMLElement>('[data-dr
   toggle.addEventListener('click', () => {
     const closed = drawer.dataset.collapsed !== 'true';
     apply(closed);
-    if (!closed) setTimeout(() => {
-      const container = drawer.querySelector<HTMLElement>('.sidebar-scroll, .note-list-scroll, .article-toc-scroll');
-      if (container) revealCurrent(container);
-    }, 180);
+    if (!closed) {
+      requestAnimationFrame(() => {
+        const container = drawer.querySelector<HTMLElement>('.sidebar-scroll, .note-list-scroll, .article-toc-scroll');
+        if (container && drawer.dataset.collapsed !== 'true') revealCurrent(container);
+      });
+    }
   });
 }
 const drawerControls = document.querySelector<HTMLElement>('.drawer-controls');
@@ -65,19 +69,7 @@ document.addEventListener('keydown', event => {
   if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
 });
 
-document.querySelectorAll<HTMLFormElement>('form[data-confirm]').forEach(form => form.addEventListener('submit', event => {
-  if (!window.confirm(form.dataset.confirm)) {
-    event.preventDefault();
-    (event.submitter as HTMLElement | null)?.focus();
-    return;
-  }
-  let confirmed = form.querySelector<HTMLInputElement>('input[name="confirmed"]');
-  if (!confirmed) {
-    confirmed = document.createElement('input');
-    confirmed.type = 'hidden'; confirmed.name = 'confirmed'; form.append(confirmed);
-  }
-  confirmed.value = '1';
-}));
+mountConfirmations();
 const copyStatus = document.createElement('span');
 copyStatus.className = 'sr-only'; copyStatus.setAttribute('role', 'status'); copyStatus.setAttribute('aria-live', 'polite');
 copyStatus.hidden = true;
@@ -92,10 +84,18 @@ document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
     const current = ++attempt;
     clearTimeout(timer);
     let message = '已复制';
+    setBusy(button, true);
     try { await navigator.clipboard.writeText(button.dataset.copy ?? ''); }
     catch { message = '复制失败，请重试'; }
     if (current !== attempt) return;
+    setBusy(button, false);
+    button.style.minInlineSize = Math.ceil(button.getBoundingClientRect().width) + 'px';
     button.replaceChildren();
+    const icon = document.createElement('span');
+    icon.className = 'feedback-icon'; icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = message === '已复制' ? '✓' : '!';
+    button.append(icon);
+    reveal(icon, 'content');
     const label = document.createElement('span'); label.textContent = message;
     button.append(label);
     button.title = message;
@@ -106,6 +106,8 @@ document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
       button.innerHTML = originalContent; button.title = originalTitle;
       if (announcement === copyAnnouncement) { copyStatus.textContent = ''; copyStatus.hidden = true; }
       createIcons({ icons });
+      reveal(button.querySelector('svg'), 'content');
+      button.style.removeProperty('min-inline-size');
     }, 1800);
   });
 });
@@ -116,6 +118,7 @@ if (document.querySelector('#editor')) {
     if (status) status.textContent = '增强编辑暂不可用，仍可书写和保存';
   });
 }
+mountMotion();
 renderMath();
 mountReading();
 mountDirectoryDrafts();

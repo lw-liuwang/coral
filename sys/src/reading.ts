@@ -1,3 +1,5 @@
+import { show } from './motion.js';
+
 const readingKey = (directory: string) => 'coral:reading:' + directory;
 interface ReadingPosition { heading?: string; offset: number; y: number }
 
@@ -21,13 +23,17 @@ export function mountReading() {
     const toc = document.querySelector<HTMLElement>('[data-article-toc]');
     const tocScroll = toc?.querySelector<HTMLElement>('.article-toc-scroll') ?? toc;
     const tocLinks = Array.from(toc?.querySelectorAll<HTMLAnchorElement>('a[href^="#"]') ?? []);
+    const linksByHeading = new Map<string, HTMLAnchorElement>();
+    for (const link of tocLinks) {
+      try { linksByHeading.set(decodeURIComponent(link.hash.slice(1)), link); }
+      catch { /* A malformed heading link cannot prevent reading. */ }
+    }
     const tocEntries = headings.flatMap(heading => {
-      const link = tocLinks.find(link => {
-        try { return decodeURIComponent(link.hash.slice(1)) === heading.id; }
-        catch { return false; }
-      });
+      const link = linksByHeading.get(heading.id);
       return link ? [{ heading, link }] : [];
     });
+    const entriesByHeading = new Map(tocEntries.map(entry => [entry.heading.id, entry]));
+    let activeToc: HTMLAnchorElement | undefined;
     const url = new URL(location.href);
     const start = url.searchParams.get('reading') === 'start';
     if (start) {
@@ -50,18 +56,25 @@ export function mountReading() {
     } catch { /* Position storage is optional. */ }
     const readPosition = (): ReadingPosition => {
       const line = Math.ceil(Math.max(0, topbar?.getBoundingClientRect().bottom ?? 0) + 16) + 1;
-      const heading = headings.filter(item => item.getBoundingClientRect().top <= line).at(-1);
+      let low = 0, high = headings.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (headings[middle].getBoundingClientRect().top <= line) low = middle + 1;
+        else high = middle;
+      }
+      const heading = headings[low - 1];
       return { y: window.scrollY, offset: heading ? -heading.getBoundingClientRect().top : 0, heading: heading?.id };
     };
     const updateToc = (position = readPosition()) => {
       if (!tocScroll || !tocEntries.length) return;
       const bottom = document.documentElement.scrollHeight - innerHeight;
       const current = bottom > 0 && window.scrollY >= bottom - 1 ? tocEntries.at(-1)!
-        : tocEntries.find(entry => entry.heading.id === position.heading) ?? tocEntries[0];
-      tocLinks.forEach(link => {
-        if (link === current.link) link.setAttribute('aria-current', 'location');
-        else link.removeAttribute('aria-current');
-      });
+        : entriesByHeading.get(position.heading ?? '') ?? tocEntries[0];
+      if (current.link !== activeToc) {
+        activeToc?.removeAttribute('aria-current');
+        activeToc = current.link;
+        activeToc.setAttribute('aria-current', 'location');
+      }
       if (!tocScroll.clientHeight) return;
       const bounds = tocScroll.getBoundingClientRect(), item = current.link.getBoundingClientRect();
       const top = bounds.top + tocScroll.clientTop, bottomEdge = top + tocScroll.clientHeight;
@@ -123,14 +136,15 @@ export function mountReading() {
           if (typeof latest.error === 'string') errorMessage = latest.error;
           throw new Error(errorMessage);
         }
-        if (updateError) updateError.hidden = true;
+        show(updateError, false);
         const changed = latest.version && latest.version !== article.dataset.readingVersion
           || latest.note_version && article.dataset.readingNoteVersion && latest.note_version !== article.dataset.readingNoteVersion;
-        if (update) update.hidden = !changed;
+        show(update, Boolean(changed));
       } catch {
+        show(update, false);
         if (updateError) {
           updateError.textContent = errorMessage;
-          updateError.hidden = false;
+          show(updateError, true);
         }
       } finally { checking = false; }
     };

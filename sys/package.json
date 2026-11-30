@@ -1,6 +1,6 @@
 {
   "name": "coral",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "type": "module",
   "description": "A Markdown knowledge base, Obsidian Vault browser and read-write MCP server",
@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node scripts/go.mjs test ./... && tsx --test tests/*.test.ts tests/reference/*.test.ts",
     "test:browser": "npm run build && playwright test",
-    "release:build": "node scripts/release.mjs"
+    "release:build": "node scripts/release.mjs",
+    "benchmark:motion": "node scripts/benchmark-motion.mjs"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -28,6 +29,7 @@
     "@codemirror/search": "^6.7.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.14",
+    "@lezer/highlight": "^1.2.5",
     "@mdit/plugin-katex": "^0.24.2",
     "@modelcontextprotocol/sdk": "^1.28.0",
     "express": "^5.1.0",

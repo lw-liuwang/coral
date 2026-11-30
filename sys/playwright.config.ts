@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: '**/browser.spec.ts',
+  testMatch: ['**/browser.spec.ts', '**/motion.spec.ts'],
   timeout: 30000,
   use: { headless: true, screenshot: 'only-on-failure', trace: 'retain-on-failure',
     launchOptions: process.env.CORAL_BROWSER_EXECUTABLE ? { executablePath: process.env.CORAL_BROWSER_EXECUTABLE } : {} },

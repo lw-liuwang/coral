@@ -9,6 +9,8 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { renderDiagrams } from './diagrams.js';
 import { renderHtmlBlocks } from './html.js';
 import { renderMath } from './math-client.js';
+import { classHighlighter } from '@lezer/highlight';
+import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 
 export function mountEditor() {
@@ -83,7 +85,7 @@ export function mountEditor() {
     discardButton.hidden = !pending.length && !recovered;
     undoDiscardButton.hidden = !undoDiscard;
     noticeMessage.textContent = pending.length ? '有未恢复的本地草稿' : undoDiscard ? '草稿已丢弃' : '已恢复本地草稿';
-    notice.hidden = !pending.length && !recovered && !undoDiscard;
+    show(notice, Boolean(pending.length || recovered || undoDiscard));
   }
   function pointTo(record: DraftRecord) {
     const url = new URL(location.href);
@@ -249,7 +251,7 @@ export function mountEditor() {
   const view = new EditorView({ parent: host, state: EditorState.create({ doc: textarea.value, extensions: [
     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(),
-    yamlFrontmatter({ content: markdown() }), syntaxHighlighting(defaultHighlightStyle), bracketMatching(), closeBrackets(), indentOnInput(),
+    yamlFrontmatter({ content: markdown() }), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(), indentOnInput(),
     highlightSelectionMatches(), EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': textarea.getAttribute('aria-label') ?? 'Markdown 正文', spellcheck: 'false' }),
     keymap.of([
@@ -386,9 +388,10 @@ export function mountEditor() {
     event.preventDefault();
     if (saving) return;
     saving = true; saveButton.disabled = true;
+    setBusy(form, true); setBusy(saveButton, true);
     if (!uri) form.inert = true;
-    errorBox.hidden = true;
-    if (conflictActions) conflictActions.hidden = true;
+    show(errorBox, false);
+    show(conflictActions, false);
     status.textContent = '正在保存…';
     clearTimeout(draftTimer);
     const submittedSnapshot = snapshot();
@@ -398,7 +401,7 @@ export function mountEditor() {
       new FormData(form).forEach((value, key) => { if (typeof value === 'string') payload.set(key, value); });
       const response = await fetch(form.action, { method: 'POST', headers: { Accept: 'application/json' }, body: payload });
       const data = await response.json();
-      if (response.status === 409 && conflictActions) conflictActions.hidden = false;
+      if (response.status === 409) show(conflictActions, true);
       if (!response.ok) throw new Error(data.error ?? '保存失败，请重试');
       saving = false;
       baseline = submitted;
@@ -416,14 +419,15 @@ export function mountEditor() {
           updateNotice();
         } catch { /* The saved file remains authoritative if local cleanup is unavailable. */ }
         status.textContent = '已保存';
+        reveal(status, 'content');
       }
       if (!uri) location.assign(data.url);
     } catch (error) {
       persist();
       status.textContent = '保存失败';
       errorBox.textContent = error instanceof Error ? error.message : '保存失败，请重试';
-      errorBox.hidden = false;
-    } finally { saving = false; saveButton.disabled = false; form.inert = false; }
+      show(errorBox, true);
+    } finally { saving = false; saveButton.disabled = false; form.inert = false; setBusy(form, false); setBusy(saveButton, false); }
   });
   surface.querySelectorAll<HTMLButtonElement>('.writing-toolbar button[disabled]').forEach(button => { button.disabled = false; });
   updateFormatState();

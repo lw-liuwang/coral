@@ -1,4 +1,6 @@
-const frames = new WeakMap<Window, HTMLIFrameElement>();
+import { reveal } from './motion.js';
+
+const frames = new WeakMap<Window, { frame: HTMLIFrameElement; animate: boolean }>();
 // Observe in the parent because hidden iframe documents can suspend their observers.
 const loadingFrames = new ResizeObserver(entries => {
   for (const entry of entries) {
@@ -9,12 +11,17 @@ const loadingFrames = new ResizeObserver(entries => {
 });
 
 window.addEventListener('message', event => {
-  const frame = event.source && frames.get(event.source as Window);
-  if (!frame?.isConnected || event.data?.type !== 'coral-html-result') return;
+  const state = event.source && frames.get(event.source as Window);
+  const frame = state && state.frame;
+  if (!state || !frame?.isConnected || event.data?.type !== 'coral-html-result') return;
   if (Number.isFinite(event.data.height) && event.data.height > 0) {
+    const block = frame.parentElement!;
+    const first = block.dataset.htmlState !== 'rendered';
     loadingFrames.unobserve(frame);
     frame.style.height = Math.max(120, Math.min(1600, Math.ceil(event.data.height))) + 'px';
-    frame.parentElement!.dataset.htmlState = 'rendered';
+    block.dataset.htmlState = 'rendered';
+    block.querySelector('.diagram-status')?.remove();
+    if (first && state.animate) reveal(frame, 'content');
   }
 });
 
@@ -22,6 +29,10 @@ export function renderHtmlBlocks(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>('[data-html]:not([data-html-state])').forEach(block => {
     const source = block.querySelector('code')?.textContent ?? '';
     block.dataset.htmlState = 'loading';
+    const status = document.createElement('span');
+    status.className = 'diagram-status'; status.setAttribute('role', 'status');
+    status.textContent = '正在加载交互图…';
+    block.prepend(status);
     const frame = document.createElement('iframe');
     frame.className = 'html-frame';
     frame.title = 'HTML 交互图';
@@ -30,7 +41,7 @@ export function renderHtmlBlocks(root: ParentNode = document) {
     frame.src = '/static/html-frame.html';
     frame.addEventListener('load', () => {
       if (!frame.contentWindow) return;
-      frames.set(frame.contentWindow, frame);
+      frames.set(frame.contentWindow, { frame, animate: root === document });
       frame.contentWindow.postMessage({ type: 'coral-html-render', source }, '*');
     }, { once: true });
     block.prepend(frame);

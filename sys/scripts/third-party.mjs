@@ -36,7 +36,7 @@ export async function thirdPartyNotices(go) {
     sections.push(`${info.name} ${info.version}\nLicense: ${typeof info.license === 'string' ? info.license : JSON.stringify(info.license ?? 'See component source')}\n${licenses.join('\n\n')}`);
   }
   const listed = spawnSync(go, ['list', '-deps', '-f', '{{if .Module}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}', './cmd/coral'],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' } });
+    { cwd: root, encoding: 'utf8', env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' } });
   if (listed.error) throw listed.error;
   if (listed.status !== 0) throw new Error('Cannot enumerate Go dependencies: ' + listed.stderr);
   for (const line of [...new Set(listed.stdout.split(/\r?\n/).filter(line => line && !line.startsWith('coral|')))].sort()) {

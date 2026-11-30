@@ -1,10 +1,12 @@
-name: Build offline installers
+name: Build Linux offline packages
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - 'sys/**'
+      - '.gitattributes'
+      - 'LICENSE'
       - '.github/workflows/build-installers.yml'
 
 permissions:
@@ -16,12 +18,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Preserve canonical source bytes
-        shell: pwsh
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -32,16 +31,6 @@ jobs:
         with:
           go-version: 1.27.4
           cache-dependency-path: sys/go.sum
-      - name: Verify the preinstalled installer compiler
-        shell: pwsh
-        run: |
-          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path -LiteralPath $compiler)) { throw 'The hosted image has no existing Inno Setup compiler.' }
-          $compilerInfo = (& $compiler '/O-' 'sys\packaging\windows\toolchain.iss' 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw 'The preinstalled compiler failed its build probe.' }
-          Write-Output $compilerInfo
-          if ($compilerInfo -notmatch 'Compiler engine version: Inno Setup 6\.7\.1(?:\s|$)') { throw 'Expected Inno Setup 6.7.1. Review the hosted toolchain before updating.' }
-          "CORAL_INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
       - name: Install locked build dependencies
         working-directory: sys
         run: npm ci
@@ -53,7 +42,7 @@ jobs:
         run: npm run release:build -- --commit HEAD
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: coral-installers
+          name: coral-linux-packages
           path: output/coral-*/release/*
           if-no-files-found: error
           retention-days: 14

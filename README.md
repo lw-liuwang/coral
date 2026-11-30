@@ -6,51 +6,40 @@ Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。�
 
 ## 启动
 
-Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。安装和运行发行包不需要联网，也不需要 Node.js、npm、Go、WebView2 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
+Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。3.2.0 面向 Linux x86_64 服务器，安装和运行发行包不需要联网，也不需要 Node.js、npm、Go 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
 
 ### 下载安装包
 
-从 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.0) 下载对应平台的安装包。可在联网电脑下载后复制到离线电脑或服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.0` 标签。
+3.2.0 的发行包见 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.0)。可在联网电脑下载后复制到离线服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.0` 标签。
 
 | 使用方式 | 安装包 |
 |---|---|
-| Windows x64 桌面 | `coral-3.2.0-windows-amd64-setup.exe` |
 | Ubuntu / Debian x86_64 服务器 | `coral_3.2.0_amd64.deb` |
+| Linux x86_64 便携程序 | `coral-3.2.0-linux-amd64.tar.gz` |
 
-Windows 安装包面向 Windows 10 22H2 / Windows 11，仅为当前用户安装，无需管理员权限。安装后点击 Coral 图标，程序就绪后会打开已有的默认浏览器；关闭网页不会停止程序。托盘菜单提供「打开 Coral」「打开数据目录」「查看日志」和「退出 Coral」，默认不随登录自动启动。程序与用户数据分开存放；也可以在首次安装时选择已有的数据目录或配置文件。
-
-Linux 安装包面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 amd64 服务器。在服务器上执行：
+DEB 面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 amd64 服务器。在服务器上执行：
 
 ```bash
 sudo dpkg -i coral_3.2.0_amd64.deb
 systemctl status coral
+sudo coral --print-urls
 ```
 
-首次安装会启用并启动 `coral.service`。在另一台电脑的浏览器打开 `http://<服务器内网IP>:8300`，HTTP MCP 地址是 `http://<服务器内网IP>:8300/mcp`。服务器不需要浏览器，也不会自动修改防火墙。DEB 默认监听所有网卡，采用可信内网 HTTP 免登录方式；能访问该端口的人都能读写全部笔记。不要直接暴露到公网。
+首次安装会启用并启动 `coral.service`。`--print-urls` 按当前配置列出网页和 MCP 地址，不启动另一份服务。在另一台电脑的浏览器打开输出中的内网地址，默认是 `http://<服务器内网IP>:8300`。服务器不需要浏览器，也不会自动修改防火墙。DEB 默认监听所有网卡，采用可信内网 HTTP 免登录方式；能访问该端口的人都能读写全部笔记。不要直接暴露到公网。
 
-发行包只依赖对应系统的基础组件：Windows 需要已有浏览器；Linux 需要 systemd、`adduser` 和 `init-system-helpers`。安装程序不会下载这些组件，也不会调用 `apt`、npm 或在线安装脚本。笔记引用的外部图片、链接及外部服务仍需要相应网络。
+DEB 只依赖系统已有的基础组件：`systemd-sysv`、`adduser` 和 `init-system-helpers`。安装程序不会下载这些组件，也不会调用 `apt`、npm 或在线安装脚本。客户端需要已有浏览器；笔记引用的外部图片、链接及外部服务仍需要相应网络。
 
 安装、数据迁移、服务管理和卸载说明见[离线安装与数据保留](sys/docs/design/installation.md)。发布页的 `SHA256SUMS` 用于校验下载文件；包内 `BUILD.json` 记录版本、源码提交与构建参数。
 
 ### 使用便携版
 
-原有便携包继续提供：
-
-| 平台 | 安装包 |
-|---|---|
-| Windows x64 | `coral-3.2.0-windows-amd64.zip` |
-| Linux x64 | `coral-3.2.0-linux-amd64.tar.gz` |
-| Linux ARM64 | `coral-3.2.0-linux-arm64.tar.gz` |
-| macOS Intel | `coral-3.2.0-darwin-amd64.tar.gz` |
-| macOS Apple 芯片 | `coral-3.2.0-darwin-arm64.tar.gz` |
-
-解压后，Windows 双击包内的 `start.cmd`；Linux / macOS 在解压目录运行 `./coral`。打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。
+3.2.0 提供 Linux x86_64 便携包。在可写目录解压后运行 `./coral`，默认只监听本机的 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。需要系统服务和默认内网访问时，使用上面的 DEB。
 
 首次运行会在程序旁创建 `obsdian/default/`。更新时保留 `obsdian/`、`.coral/` 和已有的 `config.yaml`，只替换程序与说明文件。无需转换原有 Markdown 或语言版本。需要指定已有数据位置时，使用 `--data-dir`。包内的 `config.example.yaml` 使用当前目录保存数据，复制为 `config.yaml` 后即可按需修改。
 
-### 从源码运行
+### 从源码运行（开发）
 
-从源码首次构建需要 **Go 1.26+、Node.js 22.13+ 和 npm**。Node.js 只用于构建浏览器中的编辑器、公式和图表组件。
+从源码首次构建需要 **Go 1.26+、Node.js 22.13+ 和 npm**，并需提前准备构建依赖。Node.js 只用于构建浏览器中的编辑器、公式和图表组件；离线部署应使用已构建的发行包。下面保留各系统的开发入口，3.2.0 发行包仅面向 Linux x86_64。
 
 #### Windows
 
@@ -76,7 +65,7 @@ bash sys/run.sh
 
 启动后，打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)。MCP 地址是 [http://127.0.0.1:8300/mcp](http://127.0.0.1:8300/mcp)。
 
-源码版、便携版和 Windows 安装版默认只监听本机，目前没有账号或鉴权。跨越可信内网访问时，应通过带鉴权的反向代理接入；Linux DEB 的监听方式见上面的服务器安装说明。
+源码版和便携版默认只监听本机，目前没有账号或鉴权。跨越可信内网访问时，应通过带鉴权的反向代理接入；Linux DEB 的监听方式见上面的服务器安装说明。
 
 界面跟随系统的浅色、深色和减少动态效果设置。侧栏、菜单与编辑视图的状态直接生效，连续操作可以立即反向切换；减少动态效果时直接显示最终状态。
 
@@ -238,7 +227,7 @@ stdio 不需要先启动 Web。构建项目后，使用绝对路径启动，下�
 }
 ```
 
-Windows 将 `command` 改为实际的 `coral.exe` 绝对路径，JSON 中的反斜杠写成 `\\`。原有 HTTP MCP 地址保持不变；旧的 `node .../stdio.js` 配置需要改用可执行文件和 `--stdio`。
+从源码在 Windows 开发时，将 `command` 改为实际的 `coral.exe` 绝对路径，JSON 中的反斜杠写成 `\\`。原有 HTTP MCP 地址保持不变；旧的 `node .../stdio.js` 配置需要改用可执行文件和 `--stdio`。
 
 ### Agent 如何获取使用说明
 
@@ -391,9 +380,11 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建上述五个平台的便携程序，同时准备 Windows 和 Debian 安装包。产物写入 `output/coral-3.2.0/release/`，包含安装包、`manifest.json` 和 `SHA256SUMS`。Windows 安装包的编译工具仅在发布机器上需要，不是用户安装时的依赖。
+脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建 Linux amd64 程序。发布机器需要 Go、Node.js、npm 及已准备好的构建依赖；归档和 DEB 封装不需要额外安装编译器或系统打包工具。产物写入 `output/coral-3.2.0/release/`，仅包含 Linux x86_64 便携包、DEB、`manifest.json` 和 `SHA256SUMS`。
 
 `--commit` 必须指向当前 `HEAD`；便携归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同便携归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.2.0 的变更与升级说明见[发行说明](sys/docs/releases/3.2.0.md)。
+
+离线安装、升级、卸载和数据保留的可复现测试命令见[安装验证](sys/docs/design/installation.md#安装验证)。测试镜像在准备阶段下载依赖，实际安装检查使用禁网的 systemd 容器；容器重启不等同于物理机或虚拟机的内核重启。
 
 ## License
 

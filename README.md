@@ -1,4 +1,4 @@
-# 🪸 coral
+# coral
 
 Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。你可以在 Obsidian 里写笔记，在网页里阅读和编辑，也可以让 Agent 通过 MCP 搜索、创建和修改文档。这几种方式使用同一份文件。
 

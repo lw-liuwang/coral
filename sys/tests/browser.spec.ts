@@ -95,8 +95,13 @@ test('formula batches keep navigation responsive, restore reading position and f
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
   await expect(page.locator('[data-math-rendered]')).toHaveCount(200);
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
-  await editor.fill('# Replacement\n\n$z^2$');
+  const replacement = '# Replacement\n\n$z^2$';
+  await editor.focus();
+  await editor.press('ControlOrMeta+A');
+  await page.keyboard.insertText(replacement);
+  await expect(page.locator('#editor')).toHaveValue(replacement);
   await expect(page.locator('#preview [data-math-rendered]')).toHaveCount(1);
   await expect(page.locator('#preview')).not.toContainText('Section 60');
   expect(await page.locator('#preview [data-tex]').getAttribute('data-tex')).toBe('z^2');

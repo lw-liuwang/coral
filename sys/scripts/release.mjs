@@ -68,12 +68,12 @@ try {
     env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', GOAMD64: 'v1', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' }, stdio: 'inherit',
   });
   const readme = `# Coral ${version} — Linux x86_64\n\n` +
-    '这是便携程序，运行不需要 Go、Node.js、npm 或额外的 C 运行库。编辑器、公式、图表和字体已内嵌。\n\n' +
-    '在可写目录解压后运行 ./coral，再打开 http://127.0.0.1:8300。按 Ctrl+C 停止。HTTP MCP 地址为 http://127.0.0.1:8300/mcp；stdio 使用 ./coral --stdio。\n\n' +
-    '首次运行在程序旁创建 obsdian/default/。升级保留 obsdian/、.coral/、config.yaml 及知识库中的历史、回收站和备份，只替换程序与说明。示例配置使用 data_dir: "."；默认无需配置。\n\n' +
-    '便携版默认只监听本机。需要 Ubuntu/Debian systemd 服务和可信内网 HTTP 访问时，请使用同一发行页的 DEB。服务器不需要浏览器，客户端需要已有浏览器。\n\n' +
-    'Git 为可选历史记录工具；没有 Git 时，保存、搜索、冲突保护、本地备份和回收站仍可使用。外部图片、网站或服务仍需要相应网络。\n\n' +
-    'BUILD.json 记录构建来源，THIRD_PARTY_NOTICES.txt 保留第三方许可。下载校验见同一发行页的 SHA256SUMS。\n';
+    'This portable program needs no runtime Go, Node.js, npm, or extra C runtime. The editor, math rendering, diagrams, and fonts are embedded.\n\n' +
+    'Extract into a writable directory, run ./coral, and open http://127.0.0.1:8300. Press Ctrl+C to stop. HTTP MCP is available at http://127.0.0.1:8300/mcp; use ./coral --stdio for stdio MCP.\n\n' +
+    'The first run creates obsdian/default/ beside the program. When upgrading, retain obsdian/, .coral/, config.yaml, and each vault\'s history, trash, and backups; replace only the program and instructions. The optional config.example.yaml uses data_dir: ".". No configuration is needed by default.\n\n' +
+    'The portable version listens on loopback by default. For an Ubuntu/Debian systemd service with trusted-intranet HTTP access, use the DEB from the same release. The server needs no browser; the client computer needs an existing browser.\n\n' +
+    'Git is optional for commit history. Without Git, saves, search, version-conflict protection, local backups, and trash still work. External images, websites, and services retain their own connectivity requirements.\n\n' +
+    'BUILD.json records build provenance. THIRD_PARTY_NOTICES.txt contains third-party license notices. Verify downloads using SHA256SUMS from the same release.\n';
   const config = 'server:\n  host: "127.0.0.1"\n  port: 8300\ndata_dir: "."\nsearch:\n  results_per_page: 20\nvaults: {}\n';
   const entries = [
     { name: 'coral', bytes: await readFile(join(payload, 'coral')), mode: 0o755 },

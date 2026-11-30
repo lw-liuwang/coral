@@ -113,7 +113,7 @@ func (r *Registry) layout(title, content, nonce string, o pageOptions) (string, 
 	if o.VaultID != "" {
 		trashURL += "?vault=" + encodeURI(o.VaultID)
 	}
-	sidebar := `<aside class="sidebar" id="folder-drawer" data-drawer="folders" aria-label="知识库导航"><a class="brand" href="/" aria-label="coral · 全部知识库">` + icon("library") + ` coral</a>` + search.String() + menu("切换知识库", vaultLinks, name, "library") + `<div class="sidebar-scroll">` + tree + `</div><a class="sidebar-trash" href="` + escape(trashURL) + `">` + icon("trash-2") + `回收站</a></aside>`
+	sidebar := `<aside class="sidebar" id="folder-drawer" data-drawer="folders" aria-label="知识库导航"><a class="brand" href="/" aria-label="coral · 全部知识库"><span class="brand-icon" aria-hidden="true">🪸</span>coral</a>` + search.String() + menu("切换知识库", vaultLinks, name, "library") + `<div class="sidebar-scroll">` + tree + `</div><a class="sidebar-trash" href="` + escape(trashURL) + `">` + icon("trash-2") + `回收站</a></aside>`
 	crumbs := ""
 	if o.VaultID != "" {
 		type crumb struct{ label, href string }
@@ -204,7 +204,7 @@ func (r *Registry) layout(title, content, nonce string, o pageOptions) (string, 
 		header = `<div class="page-head">` + header + `</div>`
 		topClass += " directory-header"
 	}
-	return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="editor-style-nonce" content="` + escape(nonce) + `"><title>` + escape(title) + ` · coral</title><script src="/static/drawers.js"></script><link rel="stylesheet" href="/static/coral.css"><link rel="stylesheet" href="/static/highlight.css"><link rel="stylesheet" href="/static/katex/katex.min.css"></head><body class="` + class + `">` + sidebar + noteList + outline + `<main class="workspace"><header class="` + topClass + `">` + header + `</header><div class="page-content">` + content + `</div></main><script type="module" src="/static/client.js"></script></body></html>`, nil
+	return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="editor-style-nonce" content="` + escape(nonce) + `"><title>` + escape(title) + ` · coral</title><link rel="icon" type="image/svg+xml" href="/static/coral.svg"><script src="/static/drawers.js"></script><link rel="stylesheet" href="/static/coral.css"><link rel="stylesheet" href="/static/highlight.css"><link rel="stylesheet" href="/static/katex/katex.min.css"></head><body class="` + class + `">` + sidebar + noteList + outline + `<main class="workspace"><header class="` + topClass + `">` + header + `</header><div class="page-content">` + content + `</div></main><script type="module" src="/static/client.js"></script></body></html>`, nil
 }
 func (r *Registry) folderTree(id, dir string) (string, error) {
 	dirs, err := r.Directories(id)

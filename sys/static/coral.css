@@ -164,6 +164,7 @@ a:hover { text-decoration: underline; }
 .sidebar { display: flex; flex-direction: column; gap: 0.7rem; position: sticky; top: 0; height: 100dvh; padding: 1.15rem 0.65rem 0.65rem; background: var(--surface-subtle); border-right: 1px solid var(--border); min-width: 0; }
 .brand { padding: 0.2rem 0.6rem; font-weight: 600; font-size: 1.1rem; color: var(--fg); letter-spacing: -0.03em; }
 .brand:hover { text-decoration: none; }
+.brand-icon { flex: none; font-size: 24px; line-height: 1; }
 .sidebar-nav { display: flex; flex-direction: column; gap: 3px; min-height: 0; }
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .sidebar-nav a, .folder-tree a, .sidebar-trash { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.55rem; border-radius: 5px; font-size: 0.82rem; color: var(--nav-fg); min-width: 0; }

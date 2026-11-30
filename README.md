@@ -1,4 +1,4 @@
-# coral
+# 🪸 coral
 
 Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。你可以在 Obsidian 里写笔记，在网页里阅读和编辑，也可以让 Agent 通过 MCP 搜索、创建和修改文档。这几种方式使用同一份文件。
 
@@ -6,21 +6,21 @@ Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。�
 
 ## 启动
 
-Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。3.2.0 面向 Linux x86_64 服务器，安装和运行发行包不需要联网，也不需要 Node.js、npm、Go 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
+Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。3.2.1 面向 Linux x86_64 服务器，安装和运行发行包不需要联网，也不需要 Node.js、npm、Go 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
 
 ### 下载安装包
 
-3.2.0 的发行包见 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.0)。可在联网电脑下载后复制到离线服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.0` 标签。
+3.2.1 的发行包见 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.1)。可在联网电脑下载后复制到离线服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.1` 标签。
 
 | 使用方式 | 安装包 |
 |---|---|
-| Ubuntu / Debian x86_64 服务器 | `coral_3.2.0_amd64.deb` |
-| Linux x86_64 便携程序 | `coral-3.2.0-linux-amd64.tar.gz` |
+| Ubuntu / Debian x86_64 服务器 | `coral_3.2.1_amd64.deb` |
+| Linux x86_64 便携程序 | `coral-3.2.1-linux-amd64.tar.gz` |
 
 DEB 面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 amd64 服务器。在服务器上执行：
 
 ```bash
-sudo dpkg -i coral_3.2.0_amd64.deb
+sudo dpkg -i coral_3.2.1_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -33,13 +33,13 @@ DEB 只依赖系统已有的基础组件：`systemd-sysv`、`adduser` 和 `init-
 
 ### 使用便携版
 
-3.2.0 提供 Linux x86_64 便携包。在可写目录解压后运行 `./coral`，默认只监听本机的 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。需要系统服务和默认内网访问时，使用上面的 DEB。
+3.2.1 提供 Linux x86_64 便携包。在可写目录解压后运行 `./coral`，默认只监听本机的 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。需要系统服务和默认内网访问时，使用上面的 DEB。
 
 首次运行会在程序旁创建 `obsdian/default/`。更新时保留 `obsdian/`、`.coral/` 和已有的 `config.yaml`，只替换程序与说明文件。无需转换原有 Markdown 或语言版本。需要指定已有数据位置时，使用 `--data-dir`。包内的 `config.example.yaml` 使用当前目录保存数据，复制为 `config.yaml` 后即可按需修改。
 
 ### 从源码运行（开发）
 
-从源码首次构建需要 **Go 1.26+、Node.js 22.13+ 和 npm**，并需提前准备构建依赖。Node.js 只用于构建浏览器中的编辑器、公式和图表组件；离线部署应使用已构建的发行包。下面保留各系统的开发入口，3.2.0 发行包仅面向 Linux x86_64。
+从源码首次构建需要 **Go 1.26+、Node.js 22.13+ 和 npm**，并需提前准备构建依赖。Node.js 只用于构建浏览器中的编辑器、公式和图表组件；离线部署应使用已构建的发行包。下面保留各系统的开发入口，3.2.1 发行包仅面向 Linux x86_64。
 
 #### Windows
 
@@ -380,11 +380,11 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建 Linux amd64 程序。发布机器需要 Go、Node.js、npm 及已准备好的构建依赖；归档和 DEB 封装不需要额外安装编译器或系统打包工具。产物写入 `output/coral-3.2.0/release/`，仅包含 Linux x86_64 便携包、DEB、`manifest.json` 和 `SHA256SUMS`。
+脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建 Linux amd64 程序。发布机器需要 Go、Node.js、npm 及已准备好的构建依赖；归档和 DEB 封装不需要额外安装编译器或系统打包工具。产物写入 `output/coral-3.2.1/release/`，仅包含 Linux x86_64 便携包、DEB、`manifest.json` 和 `SHA256SUMS`。
 
-`--commit` 必须指向当前 `HEAD`；便携归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同便携归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.2.0 的变更与升级说明见[发行说明](sys/docs/releases/3.2.0.md)。
+`--commit` 必须指向当前 `HEAD`；便携归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同便携归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.2.1 的变更与升级说明见[发行说明](sys/docs/releases/3.2.1.md)。
 
-离线安装、升级、卸载和数据保留的可复现测试命令见[安装验证](sys/docs/design/installation.md#安装验证)。测试镜像在准备阶段下载依赖，实际安装检查使用禁网的 systemd 容器；容器重启不等同于物理机或虚拟机的内核重启。
+离线安装、升级、卸载和数据保留的可复现测试命令见[安装验证](sys/docs/design/installation.md#installation-verification)。测试镜像在准备阶段下载依赖，实际安装检查使用禁网的 systemd 容器；容器重启不等同于物理机或虚拟机的内核重启。
 
 ## License
 

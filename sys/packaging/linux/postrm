@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove)
+        deb-systemd-helper mask coral.service >/dev/null || true
+        ;;
+    purge)
+        deb-systemd-helper purge coral.service >/dev/null || true
+        deb-systemd-helper unmask coral.service >/dev/null || true
+        # Notes, recovery state, backups and their service UID survive even purge.
+        ;;
+esac
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload
+        fi
+        ;;
+esac

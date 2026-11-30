@@ -1,0 +1,2 @@
+/sys/static/** text eol=lf
+/sys/packaging/linux/* text eol=lf

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/coral/coral --config /etc/coral/config.yaml "$@"

@@ -1,0 +1,96 @@
+# 离线安装与数据保留
+
+Coral 3.2.0 面向 Linux x86_64 服务器，提供 DEB 和便携归档。安装包包含原生 Go 程序、编辑器、公式、Mermaid 图表、字体和网页资源；用户不需要安装 Go、Node.js、npm 或额外的 C 运行库。可在联网电脑下载后，将安装包和同一发行页的 `SHA256SUMS` 复制到离线环境。
+
+Git 是可选依赖，用于在知识库中生成提交历史。没有 Git 时，笔记保存、搜索、版本冲突检查、本地备份和回收站仍可使用。程序本身不需要公网；笔记中的外部图片、链接和外部服务仍需要相应网络。
+
+## Ubuntu / Debian 服务器安装
+
+`coral_3.2.0_amd64.deb` 面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 x86_64 服务器。系统需要已有 `systemd-sysv`、`adduser` 和 `init-system-helpers` 基础组件；安装包不会联网安装缺失组件。极简容器和没有 systemd 的系统不属于这个 DEB 的安装目标，可使用便携程序自行管理进程。
+
+```bash
+sudo dpkg -i coral_3.2.0_amd64.deb
+systemctl status coral
+sudo coral --print-urls
+```
+
+首次安装会创建专用的无登录 `coral` 用户和组，启用并启动 `coral.service`。服务不会以 root 运行。服务器不需要桌面环境或浏览器。
+
+默认监听 `0.0.0.0:8300`。`sudo coral --print-urls` 按当前配置的端口和本机网卡列出网页与 MCP 地址；在客户端浏览器打开对应的内网地址即可使用。默认网页地址为 `http://<服务器内网IP>:8300`，HTTP MCP 为该地址加 `/mcp`。这是可信内网的 HTTP 免登录部署：能访问端口的人都能读写全部笔记，传输不加密。安装程序不自动开放防火墙；需要限制来源时，使用服务器已有的网络管理方式。不要将这个端口直接暴露到公网。
+
+程序文件与用户数据分开：
+
+| 内容 | 位置 |
+|---|---|
+| 配置 | `/etc/coral/config.yaml` |
+| 数据根目录 | `/var/lib/coral` |
+| 程序 | `/usr/lib/coral/coral` |
+| 命令行入口 | `/usr/bin/coral` |
+| 运行日志 | systemd journal |
+
+配置由 root 管理、`coral` 组可读。数据根目录初次创建时归 `coral` 所有，不对其他普通用户开放。服务和命令行入口显式使用安装配置，避免把笔记写进程序目录。`--print-urls` 只读取配置并列出当前地址，不启动服务或创建笔记。
+
+```bash
+sudo systemctl stop coral
+sudo systemctl start coral
+sudo systemctl restart coral
+journalctl -u coral -n 100 --no-pager
+```
+
+修改配置后重启服务。升级使用同一条 `dpkg -i` 命令；已有配置按 Debian 配置文件规则保留，停止、禁用或屏蔽的服务不会因为升级被重新启用。升级前正在运行的服务会切换到新程序。若新配置或文件权限导致启动失败，先查看日志并修复，或重新安装之前的 DEB；不要覆盖数据目录。
+
+本机 stdio MCP 需要以能访问数据的服务用户运行：
+
+```bash
+sudo -u coral coral --stdio
+```
+
+### 接入旧数据与外部知识库
+
+停止旧 Coral 进程后，在 `/etc/coral/config.yaml` 中将 `data_dir` 指向旧数据根目录。该目录中的 `obsdian/`、`.coral/`、知识库内的 `.git/`、`.trash/` 和 `.coral-backups/` 都应保留。外部知识库的路径建议写成绝对路径，避免复制配置后改变相对路径含义。
+
+确认 `coral` 用户有需要的目录访问和文件读写权限，再启动服务。安装或升级不会递归修改已有笔记和外部知识库的所有权，也不会自动扫描或移动旧安装的数据。已有同名但并非 Coral 创建的系统账户会导致安装中止，应先由管理员处理账户冲突。
+
+### 卸载与重装
+
+```bash
+sudo dpkg -r coral
+```
+
+普通卸载会停止服务、删除程序和服务单元，保留配置、笔记、回收站和备份。重新安装会使用保留内容，不会用默认数据覆盖它们。
+
+```bash
+sudo dpkg -P coral
+```
+
+彻底卸载会按 Debian 规则删除包配置，但仍保留数据目录和 `coral` 服务账户及 UID。数据不随卸载删除；确需清除时，应先自行备份并核对目标路径。
+
+## 便携版与浏览器兼容
+
+`coral-3.2.0-linux-amd64.tar.gz` 是 Linux x86_64 便携包，保留已有 CLI 参数和 stdio MCP 接口。解压到可写目录后运行 `./coral`，按 `Ctrl+C` 停止。便携版默认在程序旁保存数据，升级时保留 `obsdian/`、`.coral/`、配置文件和知识库内部的历史与备份，只替换程序和说明。
+
+便携版默认只监听 `127.0.0.1:8300`；DEB 使用上述内网监听配置。使用已有配置或 `--data-dir` 时，要同时核对配置中注册的外部知识库；仅改变数据根目录不会移除已有外部注册。
+
+浏览器将普通 `http://服务器IP` 视为非安全上下文，可能不提供 Clipboard API。Coral 会在用户点击时使用兼容复制方式；仍被阻止时显示已选中的链接，可通过键盘或右键菜单手动复制。关闭面板后焦点回到原操作，现有文字选择保留。
+
+同一浏览器的草稿和阅读记录按访问地址保存。请保持端口与常用主机地址稳定；改用另一个 IP 或主机名不会自动迁移旧地址中的浏览器草稿。
+
+## 安装验证
+
+仓库提供可重复运行的 Linux 安装验证脚本。在 `sys/` 中先准备 Docker 测试镜像：
+
+```bash
+docker build -f tests/install/Dockerfile.linux --build-arg BASE=debian:12 -t coral-install-test:debian12 .
+```
+
+镜像准备和测试脚本的 Node.js 依赖属于维护者的测试环境，可以在联网时提前准备。实际安装检查在 `--network=none`、systemd 为 PID 1 的独立容器中运行，不从网络补装依赖：
+
+```bash
+npm run test:install:linux -- --package /path/coral_3.2.0_amd64.deb --baseline-archive /path/coral-3.1.0-linux-amd64.tar.gz --platform debian12 --output /path/results
+```
+
+`--platform` 可选 `debian12`、`debian13`、`ubuntu22`、`ubuntu24` 或 `ubuntu26`；分别提前以对应的 `debian:12`、`debian:13`、`ubuntu:22.04`、`ubuntu:24.04`、`ubuntu:26.04` 基础镜像构建同名 `coral-install-test:<平台>` 测试镜像。路径占位符需换成实际的待测 DEB、3.1.0 Linux x86_64 便携包及结果目录。
+
+测试覆盖禁网安装、非 root 服务账户、网页与两种 MCP 传输、版本冲突、回收恢复、升级保留配置及运行状态、容器重启、卸载和重装。升级基线将 3.1.0 便携程序重新封装成测试 DEB，以验证旧程序替换与数据保留；它不是曾经发布过的 3.1.0 DEB。
+
+这五种发行版用户空间的 systemd 容器共享宿主内核。容器重启验证了容器内服务重新启动，未覆盖物理机或虚拟机的完整内核重启；各次执行结果保存在指定输出目录的报告中。

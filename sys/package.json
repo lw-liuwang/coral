@@ -1,6 +1,6 @@
 {
   "name": "coral",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "type": "module",
   "description": "A Markdown knowledge base, Obsidian Vault browser and read-write MCP server",
@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node scripts/go.mjs test ./... && tsx --test tests/*.test.ts tests/reference/*.test.ts",
     "test:browser": "npm run build && playwright test",
+    "test:install:linux": "node scripts/test-install-linux.mjs",
     "release:build": "node scripts/release.mjs",
     "benchmark:motion": "node scripts/benchmark-motion.mjs"
   },

@@ -11,7 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "3.1.0"
+const Version = "3.2.0"
 
 type Config struct {
 	Server struct {

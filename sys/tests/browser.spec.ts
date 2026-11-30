@@ -1717,7 +1717,8 @@ test('copy feedback is visible, announced, and resets after repeated clicks or r
   }));
   await copy.click();
   await expect(copy.locator('span:not([aria-hidden])')).toHaveText('复制失败，请重试');
-  await expect(page.getByRole('status').filter({ hasText: '复制失败，请重试' })).toHaveCount(1);
+  await expect(page.getByRole('dialog', { name: '手动复制链接' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '待复制内容' })).toHaveValue(await copy.getAttribute('data-copy') ?? '');
 });
 
 test('move notes from the directory and document pages with collision protection', async ({ page, applicationUrl, applicationDirectory }, testInfo) => {

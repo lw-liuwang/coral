@@ -453,7 +453,7 @@ func (r *Registry) documentPage(d Document, nonce, returnTo, op string) (string,
 		header += button(returnTo, "返回搜索", "arrow-left", false)
 	}
 	header += languageLink + button(withReturn(editURL(d.URI), returnTo), "编辑", "pencil", true) + menu("文档操作", actions, "", "") + `</div></div>`
-	content := operationNotice(r.optionalReport(d.VaultID, op)) + alert(d.Warning) + `<div class="alert" role="alert" data-document-update-error hidden></div><div class="update-notice" data-reading-update hidden role="status"><span>笔记已更新</span><button class="btn" type="button" data-load-update>加载更新</button></div><article class="md-body" lang="` + docLanguage(d) + `" data-reading-version="` + d.Version + `" data-reading-note-version="` + f.Signature + `" data-reading-note="` + escape(f.Primary.URI) + `" data-reading-document="` + escape(d.URI) + `" data-reading-directory="` + escape(ResourceURI(d.VaultID, dir)) + `">` + body + `</article>`
+	content := operationNotice(r.optionalReport(d.VaultID, op)) + alert(d.Warning) + `<div class="update-notice alert" role="alert" data-document-update-error hidden></div><div class="update-notice" data-reading-update hidden role="status"><span>笔记已更新</span><button class="btn" type="button" data-load-update>加载更新</button></div><article class="md-body" lang="` + docLanguage(d) + `" data-reading-version="` + d.Version + `" data-reading-note-version="` + f.Signature + `" data-reading-note="` + escape(f.Primary.URI) + `" data-reading-document="` + escape(d.URI) + `" data-reading-directory="` + escape(ResourceURI(d.VaultID, dir)) + `">` + body + `</article>`
 	siblings := []Document{}
 	index := -1
 	for _, other := range notes {

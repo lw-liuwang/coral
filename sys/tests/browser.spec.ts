@@ -49,6 +49,13 @@ async function openActions(page: Page, label: string) {
   if (await summary.locator('..').getAttribute('open') === null) await summary.click();
 }
 
+async function answerConfirmation(page: Page, options: { accept?: boolean; action?: string; message?: string } = {}) {
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  if (options.message) await expect(dialog).toContainText(options.message);
+  await dialog.getByRole('button', { name: options.accept === false ? '取消' : options.action ?? '移入回收站', exact: true }).click();
+}
+
 test('reading loads no editor and revalidates the cached browser entry', async ({ page, applicationUrl }) => {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
@@ -324,6 +331,14 @@ test('article outline stays beside reading, supports keyboard jumps and tracks t
   expect(linkBox.y).toBeGreaterThanOrEqual(navBox.y);
   expect(linkBox.y + linkBox.height).toBeLessThanOrEqual(navBox.y + navBox.height + 1);
   await page.screenshot({ path: testInfo.outputPath('article-outline-reading.png') });
+  await page.setViewportSize({ width: 1280, height: 300 });
+  await expect(later).toHaveAttribute('aria-current', 'location');
+  await expect.poll(() => later.evaluate(link => {
+    const viewport = link.closest('.article-toc-scroll')!.getBoundingClientRect();
+    const bounds = link.getBoundingClientRect();
+    return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom + 1;
+  })).toBeTruthy();
+  await page.setViewportSize({ width: 1280, height: 900 });
   const duplicates = toc.getByRole('link', { name: '重复标题', exact: true });
   expect(await duplicates.nth(0).getAttribute('href')).not.toBe(await duplicates.nth(1).getAttribute('href'));
   await duplicates.nth(1).click();
@@ -617,6 +632,132 @@ test('destructive native forms require confirmation and retain recovery without 
   } finally { await context.close(); }
 });
 
+test('confirmation dialogs preserve focus and submit one approved action after repeated opens', async ({ page, applicationUrl }, testInfo) => {
+  await page.goto(applicationUrl + '/?vault=default');
+  await openActions(page, '文档操作：开发记录');
+  const trigger = page.getByRole('button', { name: '删除文档：开发记录', exact: true });
+  await trigger.evaluate(button => { button.setAttribute('name', 'confirmation_source'); button.setAttribute('value', 'row_delete'); });
+  const submissions: URLSearchParams[] = [];
+  await page.route('**/delete', async route => {
+    submissions.push(new URLSearchParams(route.request().postData() ?? ''));
+    await route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Confirmed once</h1>' });
+  });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '移入回收站', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('开发记录');
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+  await trigger.evaluate(button => {
+    const submitter = button as HTMLButtonElement;
+    submitter.form!.requestSubmit(submitter); submitter.form!.requestSubmit(submitter);
+  });
+  await expect(page.locator('dialog[open]')).toHaveCount(1);
+  expect(submissions).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(page.locator('input[name="confirmed"]')).toHaveCount(0);
+  await trigger.press('Enter');
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(submissions).toHaveLength(0);
+  await trigger.click();
+  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await expect(dialog).toBeHidden();
+  await trigger.click();
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+  await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))));
+  await page.screenshot({ path: testInfo.outputPath('confirmation-dialog.png') });
+  const navigated = page.waitForURL('**/delete');
+  await dialog.getByRole('button', { name: '移入回收站', exact: true }).evaluate(button => {
+    (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click();
+  });
+  await navigated;
+  await expect(page.getByRole('heading', { name: 'Confirmed once', exact: true })).toBeVisible();
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].get('confirmed')).toBe('1');
+  expect(submissions[0].get('confirmation_source')).toBe('row_delete');
+  expect(submissions[0].get('uri')).toContain(encodeURIComponent('开发记录'));
+  expect(submissions[0].get('version')).toBeTruthy();
+});
+
+test('confirmation falls back to browser confirmation when modal dialogs are unavailable', async ({ page, applicationUrl }) => {
+  await page.addInitScript(() => { Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { value: undefined, configurable: true }); });
+  await page.goto(applicationUrl + '/?vault=default');
+  await openActions(page, '文档操作：开发记录');
+  page.once('dialog', async dialog => { expect(dialog.type()).toBe('confirm'); expect(dialog.message()).toContain('开发记录'); await dialog.dismiss(); });
+  await page.getByRole('button', { name: '删除文档：开发记录', exact: true }).click();
+  await expect(page.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(page.locator('input[name="confirmed"]')).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '删除文档：开发记录', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('已移入回收站');
+});
+
+test('confirmation fits a narrow dark layout with reduced motion and native keyboard focus', async ({ page, applicationUrl }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.goto(applicationUrl + '/?vault=default');
+  await openActions(page, '文件夹操作：assets');
+  const trigger = page.getByRole('button', { name: '删除文件夹：assets', exact: true });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '移入回收站', exact: true });
+  const cancel = dialog.getByRole('button', { name: '取消', exact: true });
+  const accept = dialog.getByRole('button', { name: '移入回收站', exact: true });
+  await expect(dialog).toContainText('附件');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(accept).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
+  expect(await dialog.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe('rgb(255, 255, 255)');
+  expect(await page.evaluate(() => document.getAnimations().some(animation => animation.playState === 'running' || animation.pending))).toBeFalsy();
+  await page.screenshot({ path: testInfo.outputPath('confirmation-dark-mobile-reduced.png') });
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test('stopping an approved native submission allows a later action to ask for confirmation again', async ({ page, applicationUrl }) => {
+  await page.goto(applicationUrl + '/?vault=default');
+  await openActions(page, '文档操作：开发记录');
+  let started!: () => void;
+  const requestStarted = new Promise<void>(resolve => { started = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const protocol = await page.context().newCDPSession(page);
+  await page.route('**/delete', async route => {
+    started(); await held;
+    await route.abort().catch(() => {});
+  });
+  try {
+    const trigger = page.getByRole('button', { name: '删除文档：开发记录', exact: true });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '移入回收站', exact: true });
+    const busy = await dialog.getByRole('button', { name: '移入回收站', exact: true }).evaluate(button => {
+      (button as HTMLButtonElement).click();
+      return document.querySelector('form[aria-busy]')?.getAttribute('aria-busy');
+    });
+    expect(busy).toBe('true');
+    await requestStarted;
+    await protocol.send('Page.stopLoading');
+    release();
+    await expect(dialog).toBeHidden();
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    await expect(trigger).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('form[action="/delete"]').filter({ has: trigger })).not.toHaveAttribute('aria-busy', 'true');
+    await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+    await answerConfirmation(page, { accept: false });
+    await expect(trigger).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
+  } finally { release(); await protocol.detach().catch(() => {}); }
+});
+
 test('mixed Markdown imports show each saved path and rejected-file reason', async ({ page, applicationUrl }, testInfo) => {
   await page.goto(applicationUrl + '/?vault=default');
   await openActions(page, '导入文档');
@@ -811,7 +952,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await expect(actions.getByRole('link', { name: '重命名', exact: true })).toHaveAttribute('class', 'btn');
     await expect(documentCopy).toHaveAttribute('data-copy', documentUri);
     await documentCopy.click();
-    await expect(documentCopy).toHaveText('已复制');
+    await expect(documentCopy.locator('span:not([aria-hidden])')).toHaveText('已复制');
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(documentUri);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath('full-document-path.png'), fullPage: true });
@@ -1274,6 +1415,17 @@ test('deep folder stays visible and long reading resumes after editing and an MC
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await expect(page.locator('[data-reading-update]')).toBeVisible();
     await expect(page.locator('article')).not.toContainText('Agent 添加的新内容。');
+    const articleTop = await page.locator('article').evaluate(element => element.getBoundingClientRect().top);
+    await page.route('**/api/document?**', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '更新检查暂时不可用' }) }));
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await expect(page.locator('[data-document-update-error]')).toBeVisible();
+    await expect(page.locator('[data-document-update-error]')).toHaveText('更新检查暂时不可用');
+    await expect(page.locator('[data-reading-update]')).toBeHidden();
+    expect(await page.locator('article').evaluate(element => element.getBoundingClientRect().top)).toBe(articleTop);
+    await page.unroute('**/api/document?**');
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await expect(page.locator('[data-reading-update]')).toBeVisible();
+    await expect(page.locator('[data-document-update-error]')).toBeHidden();
     await page.getByRole('button', { name: '加载更新', exact: true }).click();
     await expect(page.locator('article')).toContainText('Agent 添加的新内容。');
     await expect(page.getByRole('navigation', { name: '文章目录', exact: true }).getByRole('link', { name: 'Agent 新增章节', exact: true })).toHaveCount(1);
@@ -1557,14 +1709,14 @@ test('copy feedback is visible, announced, and resets after repeated clicks or r
   const copy = page.getByRole('button', { name: '复制文档 URI：项目设计', exact: true });
   await copy.click();
   await copy.click();
-  await expect(copy).toHaveText('已复制');
+  await expect(copy.locator('span:not([aria-hidden])')).toHaveText('已复制');
   await expect(page.getByRole('status').filter({ hasText: '已复制' })).toHaveCount(1);
   await expect(copy).toHaveText('复制链接');
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
     configurable: true, value: { writeText: async () => { throw new Error('Clipboard unavailable'); } },
   }));
   await copy.click();
-  await expect(copy).toHaveText('复制失败，请重试');
+  await expect(copy.locator('span:not([aria-hidden])')).toHaveText('复制失败，请重试');
   await expect(page.getByRole('status').filter({ hasText: '复制失败，请重试' })).toHaveCount(1);
 });
 
@@ -1780,37 +1932,37 @@ test('delete documents and folders directly from the listing with confirmation',
   await expect(page.getByLabel('文件夹操作：待删除', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.screenshot({ path: testInfo.outputPath('listing-delete.png'), fullPage: true });
-  page.once('dialog', dialog => dialog.dismiss());
   await openActions(page, '文档操作：开发记录');
   await page.getByRole('button', { name: '删除文档：开发记录', exact: true }).click();
+  await answerConfirmation(page, { accept: false });
   await expect(page.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
-  page.once('dialog', async dialog => { expect(dialog.message()).toContain('回收站'); await dialog.accept(); });
   await openActions(page, '文档操作：开发记录');
   await page.getByRole('button', { name: '删除文档：开发记录', exact: true }).click();
+  await answerConfirmation(page, { message: '回收站' });
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await expect(page.getByRole('link', { name: '开发记录', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '待删除', exact: true }).click();
   await page.getByRole('link', { name: 'nested', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '文档操作：目录文档');
   await page.getByRole('button', { name: '删除文档：目录文档', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   expect(new URL(page.url()).searchParams.get('directory')).toBe('待删除/nested');
   await page.getByRole('link', { name: '上级目录', exact: true }).click();
-  page.once('dialog', dialog => dialog.dismiss());
   await openActions(page, '文件夹操作：nested');
   await page.getByRole('button', { name: '删除文件夹：nested', exact: true }).click();
+  await answerConfirmation(page, { accept: false });
   await expect(page.getByRole('link', { name: 'nested', exact: true })).toBeVisible();
-  page.once('dialog', async dialog => { expect(dialog.message()).toContain('全部 0 个文件'); await dialog.accept(); });
   await openActions(page, '文件夹操作：nested');
   await page.getByRole('button', { name: '删除文件夹：nested', exact: true }).click();
+  await answerConfirmation(page, { message: '全部 0 个文件' });
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await expect(page.getByRole('link', { name: 'nested', exact: true })).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get('directory')).toBe('待删除');
   await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'default', exact: true }).click();
-  page.once('dialog', async dialog => { expect(dialog.message()).toContain('附件'); await dialog.accept(); });
   await openActions(page, '文件夹操作：assets');
   await page.getByRole('button', { name: '删除文件夹：assets', exact: true }).click();
+  await answerConfirmation(page, { message: '附件' });
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await expect(page.getByRole('link', { name: 'assets', exact: true })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '项目设计', exact: true })).toBeVisible();
@@ -1818,9 +1970,9 @@ test('delete documents and folders directly from the listing with confirmation',
 
 test('restore documents and folders from trash and confirm permanent deletion and emptying', async ({ page, applicationUrl }, testInfo) => {
   await page.goto(applicationUrl + '/?vault=default');
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '文档操作：项目设计');
   await page.getByRole('button', { name: '删除文档：项目设计', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await page.getByRole('link', { name: '回收站', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('回收站');
@@ -1829,39 +1981,39 @@ test('restore documents and folders from trash and confirm permanent deletion an
   await expect(page.getByRole('status')).toHaveText('已恢复。');
   await page.getByRole('link', { name: '返回知识库', exact: true }).click();
   await expect(page.getByRole('link', { name: '项目设计', exact: true })).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '文件夹操作：assets');
   await page.getByRole('button', { name: '删除文件夹：assets', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await page.goto(applicationUrl + '/trash');
   await page.getByRole('button', { name: '恢复：assets', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('已恢复。');
   await page.goto(applicationUrl + '/?vault=default');
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '文件夹操作：assets');
   await page.getByRole('button', { name: '删除文件夹：assets', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await page.goto(applicationUrl + '/trash');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.screenshot({ path: testInfo.outputPath('trash-files.png'), fullPage: true });
-  page.once('dialog', dialog => dialog.dismiss());
   await openActions(page, '回收内容操作：assets');
   await page.getByRole('button', { name: '彻底删除：assets', exact: true }).click();
+  await answerConfirmation(page, { accept: false, action: '彻底删除' });
   await expect(page.getByRole('button', { name: '恢复：assets', exact: true })).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '回收内容操作：assets');
   await page.getByRole('button', { name: '彻底删除：assets', exact: true }).click();
+  await answerConfirmation(page, { action: '彻底删除' });
   await expect(page.getByRole('status')).toHaveText('已彻底删除回收内容。');
   await expect(page.getByRole('button', { name: '恢复：assets', exact: true })).toHaveCount(0);
   await page.goto(applicationUrl + '/?vault=default');
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '文档操作：开发记录');
   await page.getByRole('button', { name: '删除文档：开发记录', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站');
   await page.goto(applicationUrl + '/trash');
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '回收站操作');
   await page.getByRole('button', { name: '清空回收站', exact: true }).click();
+  await answerConfirmation(page, { action: '清空回收站' });
   await expect(page.getByRole('status')).toHaveText('回收站已清空。');
   await expect(page.getByText('回收站为空。', { exact: true })).toBeVisible();
 });
@@ -1871,13 +2023,13 @@ test('recycle an entire knowledge base, restore it, and permanently delete it', 
   const vaultId = new URL(created.headers().location, applicationUrl).searchParams.get('vault')!;
   await page.request.post(applicationUrl + '/new', { form: { vault: vaultId, title: '保留文档', content: '可恢复的内容' } });
   await page.goto(applicationUrl);
-  page.once('dialog', dialog => dialog.dismiss());
   await openActions(page, '知识库操作：recycle');
   await page.getByRole('button', { name: '删除知识库：recycle', exact: true }).click();
+  await answerConfirmation(page, { accept: false });
   await expect(page.getByRole('link', { name: 'recycle', exact: true })).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '知识库操作：recycle');
   await page.getByRole('button', { name: '删除知识库：recycle', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站。');
   await expect(page.getByRole('link', { name: 'recycle', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '回收站', exact: true }).click();
@@ -1891,17 +2043,18 @@ test('recycle an entire knowledge base, restore it, and permanently delete it', 
   await page.getByRole('link', { name: '保留文档', exact: true }).click();
   await expect(page.locator('article')).toHaveText('可恢复的内容');
   await page.goto(applicationUrl);
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '知识库操作：recycle');
   await page.getByRole('button', { name: '删除知识库：recycle', exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.getByRole('status')).toContainText('已移入回收站。');
   await page.getByRole('link', { name: '回收站', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await openActions(page, '回收知识库操作：recycle');
   await page.getByRole('button', { name: '彻底删除知识库：recycle', exact: true }).click();
+  await answerConfirmation(page, { action: '彻底删除' });
   await expect(page.getByRole('status')).toHaveText('已彻底删除回收内容。');
   await expect(page.getByRole('button', { name: '恢复知识库：recycle', exact: true })).toHaveCount(0);
 });
+
 
 async function createLanguageFixture(page: Page, applicationUrl: string) {
   const directory = '双语课程';

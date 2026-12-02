@@ -56,6 +56,85 @@ async function answerConfirmation(page: Page, options: { accept?: boolean; actio
   await dialog.getByRole('button', { name: options.accept === false ? '取消' : options.action ?? '移入回收站', exact: true }).click();
 }
 
+test('generated drawer traces preserve independent state, accessibility, and reload preferences', async ({ page, applicationUrl }) => {
+  const names = ['folders', 'notes', 'chapters'] as const;
+  const expected = { folders: true, notes: true, chapters: true };
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri: 'coral://vault/default/项目设计.md' }));
+  for (let seed = 1; seed <= 8; seed++) {
+    await expect(page.locator('.drawer-controls')).toBeVisible();
+    let state = seed;
+    const before = { ...expected };
+    const actions = Array.from({ length: 48 }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const name = names[state % names.length];
+      expected[name] = !expected[name];
+      return name;
+    });
+    const failures = await page.evaluate(({ names, actions, before, seed }) => {
+      const model = { ...before };
+      const failures: string[] = [];
+      for (const [step, name] of actions.entries()) {
+        document.querySelector<HTMLButtonElement>(`[data-drawer-toggle="${name}"]`)!.click();
+        model[name] = !model[name];
+        for (const panel of names) {
+          const button = document.querySelector<HTMLButtonElement>(`[data-drawer-toggle="${panel}"]`)!;
+          const drawer = document.querySelector<HTMLElement>(`[data-drawer="${panel}"]`)!;
+          const open = model[panel];
+          if (button.getAttribute('aria-expanded') !== String(open) || drawer.inert !== !open
+            || document.documentElement.getAttribute(`data-${panel}-drawer`) !== (open ? 'open' : 'closed')
+            || localStorage.getItem('coral:drawer:v2:' + panel) !== (open ? 'open' : 'closed')) {
+            failures.push(`seed=${seed} step=${step} panel=${panel} expected=${open}`);
+          }
+        }
+      }
+      return failures;
+    }, { names, actions, before, seed });
+    expect(failures).toEqual([]);
+    await page.reload();
+    await expect(page.locator('.drawer-controls')).toBeVisible();
+    for (const name of names) {
+      await expect(page.locator(`[data-drawer-toggle="${name}"]`)).toHaveAttribute('aria-expanded', String(expected[name]));
+    }
+  }
+});
+
+test('generated confirmation traces require fresh approval and preserve cancelled native forms', async ({ page, applicationUrl }) => {
+  await page.goto(applicationUrl + '/?vault=default');
+  await openActions(page, '文档操作：开发记录');
+  const failures = await page.evaluate(async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="删除文档：开发记录"]')!;
+    const form = trigger.form!;
+    let approved = 0;
+    document.addEventListener('submit', event => {
+      if (event.target === form && !event.defaultPrevented) { approved++; event.preventDefault(); }
+    });
+    const failures: string[] = [];
+    for (let seed = 1; seed <= 8; seed++) {
+      let state = seed;
+      const next = () => state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      for (let step = 0; step < 12; step++) {
+        const countBefore = approved;
+        form.requestSubmit(trigger);
+        const dialog = document.querySelector<HTMLDialogElement>('.confirmation-dialog')!;
+        for (let repeat = next() % 4; repeat > 0; repeat--) form.requestSubmit(trigger);
+        if (!dialog.open || approved !== countBefore || form.querySelector('[name="confirmed"]')) failures.push(`seed=${seed} step=${step} leaked approval`);
+        const buttons = dialog.querySelectorAll<HTMLButtonElement>('button');
+        const action = next() % 4;
+        if (action === 0) { buttons[1].click(); buttons[1].click(); }
+        else if (action === 1) buttons[0].click();
+        else if (action === 2) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+        else window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        if (dialog.open || approved !== countBefore + Number(action === 0) || form.querySelector('[name="confirmed"]') || form.hasAttribute('aria-busy')) failures.push(`seed=${seed} step=${step} stale confirmation state`);
+      }
+    }
+    return failures;
+  });
+  expect(failures).toEqual([]);
+  await expect(page.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
+});
+
 test('reading loads no editor and revalidates the cached browser entry', async ({ page, applicationUrl }) => {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
@@ -1805,7 +1884,11 @@ test('mouse selection is visible on the active editor line and supports copy and
   await page.getByRole('link', { name: '编辑', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
   const original = '鼠标拖选这段文字，应该能看到清晰的选区。';
-  await editor.fill(original);
+  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+  await editor.click();
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(original);
+  await expect(editor).toHaveText(original);
   await editor.press('Home');
   const before = await page.screenshot();
   const line = (await editor.locator('.cm-line').first().boundingBox())!;

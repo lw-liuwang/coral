@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -17,12 +18,12 @@ type searchToken struct {
 
 func searchTokens(text string) []searchToken {
 	out := []searchToken{}
-	word := ""
+	word := []byte{}
 	start := 0
 	flush := func(end int) {
-		if word != "" {
-			out = append(out, searchToken{word, start, end})
-			word = ""
+		if len(word) != 0 {
+			out = append(out, searchToken{string(word), start, end})
+			word = word[:0]
 		}
 	}
 	for i, c := range text {
@@ -33,20 +34,20 @@ func searchTokens(text string) []searchToken {
 			continue
 		}
 		if unicode.IsLetter(c) || unicode.IsDigit(c) || unicode.Is(unicode.Co, c) {
-			if word == "" {
+			if len(word) == 0 {
 				start = i
 			}
-			letter := strings.ToLower(string(c))
-			if unicode.In(c, unicode.Latin) {
-				decomposed := []rune(norm.NFD.String(letter))
+			letter := unicode.ToLower(c)
+			if c > unicode.MaxASCII && unicode.In(c, unicode.Latin) {
+				decomposed := []rune(norm.NFD.String(string(letter)))
 				if len(decomposed) == 2 && decomposed[0] >= 'a' && decomposed[0] <= 'z' && unicode.IsMark(decomposed[1]) {
-					letter = string(decomposed[0])
+					letter = decomposed[0]
 				}
-				if letter == "ſ" {
-					letter = "s"
+				if letter == 'ſ' {
+					letter = 's'
 				}
 			}
-			word += letter
+			word = utf8.AppendRune(word, letter)
 		} else if c >= 0x300 && c <= 0x304 || c >= 0x306 && c <= 0x30c || c == 0x30f || c == 0x311 || c == 0x31b || c >= 0x323 && c <= 0x328 || c == 0x32d || c == 0x32e || c == 0x330 || c == 0x331 {
 			continue
 		} else {
@@ -228,14 +229,11 @@ func (r *Registry) Search(query, vaultID string, limit, cursor int) (map[string]
 		return a.Doc.URI < b.Doc.URI
 	})
 	results := []any{}
-	for _, c := range candidates[min(cursor, len(candidates)):min(cursor+limit, len(candidates))] {
+	begin, end, next := pageBounds(len(candidates), cursor, limit)
+	for _, c := range candidates[begin:end] {
 		m := c.Doc.Public()
 		m["snippet"], m["start_line"] = snippetHits(c.Doc, c.Hits)
 		results = append(results, m)
-	}
-	var next any
-	if cursor+limit < len(candidates) {
-		next = cursor + limit
 	}
 	return map[string]any{"results": results, "total": len(candidates), "next_cursor": next, "unavailable_vaults": unavailable, "skipped_documents": skipped}, nil
 }

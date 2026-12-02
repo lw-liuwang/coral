@@ -1,206 +1,204 @@
-# coral
+# Coral
 
-Coral 是一个自托管知识库，直接读写磁盘上的 Markdown 文件。你可以在 Obsidian 里写笔记，在网页里阅读和编辑，也可以让 Agent 通过 MCP 搜索、创建和修改文档。这几种方式使用同一份文件。
+Coral is a self-hosted knowledge base that reads and writes Markdown files directly on disk. Write in Obsidian, read and edit in the web interface, or let an AI agent search and update documents through MCP. All three use the same files.
 
-网页可以创建、上传、编辑和下载 Markdown 文档，支持按文件夹浏览、中文全文搜索、连续阅读、文件和文件夹重命名，以及回收站。编辑器使用 CodeMirror，支持语法高亮、实时预览、撤销重做和浏览器本地草稿。文档中的公式、Mermaid 图和 HTML 交互图都可以在网页里查看。
+The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its CodeMirror editor provides syntax highlighting, live preview, undo/redo, and local browser drafts. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
-## 启动
+The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.3.0 release notes](sys/docs/releases/3.3.0.md) for the scoped performance improvements, recovery changes, verification evidence, and remaining limits.
 
-Coral 后端使用 Go，编辑器、公式、图表和字体都打包在可执行文件中。3.2.1 面向 Linux x86_64 服务器，安装和运行发行包不需要联网，也不需要 Node.js、npm、Go 或额外的 C 运行库。Git 用于保存提交历史，是可选依赖；没有 Git 时，笔记保存、搜索、本地备份和回收站仍可使用。
+## Install and start
 
-### 下载安装包
+Coral has a native Go backend. The executable includes the editor, formula and diagram renderers, fonts, and other web assets. The Linux x86_64 release packages run offline without runtime Go, Node.js, npm, or an additional C runtime. Git is optional: it adds commit history, while saves, search, version checks, backups, and trash work without it.
 
-3.2.1 的发行包见 [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.2.1)。可在联网电脑下载后复制到离线服务器；[Gitee](https://gitee.com/lw-liuwang/coral) 同步源码与 `coral-v3.2.1` 标签。
+### Downloads
 
-| 使用方式 | 安装包 |
-|---|---|
-| Ubuntu / Debian x86_64 服务器 | `coral_3.2.1_amd64.deb` |
-| Linux x86_64 便携程序 | `coral-3.2.1-linux-amd64.tar.gz` |
+Download 3.3.0 from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.3.0). You can download on a connected computer and copy the files to an offline server. Source and tags are also mirrored on [Gitee](https://gitee.com/lw-liuwang/coral).
 
-DEB 面向使用 systemd 的 Ubuntu 22.04 / 24.04 / 26.04 LTS 与 Debian 12 / 13 的 amd64 服务器。在服务器上执行：
+| Deployment | Package |
+| --- | --- |
+| Ubuntu / Debian x86_64 server | `coral_3.3.0_amd64.deb` |
+| Linux x86_64 portable program | `coral-3.3.0-linux-amd64.tar.gz` |
+
+The DEB targets systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13 on amd64. On the server, run:
 
 ```bash
-sudo dpkg -i coral_3.2.1_amd64.deb
+sudo dpkg -i coral_3.3.0_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
 
-首次安装会启用并启动 `coral.service`。`--print-urls` 按当前配置列出网页和 MCP 地址，不启动另一份服务。在另一台电脑的浏览器打开输出中的内网地址，默认是 `http://<服务器内网IP>:8300`。服务器不需要浏览器，也不会自动修改防火墙。DEB 默认监听所有网卡，采用可信内网 HTTP 免登录方式；能访问该端口的人都能读写全部笔记。不要直接暴露到公网。
+The first installation enables and starts `coral.service`. `--print-urls` lists Web and MCP addresses from the current configuration without starting another service. Open a listed intranet address in a browser on another computer; the default is `http://<server-intranet-IP>:8300`. The server needs no browser, and installation does not change firewall rules.
 
-DEB 只依赖系统已有的基础组件：`systemd-sysv`、`adduser` 和 `init-system-helpers`。安装程序不会下载这些组件，也不会调用 `apt`、npm 或在线安装脚本。客户端需要已有浏览器；笔记引用的外部图片、链接及外部服务仍需要相应网络。
+**The DEB listens on all interfaces by default and provides HTTP without login, authentication, or encryption. Anyone who can reach the port can read and write every vault. Use it only on a controlled, trusted intranet; do not expose the port directly to the public internet.**
 
-安装、数据迁移、服务管理和卸载说明见[离线安装与数据保留](sys/docs/design/installation.md)。发布页的 `SHA256SUMS` 用于校验下载文件；包内 `BUILD.json` 记录版本、源码提交与构建参数。
+The DEB uses existing OS components: `systemd-sysv`, `adduser`, and `init-system-helpers`. Installation does not fetch dependencies or invoke `apt`, npm, or an online installation script. The client computer needs an existing browser. External images, links, and services referenced by notes retain their own connectivity requirements.
 
-### 使用便携版
+See [offline installation and data retention](sys/docs/design/installation.md) for migration, service management, upgrades, and removal. Verify downloads against the release's `SHA256SUMS`. Each package includes `BUILD.json` with its version, source commit, and build settings.
 
-3.2.1 提供 Linux x86_64 便携包。在可写目录解压后运行 `./coral`，默认只监听本机的 [http://127.0.0.1:8300](http://127.0.0.1:8300)，按 `Ctrl+C` 停止。需要系统服务和默认内网访问时，使用上面的 DEB。
+### Portable Linux package
 
-首次运行会在程序旁创建 `obsdian/default/`。更新时保留 `obsdian/`、`.coral/` 和已有的 `config.yaml`，只替换程序与说明文件。无需转换原有 Markdown 或语言版本。需要指定已有数据位置时，使用 `--data-dir`。包内的 `config.example.yaml` 使用当前目录保存数据，复制为 `config.yaml` 后即可按需修改。
+Extract the Linux x86_64 archive into a writable directory and run `./coral`. Open [http://127.0.0.1:8300](http://127.0.0.1:8300); press `Ctrl+C` to stop. The portable version listens on loopback by default. Use the DEB for a system service with the intranet defaults described above.
 
-### 从源码运行（开发）
+The first run creates `obsdian/default/` beside the program. When upgrading, retain `obsdian/`, `.coral/`, and your existing `config.yaml`; replace only the program and instructions. Existing Markdown and language associations need no conversion. Use `--data-dir` to select an existing data location. The bundled `config.example.yaml` uses the current directory as its data root; copy it to `config.yaml` to customize it.
 
-从源码首次构建需要 **Go 1.26+、Node.js 22.13+ 和 npm**，并需提前准备构建依赖。Node.js 只用于构建浏览器中的编辑器、公式和图表组件；离线部署应使用已构建的发行包。下面保留各系统的开发入口，3.2.1 发行包仅面向 Linux x86_64。
+### Run from source
 
-#### Windows
+A first source build requires **Go 1.26+, Node.js 22.13+, and npm**, with build dependencies available. Node.js builds browser components; the compiled server runs independently of it. Use prebuilt packages when deploying to an offline machine.
 
-双击项目根目录的 `run.cmd`，或在 PowerShell 中执行：
+On Windows, double-click the repository's `run.cmd`, or run it from PowerShell:
 
 ```powershell
 .\run.cmd
 ```
 
-已有 `sys/dist/coral.exe` 时，脚本直接启动它。首次从源码运行时，脚本会检查构建工具、安装缺少的 npm 依赖，并构建 Go 程序。无需安装 Bash 或 WSL。
+If `sys/dist/coral.exe` exists, the script starts it directly. Otherwise it checks the build tools, installs missing npm dependencies, and builds the Go program. Bash and WSL are not required. Keep the terminal open while running; press `Ctrl+C` to stop. A failed launch leaves its error visible. After updating source, run `npm.cmd ci` and `npm.cmd run build` in `sys/`, then start the program manually.
 
-运行时保留终端窗口，按 `Ctrl+C` 停止。出错时窗口会保留错误信息。更新源码后，在 `sys/` 中执行 `npm.cmd ci` 和 `npm.cmd run build`，再手动启动服务。
-
-#### Linux / macOS
-
-在项目根目录执行：
+On Linux or macOS, run this from the repository root:
 
 ```bash
 bash sys/run.sh
 ```
 
-已有 `sys/dist/coral` 时直接运行；否则安装缺少的浏览器构建依赖、构建 Go 程序并启动。
+The script runs `sys/dist/coral` when it exists; otherwise it installs missing browser build dependencies, builds, and starts the program. These are source-development entry points; the download table lists the packaged platforms for this release.
 
-启动后，打开 [http://127.0.0.1:8300](http://127.0.0.1:8300)。MCP 地址是 [http://127.0.0.1:8300/mcp](http://127.0.0.1:8300/mcp)。
+Open [http://127.0.0.1:8300](http://127.0.0.1:8300). The HTTP MCP endpoint is [http://127.0.0.1:8300/mcp](http://127.0.0.1:8300/mcp). Source and portable defaults listen only on loopback and have no account system. Use an authenticated reverse proxy when providing access beyond a trusted intranet.
 
-源码版和便携版默认只监听本机，目前没有账号或鉴权。跨越可信内网访问时，应通过带鉴权的反向代理接入；Linux DEB 的监听方式见上面的服务器安装说明。
+The interface follows system light/dark and reduced-motion preferences. Drawer, menu, and editor states take effect immediately; repeated actions can reverse a transition. Reduced-motion mode displays the final state directly.
 
-界面跟随系统的浅色、深色和减少动态效果设置。侧栏、菜单与编辑视图的状态直接生效，连续操作可以立即反向切换；减少动态效果时直接显示最终状态。
+## Manage vaults
 
-## 管理知识库
+Managed vaults live in `obsdian/<name>/`; the directory is intentionally spelled **`obsdian`**. In Obsidian, choose its action for opening a folder as a vault and select an individual directory, such as `obsdian/kernel/`. Web and MCP read the same disk content, so you can use them alongside Obsidian.
 
-知识库放在 `obsdian/<英文名>/` 下，注意目录拼写是 `obsdian`。在 Obsidian 中选择「打开文件夹作为仓库」，打开对应目录，例如 `obsdian/kernel/`，就能使用同一份笔记。Web 和 MCP 会读取磁盘上的最新内容，可以与 Obsidian 同时使用。
+Create a vault in the web interface, or place an existing vault under `obsdian/`. Auto-discovered directory names must start with a lowercase ASCII letter and contain only lowercase letters, digits, hyphens, or underscores, up to 64 characters.
 
-你可以在网页上创建知识库，也可以直接把已有仓库放进 `obsdian/`，Coral 会自动识别其中使用英文名的仓库，无需先注册。
+Web creation asks for a display name, which can contain Chinese or other Unicode text, and an optional description. Coral generates a safe directory name and stable ID, storing the display metadata in `.coral-vault.json`. It refuses to overwrite an existing directory or recycled vault.
 
-网页创建知识库时，只需填写名称，名称可以使用中文；简介选填。系统自动生成安全的目录名和稳定 ID，并在 `.coral-vault.json` 中保存显示名称与简介。同名目录和回收站内容不会被覆盖。直接放入 `obsdian/` 的仓库目录仍使用英文名。
+MCP's `create_vault.name` selects the ASCII directory name and ID. It starts with a letter and permits letters, digits, hyphens, and underscores, up to 64 characters; the service converts it to lowercase. Use `display_name` for a separate human-readable name. Existing calls remain compatible.
 
-MCP 的 `create_vault.name` 仍指定英文目录名和 ID，以英文字母开头，可包含字母、数字、连字符和下划线，最长 64 字符；可用 `display_name` 单独设置中文显示名称。已有调用无需修改。
+If `obsdian/` does not exist at startup, Coral creates `obsdian/default/`. If it already exists, Coral does not recreate a default vault you manually removed. After adding, deleting, or renaming vault directories on disk, use the refresh action at the top-right of the vault list. Manually removed managed vaults disappear from the list without entering Coral's trash.
 
-首次启动时，如果还没有 `obsdian/`，Coral 会创建 `obsdian/default/`。如果 `obsdian/` 已经存在，则不会重新创建你手动删除的默认仓库。
+An external vault registered in configuration remains listed as unavailable when its path cannot be accessed. Restore the path or remove its registration through the web interface.
 
-在磁盘上新增、删除或重命名知识库后，点击知识库列表右上角的刷新图标即可重新扫描。手动删除的托管仓库会从列表中移除，不会进入 Coral 回收站。
+## Read, search, and organize notes
 
-通过配置注册的外部仓库，如果路径无法访问，列表仍会显示「暂不可用」。你可以恢复路径，也可以在网页上删除它的注册记录。
+### Browse and resume reading
 
-## 阅读、搜索和整理文档
+Within each directory, `index.md` and `index.markdown` appear first, regardless of case or title, followed by folders and then other notes. Other names use natural ordering, such as `09`, `10`, `11`, `99`, `100`; three-digit numbering does not require renaming earlier files. MCP listings use the same natural traversal and index-file precedence.
 
-每个目录中的 `index.md` 或 `index.markdown` 优先显示，不区分大小写，方便从索引开始阅读；之后先列文件夹，再列其他文档。其他文件和文件夹按名称自然排序，例如 `09`、`10`、`11`、`99`、`100`，无需为了三位编号修改原有文件名。MCP 列表使用相同的排序规则。
+Previous/next links at the end of a note show neighboring titles and the current position within its directory. The document's More menu includes an action for opening its containing directory. Directory pages mark the last-opened note and offer resume/next actions.
 
-文末提供「上一篇 / 下一篇」，显示相邻文档的标题和当前篇目位置，按同一目录中的顺序切换。点击顶部「更多」菜单中的「所在目录」会定位到当前文档。目录页会标出上次打开的文档，并提供「继续阅读」和「下一篇」。
+A reading page has folder navigation, notes in the current folder, article headings, and the document, from left to right. The current folder expands automatically. Notes follow the directory order, with index files first; the active note is highlighted and scrolled into view. Associated Chinese/English versions share one entry, opening the Chinese version by default. Repeated titles include filenames to distinguish them.
 
-左栏用于切换知识库和文件夹，右侧显示目录、笔记或编辑器。当前文件夹自动展开并高亮。
+Headings follow the current document's hierarchy. Clicking one jumps to that section; scrolling highlights the current section. The three navigation columns start open, even for notes with no headings. Header buttons toggle folders, notes, and headings independently, giving their space back to the article. Each column scrolls independently, and the browser remembers its open/closed state.
 
-阅读页从左到右依次为文件夹导航、当前文件夹的笔记、文章章节、正文。笔记按目录中的自然顺序排列，`index.md` 优先，当前笔记高亮并自动进入可见区域；中英文版本合并显示，点击默认打开中文版。同名标题会附上文件名。章节按当前笔记的标题层级排列，点击直接跳转，滚动正文时高亮当前章节。阅读页默认展开三个栏目，包括没有章节标题的笔记。页头的「目录 / 笔记 / 章节」按钮分别一键开合对应栏目，隐藏后让出空间给正文；三栏独立滚动，浏览器会记住新的开合选择。
+The browser remembers the last note opened in each directory and the heading/scroll position of each note. Reloading or reopening restores that position; an explicit heading link takes precedence. Previous/next navigation starts at the beginning of the neighboring note. When a reading page or window becomes active, Coral checks the disk version and offers to load an update. It loads only after that action, preserving reading position and drawer preferences; an editor keeps its current draft. Reading history is local to the browser and does not mean a note was finished.
 
-当前浏览器会记住每个目录上次打开的笔记，以及每篇笔记读到的章节和滚动位置。刷新或重新打开时恢复位置，显式标题链接优先；点击「上一篇 / 下一篇」则从相邻笔记开头阅读。回到阅读页或重新激活窗口时，页面会检查磁盘版本，发现变化后显示「笔记已更新」。点击「加载更新」才会载入新内容，阅读位置与展开状态会保留；编辑页保留当前草稿。阅读记录不代表已经读完，也不会跨浏览器同步。
+### Search
 
-在侧栏输入关键词并回车即可搜索全部知识库；结果页可进一步选择单个知识库。空白分隔的关键词需要同时命中，例如 `KV 带宽` 可以找到「KV Cache 的容量与带宽」。精确标题或文件名优先，其次是标题、路径命中，再按正文相关度排序。结果显示所属知识库和相对路径，点击路径可打开所在目录并定位到文件。从结果打开笔记后，可以「返回搜索」回到原关键词、范围和页码；编辑、重命名和移动会保留这个返回入口。搜索支持分页和无 JavaScript 的表单提交，使用本地关键词索引，不运行模型。
+Enter keywords in the sidebar and press Enter to search all vaults. The results page can restrict the search to one vault. Whitespace-separated terms must all match. Exact titles or filenames rank first, followed by title/path matches and then body relevance. Results include the vault and relative path; opening the path locates the file in its directory.
 
-新建笔记默认放在当前目录，需要调整时展开「更改位置」选择文件夹。添加另一种语言时，普通笔记只需确认原文语言，系统会选择另一种语言；已关联的笔记会自动识别缺少的版本。
+Notes opened from results retain a return-to-search action with the original query, scope, and page. Editing, renaming, and moving retain that return context. Search supports pagination and native forms without JavaScript. It uses a local keyword index, without a model process. For bilingual notes, it searches the Chinese primary; ordinary single-language notes retain their own searchable content.
 
-编辑器为各个编辑页面分别保存浏览器本地草稿。只有一份草稿且与当前文档版本一致时会自动恢复，否则提供可选择的草稿；目录页也能打开「未保存草稿」。放弃草稿后仍可撤销，刷新页面也不会丢失撤销入口。保存过程中继续输入的内容会保留为未提交草稿。若磁盘文件已被其他程序修改，保存会停止，页面提供「查看最新版本」和「下载我的草稿」，方便对照处理。升级前的旧草稿也会提供恢复入口。
+### Edit and keep drafts
 
-从另一编辑页面恢复的原始草稿会继续保留，避免当前页面的保存或丢弃影响其他标签页。已保存相同内容的来源草稿会收进目录页的「较早草稿」，仍可展开并恢复。
+New notes default to the current directory. Expand the location control to choose another folder. When adding a language to an ordinary note, confirm the source language and Coral selects the other language; an existing association identifies the missing version automatically.
 
-复制后会直接显示「已复制」。普通内网 HTTP 会使用兼容的复制方式；浏览器阻止自动复制时，会提供已选中的链接供手动复制。删除笔记或文件夹仍需确认，移入回收站后可从操作结果中的「恢复」撤销这次删除。批量上传会显示逐个文件的结果，失败原因和实际保存路径可展开查看。
+Each editing page keeps its own local browser drafts. A single draft matching the current disk version is restored automatically; otherwise the editor offers recovery choices. Directory pages also list unsaved drafts. Discarding a draft can be undone, and the undo option survives a reload. Typing during a save leaves the newer text as an unsubmitted draft. If another program changes the disk version, saving stops and offers the latest version and a complete draft download for comparison. Older-format drafts retain a recovery path.
 
-目录页、文档页和编辑页都显示完整的逐级路径，可以点击目录返回。页面不直接展示 Coral URI，只提供复制按钮；复制结果是编码后的标准 URI，方便传给 Agent 或其他程序。文件夹和文档都可以复制 `coral://vault/<id>/<相对路径>` URI。
+Recovering a draft from another editing page preserves its original snapshot, so saving or discarding in the current tab does not erase another tab's work. A source snapshot whose identical content was saved appears under the directory's older-drafts disclosure and remains recoverable.
 
-网页和 MCP 都能重命名文件或文件夹，重命名后的文件仍在原父目录中，文档需保留 `.md` 或 `.markdown` 扩展名。重命名会改变路径和 URI，YAML 中的标题保持原样。目录页和阅读页的「更多」菜单提供复制链接、重命名、移动和删除；移动可以选择当前知识库内已有文件夹，也可以回到根目录。
+Copy actions display their result. Ordinary intranet HTTP uses a compatible clipboard method; if the browser blocks automatic copying, Coral provides selected text for manual copying. Deleting a note or folder requires confirmation. After recycling, the result offers restoration of that exact deletion. Batch uploads report each file, with expandable failure reasons and actual saved paths.
 
-网页移动或重命名时，会维护同一知识库内可解析的 Markdown 普通链接、引用式链接、Wiki 链接、本地图片路径，以及链接目标中的 Coral URI，包括其他笔记对被整理文件的引用。操作会预检查版本和路径、备份将改写的文档，并拒绝同名覆盖或并发修改；代码、HTML 和 YAML 原文不改写。整理后，页面可展开查看已更新的笔记和未处理引用。
+### Rename, move, and maintain links
 
-MCP 的 `move_document`、`rename_document` 和 `rename_directory` 增加可选参数 `update_links`，默认 `false` 保留原始字节；需要同时维护引用时显式传 `true`。例如移动 `work/2026-11-6.md` 时，把 `directory` 设为 `work/2026-11`、`update_links` 设为 `true`。启用引用维护后，调用返回新 URI、版本、`updated_documents`、`unresolved_links` 和 `operation_id`。如果返回带 `recovery` 的错误，先查看受影响的 URI 和冲突，使用保留的备份处理，避免重复执行。
+Directory, document, and editor pages show clickable breadcrumbs. Copy actions return encoded `coral://vault/<id>/<relative-path>` URIs for files or folders, without showing server-local paths.
 
-## 中英文版本
+Web and MCP can rename files and folders within their current parent. Document names retain `.md` or `.markdown`. Renaming changes the path and URI while preserving the YAML title. More menus provide copy, rename, move, and delete actions; a move selects an existing folder in the same vault or its root.
 
-一篇笔记可以保存中文和英文两个 Markdown 文件，目录和搜索只显示一篇笔记，并默认打开中文。搜索只查中文版本；英文译文用于进入阅读页后主动点击「English」切换，点击「中文」切回。普通笔记在「更多」菜单中点击「添加语言版本」，确认原文语言后填写译文并保存；已有语言关联时，菜单会明确显示可添加的中文版或英文版。当前语言的标题、正文和文章目录一起切换，编辑和下载针对当前语言。只有英文的已有单语言笔记仍按原样打开和搜索，补充中文版后再以中文作为默认入口和搜索内容。
+Web moves and renames maintain resolvable Markdown links, reference links, Wiki links, local image paths, and Coral URIs in the same vault, including incoming references from other notes. The operation preflights versions and paths, backs up documents it will rewrite, and rejects destination conflicts or detected concurrent changes. Code, HTML, YAML, and link-title text remain opaque. Afterward, the result can show updated notes and unresolved references.
 
-Agent 可以先完整读取源文，再调用 `create_language_version`，传入源文的 `uri`、最新 `version`、目标 `language`（`zh` 或 `en`）和译文 `content`。普通源文件默认按中文处理；原文是英文时加上 `source_language: "en"`。可用 `title` 指定译文标题。已有译文用 `read_document` 返回的语言 URI 和版本调用 `update_document`，不重复创建。整理整篇笔记时，建议同时传入读取结果中的 `note_version`，防止漏掉另一种语言的并发修改。完整流程见 `get_writing_guide({topic:"languages"})`。
+MCP's `move_document`, `rename_document`, and `rename_directory` accept `update_links`. Its default, `false`, preserves original file bytes; set it to `true` to maintain references. For example, to move `work/2026-11-6.md` into `work/2026-11`, pass that `directory` and `update_links: true`. The result includes the new URI/version, `updated_documents`, `unresolved_links`, and `operation_id`. If an error includes recovery details, inspect affected URIs, conflicts, and retained paths before retrying.
 
-Coral 负责保存、关联和切换，不运行翻译模型，也不自动同步译文。两个文件通过稳定的 YAML 分组属性关联，普通 `.en.md` 文件不会被自动隐藏。移动、重命名或删除已关联的笔记时，两种语言一起处理；回收后也一起恢复。原有单语言笔记无需迁移，只有添加另一种语言时才建立关联。
+## Chinese and English versions
 
-## 文档格式
+A note can have separate Chinese and English Markdown files while appearing as one logical note in browsing and search. Chinese is the default reading/search entry when present. Switch to English on the reading page; editing and downloading apply to the current language, and its title, body, and outline switch together. An existing English-only note still opens and searches normally until a Chinese version is added.
 
-支持 YAML 属性、`[[文件]]`、`[[目录/文件|别名]]`、标题链接、标准 Markdown 相对链接和本地图片。跨目录引用同名文件时，应写明目录。
+To add a version in the web interface, open the document's More menu and choose the add-language action. Confirm the original language, enter the translation, and save. For an established association, the menu identifies the missing language.
 
-### 段落首行缩进
+An agent should read the entire source, then call `create_language_version` with its `uri`, latest `version`, target `language` (`zh` or `en`), and complete translated `content`. Ordinary sources default to Chinese; pass `source_language: "en"` for an English source. `title` can name the translation. Update an existing translation with `update_document` at its own URI/version rather than creating another version. For grouped rename, move, or delete, also pass the latest `note_version` to detect changes to either language. See `get_writing_guide({topic:"languages"})`.
 
-英文版本默认首行缩进两个字宽，包括没有缩进属性的已有英文版本。其他文档需要首行缩进时，在文件开头的 YAML 属性中设置 `paragraph_indent: 2em`：
+Coral stores, associates, and switches versions; it does not run translation models or synchronize translations automatically. Stable YAML grouping fields associate the files. An ordinary `.en.md` filename is not enough to hide or group a file. Moving, renaming, deleting, or restoring an associated note handles both language files together. Existing single-language notes need no migration.
+
+## Markdown formats
+
+Coral supports YAML properties, `[[file]]` and `[[directory/file|alias]]` Wiki links, heading links, standard relative Markdown links, and local images. Include the directory when referencing files with the same name in different folders.
+
+### Paragraph indentation
+
+English versions default to a first-line indent of `2em`, including existing English versions without an explicit setting. To enable it for another document, set `paragraph_indent: 2em` in its YAML frontmatter:
 
 ```markdown
 ---
 paragraph_indent: 2em
 ---
 
-# 阅读笔记
+# Reading notes
 
-普通叙述段落的首行缩进两个字宽，标题后的第一段也适用。
+The first line of a narrative paragraph is indented, including the first paragraph after a heading.
 ```
 
-设置只影响这篇文档的顶层叙述段落；图片、图表及其图注、独立公式、列表、引用、代码和表格不叠加缩进。原始 Markdown 不需要补空格、全角空格或 Tab。编辑预览使用正在编辑的 YAML，保存后阅读页使用已保存的设置；未设置该属性的文档保持原有排版。
+This applies to top-level narrative paragraphs. Images, diagrams, captions, display formulas, lists, quotations, code, and tables receive no additional indent. Do not pad raw Markdown with spaces or tabs. The editor preview uses the current YAML; the reading page uses the saved setting. Other documents without this property retain their existing layout.
 
-改成 `paragraph_indent: none` 可关闭。更新时省略整个 YAML 属性块会保留原有属性，因此不能靠删除整个属性块来关闭。Agent 通过现有 `create_document.content` 或 `update_document.content` 写入属性即可，完整规则见 `get_writing_guide({topic:"writing"})`。
+Set `paragraph_indent: none` to disable indentation. Omitting the entire frontmatter block during an update preserves existing properties, so removing that block does not disable the setting. Agents can include the property in `create_document.content` or `update_document.content`; see `get_writing_guide({topic:"writing"})`.
 
-### 公式
+### Formulas
 
-文档页和编辑预览使用本地 KaTeX 渲染公式：
+The reading page and editor preview use local KaTeX assets. Write inline formulas as `$x_i$`; put each opening and closing `$$` delimiter on its own line for display formulas. Coral also supports `\(...\)`, `\[...\]`, and `math` fences, including fractions, roots, sums, matrices, and aligned equations.
 
-- 行内公式用 `$x_i$`。
-- 独立公式用各占一行的 `$$` 包围 LaTeX。
-- 也支持 `\(...\)`、`\[...\]` 和 `math` 代码块。
+Backticks and `text` or `latex` fences display literal source. Do not use them to wrap formulas you want rendered. Styles and fonts are served locally. Agents can call `get_writing_guide({topic:"math"})` for examples and JSON escaping rules.
 
-分数、根号、求和、矩阵和多行对齐都可以使用。反引号和 `text` / `latex` 代码块只展示源码，写公式时不要用它们包围。样式和字体由本地服务提供，无需模型或 CDN。
+### Diagrams
 
-Agent 可以调用 `get_writing_guide({topic:"math"})` 获取公式规则和完整示例。
-
-### 图表
-
-推荐用 HTML 绘制图表，适合需要调整布局、样式或增加交互的内容。把 HTML 片段或完整 HTML 文档放进 `html` 代码块，网页就会渲染它，例如：
+Use an `html` fence for diagrams that need layout, styling, or interaction. It accepts an HTML fragment or a complete document:
 
 ````markdown
 ```html
 <style>button { padding: 12px 20px; border-radius: 8px; }</style>
-<button onclick="this.textContent = '已切换状态'">点击交互</button>
+<button onclick="this.textContent = 'State changed'">Click to interact</button>
 ```
 ````
 
-HTML、CSS、JavaScript、SVG 和 Canvas 在独立沙箱中运行。文档页和编辑预览都支持交互，图块高度会随内容调整，下方可以展开查看源码。完整示例见 [HTML 交互架构图](sys/examples/interactive-html.md)，把示例 Markdown 上传到知识库即可体验。
+HTML, CSS, JavaScript, SVG, and Canvas run in an isolated sandbox. Both the reading page and editor preview support interaction, adjust the frame height to the content, and provide expandable source. Upload the [interactive HTML example](sys/examples/interactive-html.md) to a vault to try it.
 
-HTML 图块需要自包含：不加载外部脚本、样式、字体或网络数据。图片可以用 data URI，图标可以用内联 SVG。脚本不能访问 Coral 页面、登录状态或本地存储，也不能调用 Coral API、提交表单或打开嵌套页面。
+HTML diagrams must be self-contained: external scripts, styles, fonts, and network data are blocked. Use data URIs for images and inline SVG for icons. Scripts cannot access the Coral page, session state, or local storage, call Coral APIs, submit forms, or open nested pages.
 
-内容过高时会在图块内滚动。使用 `100vh` 或固定高度的图表，需要自行设置合适的容器高度。HTML 图块不需要模型或新增依赖，Obsidian 也不会执行其中的交互脚本。
+Tall content scrolls inside the frame. Set an appropriate container height for diagrams using `100vh` or fixed heights. These diagrams need no model or additional dependency; Obsidian does not execute their interaction scripts.
 
-如果只想展示 HTML 源码，把代码块标记写成 `html source`。直接写在普通 Markdown 中的 HTML 仍按文本显示。
+Use an `html source` fence to show HTML code. Raw HTML outside fences is escaped and displayed as text. Mermaid is also supported through `mermaid` fences in reading and preview. Its local renderer loads on demand; syntax errors leave the source available with an error message.
 
-Mermaid 也受支持：使用 `mermaid` 代码块即可在文档页和编辑预览中显示。渲染器在本地打包、按需加载；遇到语法错误时，页面会提示并保留源码。
+### File limits
 
-### 文件限制
+Markdown files have a 16 MiB limit. Text reads require UTF-8; downloads preserve original bytes. Hidden files, hidden directories, and symbolic links are excluded from exposed content. The web interface does not execute Obsidian plugins, Canvas, Dataview, or note embeds.
 
-Markdown 文件上限为 16 MiB，文本读取要求 UTF-8，下载时保留原始字节。隐藏文件、隐藏目录和符号链接不对外暴露。Obsidian 插件、Canvas、Dataview 和笔记嵌入不会在网页中执行。
+## Saves, backups, and trash
 
-## 保存、备份和删除
+When Git is installed, Web and MCP writes record history in each vault's own `.git/`, committing only paths involved in that operation. Without Git, saves, version checks, local backups, and trash remain available. Before an update, Coral checks the document version and retains the previous file in `.coral-backups/`. Backups are excluded from search and are not automatically pruned.
 
-安装了 Git 时，网页和 MCP 的写操作会在每个知识库自己的 `.git/` 中保存提交历史，只提交本次涉及的路径。没有 Git 时不生成提交历史，保存、版本检查、本地备份和回收站不受影响。编辑时会校验文档版本，保存前的原文件会备份到 `.coral-backups/`。备份不参与查询，也不会自动清理。外部程序仍可能再次修改文件，备份用于保留可恢复的内容。
+Deleting a file or folder through Coral moves it into the vault's `.trash/`; deleting a managed vault moves it into `.coral/vault-trash/`. The web trash supports restoration, permanent deletion, and emptying. Restoration refuses to overwrite existing content.
 
-通过 Coral 删除文件或文件夹时，内容会移入所属知识库的 `.trash/`；删除整个托管知识库时，会移入 `.coral/vault-trash/`。网页回收站支持恢复、彻底删除和清空。恢复时如果遇到同名内容，会拒绝覆盖。
+For external vaults, deletion recycles only the registration and leaves the source directory in place. Permanently deleting an external registration retains its configured ID; update configuration before reusing that ID. File trash manages only valid Coral entries with `.coral-trash.json`; unrecognized contents are preserved.
 
-外部仓库只回收注册记录，不移动或删除原目录。彻底删除外部仓库注册后，配置中的 ID 仍会保留；重新使用该 ID 前，需要更新配置。
+Keep `.coral/`, which stores vault trash state. The repository's `.gitignore` excludes vault data, runtime state, and local configuration; each vault manages its own history.
 
-文件回收站只管理带有效 `.coral-trash.json` 的 Coral 记录。无法识别的内容会跳过并保留。
+Detected failures during moves, renames, and recovery report affected URIs, conflicts, and retained recovery paths. A failed language-version creation can withdraw the incomplete translation into a backup. Inspect those results before retrying. External programs can still replace files concurrently, and filesystems differ in their crash and durability behavior. See [invariants and verification](sys/docs/design/invariants.md) for the tested guarantees, recovery rules, and remaining limits.
 
-`.coral/` 保存知识库回收状态，不应随意删除。项目根目录的 `.gitignore` 默认排除知识仓库、运行状态和本机配置，各知识库独立管理版本历史。
+## Connect MCP
 
-## 连接 MCP
-
-MCP 支持 Streamable HTTP 和 stdio，两种方式都能读写知识库。
+MCP supports Streamable HTTP and stdio. Both provide read and write access to vaults.
 
 ### HTTP
 
-先启动 Coral，再在客户端中配置：
+Start Coral, then configure your client:
 
 ```json
 {
@@ -214,7 +212,7 @@ MCP 支持 Streamable HTTP 和 stdio，两种方式都能读写知识库。
 
 ### stdio
 
-stdio 不需要先启动 Web。构建项目后，使用绝对路径启动，下面的路径按实际安装位置填写：
+stdio does not require a running Web service. After building, configure the executable's absolute path:
 
 ```json
 {
@@ -227,81 +225,84 @@ stdio 不需要先启动 Web。构建项目后，使用绝对路径启动，下�
 }
 ```
 
-从源码在 Windows 开发时，将 `command` 改为实际的 `coral.exe` 绝对路径，JSON 中的反斜杠写成 `\\`。原有 HTTP MCP 地址保持不变；旧的 `node .../stdio.js` 配置需要改用可执行文件和 `--stdio`。
+For a portable installation, point `command` at the extracted executable. For Windows source development, use the absolute path to `coral.exe`, escaping backslashes as `\\` in JSON. For a DEB installation, use the service-account command in the [installation guide](sys/docs/design/installation.md) so the subprocess uses the correct data and permissions. Replace an old `node .../stdio.js` configuration with the executable and `--stdio`.
 
-### Agent 如何获取使用说明
+### Agent guidance
 
-连接时，Coral 会通过 `instructions` 说明工作流程和关键限制。`create_document`、`update_document` 及其 `content` 参数的描述中也会提示写作规则。
+At connection time, Coral sends workflow instructions and key limits. Tool and content-parameter descriptions also direct agents to the writing guide. Call `get_writing_guide({})` for the full guide, or select a topic:
 
-Agent 可以调用 `get_writing_guide({})` 获取完整指南，或用 `topic` 选择需要的部分：
+| `topic` | Contents |
+| --- | --- |
+| `workflow` | Reading, writing, pagination, and version conflicts |
+| `writing` | Writing rules, paragraph indentation, and diagram choices |
+| `ci` | Editorial review, editing boundaries, and pre-save checks |
+| `languages` | Chinese/English associations and translation workflow |
+| `links` | Links and attachments |
+| `math` | Formula syntax and JSON escaping |
+| `mermaid` | Mermaid syntax and limits |
+| `html` | Interactive HTML and sandbox limits |
+| `examples` | Copyable examples |
 
-| `topic` | 内容 |
-|---|---|
-| `workflow` | 读写流程、分页和版本冲突 |
-| `writing` | 书写规则、段落首行缩进和图表选择 |
-| `ci` | 写入前“说人话”审查、编辑边界与检查流程 |
-| `links` | 链接和附件 |
-| `math` | 公式语法和 JSON 转义 |
-| `mermaid` | Mermaid 语法和限制 |
-| `html` | HTML 交互和沙箱限制 |
-| `examples` | 可复制的示例 |
+The default topic is `all`. The complete guide is also available as the MCP resource `coral://guide/authoring`; its maintained source is the [agent writing guide](sys/docs/agent-writing-guide.md). Clients without a resource browser can still call the tool without accessing the server filesystem.
 
-完整指南也通过 MCP 资源 `coral://guide/authoring` 提供，维护源文件是 [Agent 写作与调用指南](sys/docs/agent-writing-guide.md)。客户端即使不展示 MCP resources，也能调用 `get_writing_guide`，无需访问服务器文件系统。
+The guide recommends self-contained HTML for creating and revising diagrams, including conversion of existing diagrams within the requested editing scope when practical. Preserve their meaning, relationships, and readability; use interaction when it helps. Mermaid remains supported. The guide does not authorize additional writes or override the user's instructions.
 
-指南建议 Agent 写作前先查阅规则，推荐用 HTML 创建和修改图表；编辑涉及已有图表时，也尽量转成 HTML，保留原有含义与关系，并注意美观、清晰和适当的交互。Mermaid 仍可使用。指南要求尊重用户指示，不会授权额外的写操作。
+Before creating or updating prose, agents should follow `get_writing_guide({topic:"ci"})`: read `coral://vault/agent/skills/shuorenhua/SKILL.md`, draft, review independently, fix issues, recheck, save, and read back. Preserve facts, terminology, numbers, conditions, commitments, protected code, and quotations. Keep review reports out of the document. This is a client workflow; the server does not judge semantics or block writes based on prose style. If the vault-maintained skill is unavailable, report that the review could not be completed and follow the user's explicit instructions.
 
-创建或更新正文前，Agent 应按 `get_writing_guide({topic:"ci"})` 读取 `coral://vault/agent/skills/shuorenhua/SKILL.md`，完成初稿后独立审查，修正并复核后再写入，保存后读回核对。检查保留事实、术语、数字、条件、承诺和受保护的代码及引文，不采用禁词表或“AI 含量”评分，检查报告不混入正文。这是 Agent 执行的工作流；服务端不做语义判定，也不以文风硬性拦截写入。该 skill 由此知识库维护，缺失或不可读时 Agent 应报告检查未完成，并遵从用户明确要求。
+After upgrading, restart the HTTP service or the client's stdio subprocess, then reconnect or refresh its tool list to receive updated instructions and definitions. Whether a client displays and follows guidance depends on that client.
 
-更新 HTTP 服务后，需要手动重启；使用 stdio 时，需要重启客户端的 MCP 子进程。之后在 Agent 客户端重新连接或刷新工具列表，才能收到新的连接说明和工具定义。客户端是否展示、是否遵循这些说明，取决于客户端实现；Coral 不会强制执行文风或图表偏好。
+### Available tools
 
-### 可用工具
+Parameters before the semicolon are required; those after it are optional.
 
-| 工具 | 参数 | 返回 |
-|---|---|---|
-| `get_writing_guide` | 可选 `topic`，默认 `all` | 写作规范、写入前 CI、中英文版本、调用流程、公式、链接规则、Mermaid/HTML 限制与完整示例 |
-| `list_vaults` | 无 | 仓库名称、简介、URI、状态、文档数量 |
-| `list_documents` | `vault_id`，可选 `directory/cursor/limit` | 每篇笔记一个入口，含语言版本、相对路径、标题、版本和分页信息 |
-| `search_documents` | `query`，可选 `vault_id/cursor/limit` | 中文版本的相关片段、行号、URI 和版本；普通单语言笔记沿用现有内容 |
-| `read_document` | `uri`，可选 `offset/max_chars/heading/version` | 当前语言的 Markdown 分片、可用语言 URI、笔记版本、目录和分页信息 |
-| `download_document` | `uri` | 原始文件字节，以 Base64 blob 返回 |
-| `browse_directory` | `vault_id`，可选 `directory/cursor/limit` | 当前目录的文件夹和文档元信息，含目录版本、URI 和分页信息 |
-| `create_vault` | `name`，可选 `display_name/description` | 新知识库 ID、显示名称、简介和 URI |
-| `delete_vault` | `vault_id/version` | 将知识库移入回收站；外部库仅回收注册 |
-| `create_directory` | `vault_id/name`，可选 `directory` | 新文件夹的相对路径和 URI |
-| `delete_directory` | `uri/version` | 将文件夹及其文档、附件移入回收站 |
-| `rename_directory` | `uri/name/version`，可选 `update_links` | 新路径、URI 和版本；启用引用维护时另含更新清单、未解决链接和操作编号 |
-| `create_document` | `vault_id/title`，可选 `content/directory/filename` | 新文档 URI、版本和元信息；`filename` 是不含 `.md` 的文件名 |
-| `create_language_version` | `uri/language/content/version`，可选 `source_language/title` | 新语言文件 URI、版本和笔记关联；目标语言存在时拒绝覆盖 |
-| `update_document` | `uri/content/version` | 更新后的文档 URI、版本和元信息 |
-| `delete_document` | `uri/version`，可选 `note_version` | 将笔记及已关联的语言文件一起移入回收站 |
-| `rename_document` | `uri/name/version`，可选 `update_links/note_version` | 重命名笔记及已关联的语言文件，`name` 是主文件的新名称，包含 Markdown 扩展名；可同时维护库内引用 |
-| `move_document` | `uri/directory/version`，可选 `update_links/note_version` | 将笔记及已关联的语言文件移动到同库已有文件夹，`directory` 留空表示根目录；保留文件名，可同时维护引用 |
-| `list_trash` | 可选 `vault_id` | 文件、文件夹和知识库的回收记录及版本 |
-| `restore_trash` | `vault_id/entry_id/version` | 恢复回收的文件或文件夹，拒绝同名覆盖 |
-| `restore_vault` | `vault_id/version` | 恢复回收的知识库或外部注册 |
+| Tool | Parameters | Result or behavior |
+| --- | --- | --- |
+| `get_writing_guide` | Optional `topic`, default `all` | Authoring, review, language, calling, rendering, and sandbox guidance |
+| `list_vaults` | None | Vault names, descriptions, URIs, status, versions, and document counts |
+| `list_documents` | `vault_id`; `directory/cursor/limit` | One entry per note, language versions, paths, titles, versions, and pagination |
+| `search_documents` | `query`; `vault_id/cursor/limit` | Relevant snippets, line numbers, URIs, and versions; grouped notes use Chinese content |
+| `read_document` | `uri`; `offset/max_chars/heading/version` | Current-language Markdown chunks, language URIs, note version, outline, and pagination |
+| `download_document` | `uri` | Original file bytes as a Base64 blob |
+| `browse_directory` | `vault_id`; `directory/cursor/limit` | Child folder/document metadata, directory version, URIs, and pagination |
+| `create_vault` | `name`; `display_name/description` | New vault ID, display name, description, and URI |
+| `delete_vault` | `vault_id/version` | Recycle a vault; external vaults recycle only their registration |
+| `create_directory` | `vault_id/name`; `directory` | New folder's relative path and URI |
+| `delete_directory` | `uri/version` | Recycle the folder, documents, and attachments |
+| `rename_directory` | `uri/name/version`; `update_links/note_version` | New path, URI, and version; optional link-maintenance results |
+| `create_document` | `vault_id/title`; `content/directory/filename` | New document URI, version, and metadata; `filename` excludes `.md` |
+| `create_language_version` | `uri/language/content/version`; `source_language/title` | New language URI, version, and association; refuses an existing target language |
+| `update_document` | `uri/content/version` | Updated current-language document URI, version, and metadata |
+| `delete_document` | `uri/version`; `note_version` | Recycle the note and its associated language files |
+| `rename_document` | `uri/name/version`; `update_links/note_version` | Rename the note and associated files; `name` includes its Markdown extension |
+| `move_document` | `uri/directory/version`; `update_links/note_version` | Move the note and associated files to an existing folder in the same vault; empty `directory` means root |
+| `list_trash` | Optional `vault_id` | Recycled file, folder, and vault entries with restoration versions |
+| `restore_trash` | `vault_id/entry_id/version` | Restore a file or folder without overwriting existing content |
+| `restore_vault` | `vault_id/version` | Restore a managed vault or external registration |
 
-### 读写时要注意什么
+With `update_links: true`, relocation results include updated documents, unresolved links, and an operation ID, as described above. Ordinary single-language notes remain searchable in their own language.
 
-`create_document.content` 和 `update_document.content` 都是完整 Markdown，可以包含 YAML 属性。创建时以 `title` 为标题，自动维护创建和更新日期；同名文件会使用数字后缀。修改时保留文件位置，如果省略 YAML 属性块，则保留现有属性。
+### Read and write safely
 
-修改大文档前，必须读完所有分片，避免用局部正文覆盖全文。继续读取时使用 `next_offset`，并传回 `version`，避免混合不同版本的内容。
+`create_document.content` and `update_document.content` contain complete Markdown and may include YAML properties. Creation uses `title`, maintains creation/update dates, and chooses a numeric suffix on filename conflicts. Updates retain the file location; omitting frontmatter preserves existing properties.
 
-修改和删除都需要最新的 `version`，获取位置如下：
+Before replacing a document, read every chunk without a heading filter. Follow `next_offset` and pass the returned `version` on subsequent reads to avoid mixing revisions. Offsets count UTF-16 code units. A heading-filtered excerpt or a partial read is not enough for a whole-document replacement.
 
-| 操作对象 | 从哪里获取版本 |
-|---|---|
-| 文档 | `read_document` 或 `list_documents` |
-| 目录 | `browse_directory` |
-| 知识库 | `list_vaults` |
-| 回收记录 | `list_trash` |
+Use the latest version for changes and deletion:
 
-版本冲突时，操作会被拒绝，需要重新读取后再修改。MCP 删除操作都会进入回收站；彻底删除和清空回收站仍需通过网页执行。
+| Object | Version source |
+| --- | --- |
+| Document | `read_document` or `list_documents` |
+| Directory | `browse_directory` |
+| Vault | `list_vaults` |
+| Trash entry | `list_trash` |
 
-文档标识使用 `coral://vault/<id>/<文件相对路径>`，例如 `coral://vault/kernel/docs/design.md`，不会暴露服务器本机路径。HTTP 下载端点为 `/download?uri=<编码后的URI>`。
+On a version conflict, reread and reconcile before retrying. MCP deletion recycles content; permanent deletion and emptying trash remain web actions.
 
-## 配置
+Document identifiers use `coral://vault/<id>/<relative-path>`, such as `coral://vault/kernel/docs/design.md`, without exposing server-local paths. The HTTP download endpoint is `/download?uri=<encoded-URI>`.
 
-安装版会准备独立的配置和数据位置，见[安装说明](sys/docs/design/installation.md)。从源码运行时默认无需配置；需要修改时，把 `sys/config.example.yaml` 复制为 `sys/config.yaml`：
+## Configuration
+
+The DEB uses dedicated configuration and data locations described in the [installation guide](sys/docs/design/installation.md). Source runs need no configuration by default. To customize them, copy `sys/config.example.yaml` to `sys/config.yaml`:
 
 ```yaml
 server:
@@ -313,22 +314,20 @@ search:
 vaults: {}
 ```
 
-源码版的 `data_dir` 默认指向项目根目录；便携版默认使用程序所在目录。知识库放在数据根目录的 `obsdian/` 下，运行状态放在 `.coral/` 下。配置中的相对路径以配置文件所在目录为基准，因此 Web 和从其他目录启动的 MCP 会使用相同的数据位置。
+The default source data root is the repository root; portable installations use the program directory. Vaults live under `obsdian/` and runtime state under `.coral/`. Relative paths resolve against the configuration file's directory, so Web and an MCP subprocess launched elsewhere use the same data. Register external vaults under `vaults` with `name`, `description`, and `path`.
 
-已有的外部仓库可以通过 `vaults` 注册，配置项为 `name`、`description` 和 `path`。
+Environment variables override configuration:
 
-环境变量优先于配置文件：
+| Variable | Purpose |
+| --- | --- |
+| `CORAL_CONFIG` | Configuration file |
+| `CORAL_DATA_DIR` | Data root |
+| `CORAL_HOST` | Listener address |
+| `CORAL_PORT` | Listener port |
 
-| 环境变量 | 用途 |
-|---|---|
-| `CORAL_CONFIG` | 指定配置文件 |
-| `CORAL_DATA_DIR` | 指定数据根目录 |
-| `CORAL_HOST` | 指定监听地址 |
-| `CORAL_PORT` | 指定端口 |
+## Development and verification
 
-## 开发和测试
-
-手动运行或开发时，npm 命令都在 `sys/` 内执行：
+Run npm commands inside `sys/`. On Windows, use `npm.cmd`:
 
 ```bash
 cd sys
@@ -337,11 +336,11 @@ npm run build
 npm start
 ```
 
-`npm run build` 检查浏览器代码、打包本地资源，再编译 `dist/coral.exe`（Windows）或 `dist/coral`（Linux/macOS）。`npm run dev` 会重新构建并启动；目前不提供自动重载。可以通过 `CORAL_GO` 指定 Go 编译器路径。
+Building requires Go 1.26+, Node.js 22.13+, and npm. `npm run build` checks browser code, bundles assets, and compiles `dist/coral.exe` on Windows or `dist/coral` on Linux/macOS. Set `CORAL_GO` to select a Go compiler. `npm run dev` rebuilds and starts the program; it does not reload automatically.
 
-HTTP、MCP、Markdown 解析、搜索、文件保护、语言版本和回收站都使用原生 Go 实现，没有 Node.js 服务端、JavaScript 解释器或模型进程。浏览器脚本负责编辑器、公式排版、剪贴板和交互图。搜索使用本地关键词匹配；磁盘文件仍是内容真源。
+HTTP, MCP, Markdown parsing, search, file protection, language associations, and trash use native Go code. JavaScript runs in the browser for editing, formula rendering, clipboard operations, and interactive diagrams. The server uses no Node.js process, JavaScript interpreter, or model process. Disk files remain the content source.
 
-构建后也可以直接运行程序：
+After building, you can run the executable directly. For example, on Windows:
 
 ```powershell
 .\dist\coral.exe
@@ -349,42 +348,44 @@ HTTP、MCP、Markdown 解析、搜索、文件保护、语言版本和回收站�
 .\dist\coral.exe --config .\config.yaml
 ```
 
-`--config` 要求指定文件存在。`--data-dir` 可以指定数据目录，`--listen 127.0.0.1:8300` 可以指定 HTTP 地址。源码仓库内默认读取 `sys/config.yaml`；单独分发的程序默认读取旁边的 `config.yaml`，没有配置时使用程序所在目录保存数据。原有 YAML 配置、Markdown 文件、语言关联和回收记录继续使用，不需要转换知识库。
+An explicit `--config` must name an existing file. `--data-dir` selects the data root; `--listen 127.0.0.1:8300` selects the HTTP address. Source checkouts default to `sys/config.yaml`; standalone programs use an adjacent `config.yaml`, or the program directory for data when no configuration exists. Existing YAML, Markdown, language associations, and trash records need no conversion.
 
-检查类型、运行测试和构建：
+Run the relevant checks:
 
 ```bash
-cd sys
 npm run typecheck
 npm test
-npm run build
+npm run test:browser -- --workers=1
+npm run test:properties -- --fuzztime=100x
 ```
 
-`npm test` 会先构建当前代码，再运行 Go 测试、浏览器状态测试、Web/MCP 对照测试，以及 `tests/reference/` 中冻结的迁移前回归用例。对照实现仅用于测试，不进入可执行文件。原有浏览器流程直接测试 Go 程序，使用临时知识库，不访问正在运行的用户服务。先运行 `npx playwright install chromium`，再运行 `npm run test:browser`；也可通过 `CORAL_BROWSER_EXECUTABLE` 指定本机 Chrome。
+`npm test` builds the current source, then runs Go tests, browser-state tests, Web/MCP comparisons, and frozen pre-migration regression cases in `tests/reference/`. The reference implementation is used only by tests and is excluded from the executable. Browser scenarios exercise the Go program with temporary vaults, without contacting a running user service or real notes.
 
-### 测量界面切换
+Install Chromium with `npx playwright install chromium`, or set `CORAL_BROWSER_EXECUTABLE` to an existing Chrome executable. The property runner adds generated and native fuzz checks; the [invariants guide](sys/docs/design/invariants.md) explains commands, optional SMT checks, model assumptions, and remaining coverage gaps. Passing tests and bounded proofs do not establish correctness for every input, filesystem, or crash schedule.
+
+### Measure interface transitions
 
 ```bash
-npm run benchmark:motion -- --output ../output/coral-3.1.0/motion.json
-npm run benchmark:motion -- --cpu-rate 4 --output ../output/coral-3.1.0/motion-stress.json
+npm run benchmark:motion -- --output ../output/coral-3.3.0/motion.json
+npm run benchmark:motion -- --cpu-rate 4 --output ../output/coral-3.3.0/motion-stress.json
 ```
 
-脚本启动临时知识库，使用 160 个章节、40 个公式和 60 篇相邻笔记测量侧栏、菜单、编辑模式和专注模式切换，覆盖宽窄布局、浅深主题与减少动态效果。输出逐帧时间、长任务及 Chromium 布局次数；可用 `--binary` 指定基线程序。默认不节流，4 倍节流结果用于压力检查，两种结果分别比较。浏览器仍可通过 `CORAL_BROWSER_EXECUTABLE` 指定；不会连接已有服务或真实知识库。
+The script uses a temporary vault with 160 sections, 40 formulas, and 60 neighboring notes. It measures drawer, menu, editor, and focus transitions across wide/narrow layouts, light/dark themes, and reduced-motion settings. Output includes frame times, long tasks, and Chromium layout counts. Use `--binary` to select a baseline executable. Compare the default unthrottled workload separately from the 4x CPU-throttled stress workload. `CORAL_BROWSER_EXECUTABLE` is also supported here.
 
-### 构建发行包
+### Build a release
 
-在 `sys/` 中执行：
+Run inside `sys/`:
 
 ```bash
 npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-脚本检查版本一致性，重新检查类型、打包网页资源，并以 `CGO_ENABLED=0` 构建 Linux amd64 程序。发布机器需要 Go、Node.js、npm 及已准备好的构建依赖；归档和 DEB 封装不需要额外安装编译器或系统打包工具。产物写入 `output/coral-3.2.1/release/`，仅包含 Linux x86_64 便携包、DEB、`manifest.json` 和 `SHA256SUMS`。
+The script checks version consistency and types, rebuilds web assets, and cross-compiles Linux amd64 with `CGO_ENABLED=0`. The build machine needs Go, Node.js, npm, and prepared dependencies; creating archives and DEBs needs no additional compiler or system packaging tool. Outputs go to `output/coral-3.3.0/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
 
-`--commit` 必须指向当前 `HEAD`；便携归档时间使用该提交的时间，相同源码、工具链、依赖和构建环境下可重复生成相同便携归档。工作区有未提交的代码时仍可试构建，但元信息会标为 `dirty`；正式发布应从最终干净提交重新构建。脚本只构建本地产物，不创建标签或上传文件。3.2.1 的变更与升级说明见[发行说明](sys/docs/releases/3.2.1.md)。
+`--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.3.0 release notes](sys/docs/releases/3.3.0.md) for changes and upgrade details.
 
-离线安装、升级、卸载和数据保留的可复现测试命令见[安装验证](sys/docs/design/installation.md#installation-verification)。测试镜像在准备阶段下载依赖，实际安装检查使用禁网的 systemd 容器；容器重启不等同于物理机或虚拟机的内核重启。
+The [installation verification guide](sys/docs/design/installation.md#installation-verification) provides reproducible installation, upgrade, removal, and retention checks. Images fetch dependencies during preparation; installation checks run in systemd containers with networking disabled. A container restart does not exercise a physical or virtual machine's kernel reboot.
 
 ## License
 

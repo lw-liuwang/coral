@@ -471,7 +471,7 @@ func (a *App) route(w http.ResponseWriter, req *http.Request) error {
 		if err != nil {
 			return err
 		}
-		destination := path.Join(parent(entry.Relative), s("name"))
+		var result RelocationResult
 		if req.URL.Path == "/move" {
 			if entry.Kind != "document" {
 				return fail(400, "仅支持移动笔记")
@@ -479,15 +479,9 @@ func (a *App) route(w http.ResponseWriter, req *http.Request) error {
 			if _, err := safeParts(s("directory"), true); err != nil {
 				return organizeFailure(err)
 			}
-			destination = path.Join(s("directory"), entry.Name)
-		} else if err := validName(s("name"), entry.Kind == "document"); err != nil {
-			return organizeFailure(err)
-		}
-		var result RelocationResult
-		if req.URL.Path == "/rename" {
-			result, err = r.Rename(uri, s("name"), s("version"), s("note_version"), true)
+			result, err = r.Relocate(uri, path.Join(s("directory"), entry.Name), s("version"), s("note_version"), true)
 		} else {
-			result, err = r.Relocate(uri, destination, s("version"), s("note_version"), true)
+			result, err = r.Rename(uri, s("name"), s("version"), s("note_version"), true)
 		}
 		if err != nil {
 			return organizeFailure(err)

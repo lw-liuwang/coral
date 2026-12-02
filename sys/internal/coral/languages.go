@@ -199,11 +199,11 @@ func (r *Registry) Read(uri string, o ReadOptions) (map[string]any, error) {
 			}
 		}
 	}
-	start := begin + o.Offset
-	if start > end {
+	if o.Offset > end-begin {
 		return nil, fail(400, "offset 超出文档范围")
 	}
-	finish := min(start+o.MaxChars, end)
+	start := begin + o.Offset
+	finish := start + min(o.MaxChars, end-start)
 	if finish < end && finish > start && units[finish-1] >= 0xd800 && units[finish-1] <= 0xdbff && units[finish] >= 0xdc00 && units[finish] <= 0xdfff {
 		if finish-start == 1 {
 			finish++
@@ -360,14 +360,19 @@ func (r *Registry) CreateLanguage(uri, language, content, version, sourceLanguag
 			conflicts = append(conflicts, map[string]string{"uri": uri, "reason": "原文已变化或无法自动恢复，备份已保留"})
 		}
 		if created {
-			check, e = readBytes(v.Root, relative)
-			if e == nil && digest(check) == digest(targetBytes) {
-				e = os.Remove(target)
-			} else {
-				e = fmt.Errorf("external change")
-			}
-			if e != nil {
-				conflicts = append(conflicts, map[string]string{"uri": ResourceURI(v.ID, relative), "reason": "新增版本已变化或无法撤回，内容已保留"})
+			withdrawn := path.Join(".coral-backups", op, "withdrawn-language.md")
+			if e = transferFileInternal(v.Root, relative, withdrawn, digest(targetBytes)); e != nil {
+				cleanup := appError(e)
+				cause := appError(err)
+				details := cloneMap(cause.Details)
+				if transfer, ok := cleanup.Details["transfer_recovery"]; ok {
+					if previous, exists := details["transfer_recovery"]; exists {
+						details["source_transfer_recovery"] = previous
+					}
+					details["transfer_recovery"] = transfer
+				}
+				err = &AppError{Status: cause.Status, Message: cause.Message, Details: details}
+				conflicts = append(conflicts, map[string]string{"uri": ResourceURI(v.ID, relative), "reason": "新增版本未完全撤回，请检查原路径 " + relative + "、备份路径 " + withdrawn + "；" + cleanup.Message})
 			}
 		}
 		return Document{}, recoveryError(err, op, conflicts, []string{uri, ResourceURI(v.ID, relative)})
@@ -381,9 +386,15 @@ func (r *Registry) CreateLanguage(uri, language, content, version, sourceLanguag
 }
 func recoveryError(err error, op string, conflicts []map[string]string, affected []string) error {
 	e := appError(err)
+	details := cloneMap(e.Details)
+	partial := len(conflicts) > 0
+	if transfer, ok := details["transfer_recovery"].(map[string]any); ok && transfer["partial"] == true {
+		partial = true
+	}
 	suffix := "；本次操作已撤回"
-	if len(conflicts) > 0 {
+	if partial {
 		suffix = "；部分更改未撤回，备份及操作记录已保留"
 	}
-	return &AppError{Message: e.Message + suffix, Status: e.Status, Details: map[string]any{"recovery": map[string]any{"operation_id": op, "partial": len(conflicts) > 0, "conflicts": conflicts, "affected_uris": affected}}}
+	details["recovery"] = map[string]any{"operation_id": op, "partial": partial, "conflicts": conflicts, "affected_uris": affected}
+	return &AppError{Message: e.Message + suffix, Status: e.Status, Details: details}
 }

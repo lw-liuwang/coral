@@ -3,7 +3,7 @@
 Supported systems are systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13, using amd64 / x86_64. The package includes the native program and all web resources. The server needs no runtime Go, Node.js, npm, extra C runtime, Git, or browser. It must already have the standard Debian/Ubuntu server components `systemd-sysv`, `adduser`, and `init-system-helpers`; the installer does not fetch dependencies.
 
 ```sh
-sudo dpkg -i coral_3.2.1_amd64.deb
+sudo dpkg -i coral_3.3.0_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -18,7 +18,7 @@ Git is optional. Without it, saves, search, local backups, version-conflict prot
 
 ## Upgrading, migration, and removal
 
-Run `sudo dpkg -i coral_3.2.1_amd64.deb` to install this version or upgrade to it. Debian's configuration-file mechanism preserves existing configuration; if an administrator edited it, dpkg may ask which version to retain. Upgrades restart a running service, preserve a deliberately stopped service, and retain disabled or masked state.
+Run `sudo dpkg -i coral_3.3.0_amd64.deb` to install this version or upgrade to it. Debian's configuration-file mechanism preserves existing configuration; if an administrator edited it, dpkg may ask which version to retain. Upgrades restart a running service, preserve a deliberately stopped service, and retain disabled or masked state.
 
 To migrate from the portable version, stop the old Coral process and point the installed configuration's `data_dir` to the original data root. Preserve external vault settings and resolve relative paths to their original absolute locations. Grant the service account the required access to those directories. Preserve `obsdian/`, `.coral/`, and each vault's `.git/`, `.trash/`, and `.coral-backups/`. Do not overwrite existing notes with an empty `obsdian/` or recursively change ownership of unrelated directories. The installer does not search for, move, or rewrite existing vaults.
 

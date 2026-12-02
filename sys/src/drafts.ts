@@ -56,8 +56,14 @@ export function listDrafts(storage: Storage): DraftRecord[] {
 export interface DraftLocation { editor: string; resource: string; vault: string; folder: string; url: string }
 
 export function recoveryDrafts(records: DraftRecord[]) {
-  return records.filter(record => record.state === 'active' && !records.some(descendant => record.writer
-    && descendant.writer === record.writer && descendant.consumed.includes(record.id)));
+  const consumed = new Map<string, Set<string>>();
+  for (const record of records) {
+    if (!record.writer) continue;
+    let ids = consumed.get(record.writer);
+    if (!ids) consumed.set(record.writer, ids = new Set());
+    for (const id of record.consumed) ids.add(id);
+  }
+  return records.filter(record => record.state === 'active' && !consumed.get(record.writer ?? '')?.has(record.id));
 }
 
 export const draftResolved = (storage: Storage, id: string) => storage.getItem('coral:draft-resolved:' + id) === '1';
@@ -110,8 +116,9 @@ export class DraftStore {
   }
 
   markSaved(draft: Draft) {
+    const fingerprint = draftFingerprint(draft);
     for (const record of this.list()) {
-      if (record.state === 'active' && record.writer !== this.writer && draftFingerprint(record) === draftFingerprint(draft)) {
+      if (record.state === 'active' && record.writer !== this.writer && draftFingerprint(record) === fingerprint) {
         this.storage.setItem('coral:draft-resolved:' + record.id, '1');
       }
     }

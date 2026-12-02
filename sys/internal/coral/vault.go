@@ -353,8 +353,10 @@ func (r *Registry) Scan(id string) (Scan, error) {
 			return fail(404, "无法读取知识库目录")
 		}
 		sort.Slice(es, func(i, j int) bool {
-			if isIndex(es[i].Name()) != isIndex(es[j].Name()) {
-				return isIndex(es[i].Name())
+			aIndex := !es[i].IsDir() && isIndex(es[i].Name())
+			bIndex := !es[j].IsDir() && isIndex(es[j].Name())
+			if aIndex != bIndex {
+				return aIndex
 			}
 			return naturalLess(es[i].Name(), es[j].Name())
 		})
@@ -475,12 +477,7 @@ func (r *Registry) ListDocuments(id, dir string, cursor, limit int) (map[string]
 		}
 	}
 	total := len(docs)
-	var next any
-	if cursor+limit < total {
-		next = cursor + limit
-	}
-	begin := min(cursor, total)
-	end := min(cursor+limit, total)
+	begin, end, next := pageBounds(total, cursor, limit)
 	return map[string]any{"vault_uri": ResourceURI(id, ""), "documents": docs[begin:end], "total": total, "skipped_documents": scan.Skipped, "next_cursor": next}, nil
 }
 func (r *Registry) Browse(id, dir string) (Browse, error) {

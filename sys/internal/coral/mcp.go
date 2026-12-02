@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -85,6 +86,9 @@ func (r *Registry) access(ctx context.Context, write bool, fn func() error) erro
 func boolArg(m map[string]any, key string) bool { b, _ := m[key].(bool); return b }
 func numberArg(m map[string]any, key string, fallback int) int {
 	if n, ok := m[key].(float64); ok {
+		if n >= float64(math.MaxInt) {
+			return math.MaxInt
+		}
 		return int(n)
 	}
 	if n, ok := m[key].(int); ok {
@@ -135,11 +139,11 @@ func (r *Registry) callTool(name string, a map[string]any) (map[string]any, erro
 			}
 		}
 		cursor, limit := numberArg(a, "cursor", 0), numberArg(a, "limit", 50)
-		var next any
-		if cursor+limit < len(entries) {
-			next = cursor + limit
+		if cursor < 0 || limit < 1 || limit > 100 {
+			return nil, fail(400, "分页参数无效")
 		}
-		return map[string]any{"vault_uri": ResourceURI(id, ""), "directory": s("directory"), "entries": entries[min(cursor, len(entries)):min(cursor+limit, len(entries))], "total": len(entries), "next_cursor": next, "skipped_documents": b.Skipped}, nil
+		begin, end, next := pageBounds(len(entries), cursor, limit)
+		return map[string]any{"vault_uri": ResourceURI(id, ""), "directory": s("directory"), "entries": entries[begin:end], "total": len(entries), "next_cursor": next, "skipped_documents": b.Skipped}, nil
 	case "create_vault":
 		v, err := r.CreateVaultWithDisplayName(s("name"), s("description"), s("display_name"))
 		return map[string]any{"vault_id": v.ID, "name": v.Name, "description": v.Description, "uri": ResourceURI(v.ID, "")}, err
@@ -171,21 +175,12 @@ func (r *Registry) callTool(name string, a map[string]any) (map[string]any, erro
 		if name == "rename_document" && entry.Kind != "document" || name == "rename_directory" && entry.Kind != "directory" || name == "move_document" && entry.Kind != "document" {
 			return nil, fail(400, "资源类型不匹配")
 		}
-		destination := ""
+		var result RelocationResult
 		if name == "move_document" {
-			destination = path.Join(s("directory"), entry.Name)
 			if _, err := safeParts(s("directory"), true); err != nil {
 				return nil, err
 			}
-		} else {
-			if err := validName(s("name"), entry.Kind == "document"); err != nil {
-				return nil, err
-			}
-			destination = path.Join(parent(entry.Relative), s("name"))
-		}
-		var result RelocationResult
-		if name == "move_document" {
-			result, err = r.Relocate(uri, destination, version, s("note_version"), boolArg(a, "update_links"))
+			result, err = r.Relocate(uri, path.Join(s("directory"), entry.Name), version, s("note_version"), boolArg(a, "update_links"))
 		} else {
 			result, err = r.Rename(uri, s("name"), version, s("note_version"), boolArg(a, "update_links"))
 		}

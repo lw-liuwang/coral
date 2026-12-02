@@ -448,19 +448,173 @@ func transferFile(root, from, to, version string) error {
 		}
 		return os.Rename(source, target)
 	}
-	if err = os.Link(source, target); err != nil {
+	return transferCaptured(root, source, target, version, nil)
+}
+
+// Capture public paths before unlinking. Editors may replace those paths; only
+// the private holding directory belongs to this transfer. Keep a visible link
+// before staging the source so an interrupted transfer retains its document.
+func transferCaptured(root, source, target, version string, hook func(string) error) error {
+	file, err := os.Open(source)
+	if err != nil {
 		return err
 	}
-	check, e := readBytes(root, from)
-	if e != nil || digest(check) != version {
-		_ = os.Remove(target)
+	// Handle-based Stat captures identity before rename; Windows Lstat may load it lazily.
+	before, err := file.Stat()
+	_ = file.Close()
+	if err != nil {
+		return err
+	}
+	if !before.Mode().IsRegular() {
 		return fail(409, "文档已被修改，请刷新后重试")
 	}
-	if err = os.Remove(source); err != nil {
-		_ = os.Remove(target)
+	holding, err := os.MkdirTemp(filepath.Dir(source), ".coral-transfer-*.tmp")
+	if err != nil {
 		return err
 	}
-	return nil
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		_ = os.Remove(holding)
+		return err
+	}
+	bases := []string{root, base}
+	for i, candidate := range bases {
+		bases[i], err = filepath.Abs(candidate)
+		if err != nil {
+			_ = os.Remove(holding)
+			return err
+		}
+	}
+	relative := func(filename string) string {
+		filename, err := filepath.Abs(filename)
+		if err != nil {
+			return ""
+		}
+		// Internal paths retain a configured root alias; public paths resolve it.
+		for _, base := range bases {
+			rel, err := filepath.Rel(base, filename)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return filepath.ToSlash(rel)
+			}
+		}
+		return ""
+	}
+	manifest := filepath.Join(holding, "state.json")
+	heldSource, heldTarget := filepath.Join(holding, "source"), filepath.Join(holding, "target")
+	if relative(source) == "" || relative(target) == "" || relative(holding) == "" {
+		_ = os.Remove(holding)
+		return fail(400, "移动路径不属于知识库")
+	}
+	if err = saveJSON(manifest, map[string]string{"from": relative(source), "to": relative(target), "version": version}); err != nil {
+		// A partial metadata write also stays recoverable; never purge the directory.
+		return transferRecovery(err, false, relative(source), relative(target), []string{relative(holding)})
+	}
+	invoke := func(phase string) error {
+		if hook != nil {
+			return hook(phase)
+		}
+		return nil
+	}
+	matches := func(filename string) bool {
+		info, err := os.Lstat(filename)
+		if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
+			return false
+		}
+		hash, err := fileDigest(filename)
+		return err == nil && hash == version
+	}
+	finish := func(cause error, completed bool, retained []string) error {
+		entries, readErr := os.ReadDir(holding)
+		if readErr != nil {
+			retained = append(retained, relative(holding))
+		} else {
+			for _, entry := range entries {
+				if entry.Name() != "state.json" {
+					retained = append(retained, relative(filepath.Join(holding, entry.Name())))
+				}
+			}
+			if len(retained) == 0 {
+				if err := os.Remove(manifest); err != nil {
+					retained = append(retained, relative(holding))
+				} else if err := os.Remove(holding); err != nil {
+					retained = append(retained, relative(holding))
+				}
+			}
+		}
+		if len(retained) > 0 {
+			if exists(manifest) {
+				retained = append(retained, relative(manifest))
+			}
+			if cause == nil {
+				cause = fail(500, "文件已移动，但操作记录无法清理")
+			}
+			return transferRecovery(cause, completed, relative(source), relative(target), retained)
+		}
+		return cause
+	}
+	linked, captured := false, false
+	rollback := func(cause error) error {
+		if captured {
+			// Link is exclusive: a newer file at source always wins over restoration.
+			if err := os.Link(heldSource, source); err == nil && matches(heldSource) {
+				_ = os.Remove(heldSource)
+			}
+		}
+		retained := []string{}
+		if linked {
+			_ = invoke("before-target-rollback")
+			if err := os.Rename(target, heldTarget); err == nil {
+				_ = invoke("after-target-capture")
+				if matches(heldTarget) {
+					if !matches(source) {
+						_ = os.Link(heldTarget, source)
+					}
+					if matches(source) {
+						_ = os.Remove(heldTarget)
+					} else {
+						_ = os.Link(heldTarget, target)
+					}
+				} else {
+					// Preserve a replaced target, even if it is replaced again meanwhile.
+					_ = os.Link(heldTarget, target)
+				}
+			} else if !os.IsNotExist(err) {
+				retained = append(retained, relative(target))
+			}
+		}
+		return finish(cause, false, retained)
+	}
+	if err = os.Link(source, target); err != nil {
+		return finish(err, false, nil)
+	}
+	linked = true
+	if err = invoke("after-link"); err != nil {
+		return rollback(err)
+	}
+	if err = os.Rename(source, heldSource); err != nil {
+		return rollback(err)
+	}
+	captured = true
+	if err = invoke("after-source-capture"); err != nil {
+		return rollback(err)
+	}
+	if !matches(heldSource) || !matches(target) || exists(source) {
+		return rollback(fail(409, "移动期间文件被其他程序修改，内容已保留"))
+	}
+	if err = os.Remove(heldSource); err != nil {
+		return rollback(err)
+	}
+	if err = invoke("before-holding-cleanup"); err != nil {
+		return finish(err, true, nil)
+	}
+	return finish(nil, true, nil)
+}
+
+func transferRecovery(err error, completed bool, from, to string, retained []string) error {
+	e := appError(err)
+	return &AppError{Status: e.Status, Message: e.Message + "；保留的恢复路径：" + strings.Join(retained, "、"), Details: map[string]any{
+		"transfer_recovery": map[string]any{"partial": true, "completed": completed, "from": from, "to": to, "retained_paths": retained},
+	}}
 }
 func (r *Registry) Delete(uri, version, noteVersion string, directory bool) error {
 	_, err := r.DeleteWithReceipt(uri, version, noteVersion, directory)
@@ -629,13 +783,30 @@ func (r *Registry) transferBatch(v Vault, moves []fileMove, op string) error {
 		return nil
 	}
 	conflicts := []map[string]string{}
+	transfers := []map[string]any{}
+	keepTransfer := func(err error) {
+		if detail, ok := appError(err).Details["transfer_recovery"].(map[string]any); ok {
+			transfers = append(transfers, detail)
+			if paths, ok := detail["retained_paths"].([]string); ok {
+				for _, rel := range paths {
+					conflicts = append(conflicts, map[string]string{"uri": ResourceURI(v.ID, rel), "reason": "并发内容或操作记录已保留，请检查恢复路径：" + rel})
+				}
+			}
+		}
+	}
+	keepTransfer(err)
 	for i := len(completed) - 1; i >= 0; i-- {
 		m := completed[i]
 		if e := transferFileInternal(v.Root, m.To, m.From, m.Version); e != nil {
+			keepTransfer(e)
 			conflicts = append(conflicts, map[string]string{"uri": ResourceURI(v.ID, m.To), "reason": "文件已变化或原位置被占用，未自动恢复"})
 		}
 	}
-	return recoveryError(err, op, conflicts, affected)
+	result := recoveryError(err, op, conflicts, affected)
+	if len(transfers) > 0 {
+		appError(result).Details["recovery"].(map[string]any)["transfers"] = transfers
+	}
+	return result
 }
 func collisionIfExists(dir, name string) bool {
 	if !exists(dir) {
@@ -684,18 +855,7 @@ func transferFileInternal(root, from, to, version string) error {
 	if digest(b) != version {
 		return fail(409, "文档已被修改，请刷新后重试")
 	}
-	if err = os.Link(source, target); err != nil {
-		return err
-	}
-	b, err = os.ReadFile(source)
-	if err != nil || digest(b) != version {
-		_ = os.Remove(target)
-		return fail(409, "文档已被修改，请刷新后重试")
-	}
-	if err = os.Remove(source); err != nil {
-		_ = os.Remove(target)
-	}
-	return err
+	return transferCaptured(root, source, target, version, nil)
 }
 func (r *Registry) RestoreTrash(id, batchID, version string, purge bool) error {
 	b, err := r.trashBatch(id, batchID)

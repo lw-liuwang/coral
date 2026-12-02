@@ -9,7 +9,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"unicode/utf16"
 
 	"gopkg.in/yaml.v3"
 )
@@ -43,9 +42,10 @@ func safeParts(relative string, empty bool) ([]string, error) {
 	}
 	return parts, nil
 }
-func encodeURI(s string) string {
-	return strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(url.QueryEscape(s))
-}
+
+var uriEscapes = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*")
+
+func encodeURI(s string) string { return uriEscapes.Replace(url.QueryEscape(s)) }
 func ResourceURI(id, relative string) string {
 	parts := strings.Split(relative, "/")
 	for i := range parts {
@@ -149,7 +149,16 @@ func cloneMap(m map[string]any) map[string]any {
 	}
 	return n
 }
-func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
+func utf16Len(s string) int {
+	n := 0
+	for _, c := range s {
+		n++
+		if c > 0xffff {
+			n++
+		}
+	}
+	return n
+}
 
 type Heading struct {
 	Title  string `json:"title"`

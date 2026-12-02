@@ -313,6 +313,9 @@ func sourceDestinations(raw string) []destination {
 				}
 				if finish < len(raw) && raw[finish] == ')' {
 					out = append(out, destination{a, b, raw[a:b], kind})
+					for pos := at; pos <= finish; pos++ {
+						mask[pos] = true
+					}
 				}
 			}
 		} else {
@@ -339,6 +342,18 @@ func sourceDestinations(raw string) []destination {
 	}
 	_, body, err := parseMarkdown(raw)
 	if err == nil {
+		located := make(map[string]bool, len(out))
+		indexTarget := func(target string) {
+			located[target] = true
+			if strings.ContainsAny(target, "%\\") {
+				decoded, _ := url.PathUnescape(target)
+				located[decoded] = true
+				located[string(util.UnescapePunctuations([]byte(target)))] = true
+			}
+		}
+		for _, d := range out {
+			indexTarget(d.Target)
+		}
 		root := goldmark.New().Parser().Parse(text.NewReader([]byte(body)))
 		_ = ast.Walk(root, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
 			if !enter {
@@ -371,16 +386,9 @@ func sourceDestinations(raw string) []destination {
 				if protected {
 					return ast.WalkSkipChildren, nil
 				}
-				located := false
-				for _, d := range out {
-					decoded, _ := url.PathUnescape(d.Target)
-					if target == d.Target || target == decoded || target == string(util.UnescapePunctuations([]byte(d.Target))) {
-						located = true
-						break
-					}
-				}
-				if !located {
+				if !located[target] {
 					out = append(out, destination{-1, -1, target, kind})
+					indexTarget(target)
 				}
 			}
 			return ast.WalkContinue, nil
@@ -944,23 +952,11 @@ func (r *Registry) relocate(uri, destination, version, noteVersion string, updat
 		paths = append(paths, c.Relative)
 	}
 	r.history(v, paths, "整理："+e.Relative+" → "+destination)
-	entry, err := r.Entry(ResourceURI(v.ID, destination))
-	if err != nil {
-		return RelocationResult{}, err
-	}
-	result := RelocationResult{Entry: entry}
+	var resultReport *RelocationReport
 	if updateLinks {
-		result.Report = &report
+		resultReport = &report
 	}
-	if e.Kind == "document" {
-		d, err := r.Document(entry.URI)
-		if err != nil {
-			return result, err
-		}
-		d = r.describe(d)
-		result.Document = &d
-	}
-	return result, nil
+	return r.relocationResult(ResourceURI(v.ID, destination), resultReport)
 }
 
 func (r *Registry) relocateOnly(e Entry, destination string, v Vault) (RelocationResult, error) {
@@ -1000,12 +996,16 @@ func (r *Registry) relocateOnly(e Entry, destination string, v Vault) (Relocatio
 		}
 		r.history(v, []string{e.Relative, destination}, "整理："+e.Relative+" → "+destination)
 	}
-	entry, err := r.Entry(ResourceURI(v.ID, destination))
+	return r.relocationResult(ResourceURI(v.ID, destination), nil)
+}
+
+func (r *Registry) relocationResult(uri string, report *RelocationReport) (RelocationResult, error) {
+	entry, err := r.Entry(uri)
 	if err != nil {
 		return RelocationResult{}, err
 	}
-	result := RelocationResult{Entry: entry}
-	if e.Kind == "document" {
+	result := RelocationResult{Entry: entry, Report: report}
+	if entry.Kind == "document" {
 		d, err := r.Document(entry.URI)
 		if err != nil {
 			return result, err

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DraftStore, listDrafts, type Draft } from '../src/drafts.js';
+import { DraftStore, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from '../src/drafts.js';
 
 class MemoryStorage implements Storage {
   private values = new Map<string, string>();
@@ -14,6 +14,24 @@ class MemoryStorage implements Storage {
 
 const location = { editor: 'editor-instance', resource: 'coral://vault/default/note.md', vault: 'default', folder: '', url: '/edit?uri=coral%3A%2F%2Fvault%2Fdefault%2Fnote.md' };
 const draft: Draft = { title: '', content: 'Unfinished work', directory: '', version: 'original', updated: 1 };
+
+test('recovery keeps foreign and legacy snapshots while honoring a writer’s discarded descendants', () => {
+  const record = (id: string, writer?: string, consumed: string[] = [], state: DraftRecord['state'] = 'active'): DraftRecord => ({
+    ...draft, ...location, format: 2, id, writer, consumed, state,
+  });
+  const records = [
+    record('old', 'first'), record('new', 'first', ['old']),
+    record('foreign', 'second'), record('discarded', 'first', ['new', 'foreign'], 'discarded'),
+    record('legacy'), record('legacy-descendant', undefined, ['legacy']),
+    record('empty-writer', ''), record('empty-descendant', '', ['empty-writer']),
+    record('self', 'third', ['self']),
+  ];
+  assert.deepEqual(recoveryDrafts(records).map(record => record.id),
+    ['foreign', 'legacy', 'legacy-descendant', 'empty-writer', 'empty-descendant']);
+  assert.deepEqual(recoveryDrafts(records.slice().reverse()).map(record => record.id),
+    ['empty-descendant', 'empty-writer', 'legacy-descendant', 'legacy', 'foreign']);
+  assert.deepEqual(records[3].consumed, ['new', 'foreign']);
+});
 
 test('a save or a new snapshot cannot erase a different tab’s draft for the same note', () => {
   const storage = new MemoryStorage();

@@ -1,15 +1,15 @@
 # Offline installation and data retention
 
-Coral 3.2.1 provides a DEB and a portable archive for Linux x86_64 servers. Both packages include the native Go program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
+Coral 3.3.0 provides a DEB and a portable archive for Linux x86_64 servers. Both packages include the native Go program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
 
 Git is optional and provides commit history within vaults. Without Git, saves, search, version-conflict checks, local backups, and trash still work. Coral itself needs no public-internet access. External images, links, and services referenced by notes retain their own connectivity requirements.
 
 ## Ubuntu / Debian server installation
 
-Use `coral_3.2.1_amd64.deb` on systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS or Debian 12 / 13 servers with amd64 / x86_64 processors. The system must already have the base components `systemd-sysv`, `adduser`, and `init-system-helpers`; the package does not download missing components. Minimal containers and systems without systemd are outside this DEB's support scope. Use the portable program with your own process management on those systems.
+Use `coral_3.3.0_amd64.deb` on systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS or Debian 12 / 13 servers with amd64 / x86_64 processors. The system must already have the base components `systemd-sysv`, `adduser`, and `init-system-helpers`; the package does not download missing components. Minimal containers and systems without systemd are outside this DEB's support scope. Use the portable program with your own process management on those systems.
 
 ```bash
-sudo dpkg -i coral_3.2.1_amd64.deb
+sudo dpkg -i coral_3.3.0_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -69,7 +69,7 @@ Purging removes package configuration under Debian's rules, but retains the data
 
 ## Portable version and browser compatibility
 
-`coral-3.2.1-linux-amd64.tar.gz` is the Linux x86_64 portable archive. It preserves existing CLI arguments and the stdio MCP interface. Extract it into a writable directory and run `./coral`. Open `http://127.0.0.1:8300` in an existing browser, and press `Ctrl+C` to stop the program. HTTP MCP is available at `http://127.0.0.1:8300/mcp`; use `./coral --stdio` for stdio MCP.
+`coral-3.3.0-linux-amd64.tar.gz` is the Linux x86_64 portable archive. It preserves existing CLI arguments and the stdio MCP interface. Extract it into a writable directory and run `./coral`. Open `http://127.0.0.1:8300` in an existing browser, and press `Ctrl+C` to stop the program. HTTP MCP is available at `http://127.0.0.1:8300/mcp`; use `./coral --stdio` for stdio MCP.
 
 The portable version stores data beside the executable by default and creates the initial vault at `obsdian/default/`. No configuration is needed by default. The optional `config.example.yaml` uses `data_dir: "."`. When upgrading, retain `obsdian/`, `.coral/`, configuration, and each vault's history, trash, and backups; replace only the program and instructions.
 
@@ -90,7 +90,7 @@ docker build -f tests/install/Dockerfile.linux --build-arg BASE=debian:12 -t cor
 Image preparation and the harness's Node.js dependencies belong to the maintainer's test environment and can be obtained online beforehand. Actual installation checks run in isolated containers with `--network=none` and systemd as PID 1. They do not download dependencies:
 
 ```bash
-npm run test:install:linux -- --package /path/coral_3.2.1_amd64.deb --baseline-archive /path/coral-3.1.0-linux-amd64.tar.gz --platform debian12 --output /path/results
+npm run test:install:linux -- --package /path/coral_3.3.0_amd64.deb --baseline-archive /path/coral-3.2.1-linux-amd64.tar.gz --platform debian12 --output /path/results
 ```
 
 Prepare the image for each platform before running the harness:
@@ -103,8 +103,8 @@ Prepare the image for each platform before running the harness:
 | `ubuntu24` | `ubuntu:24.04` | `coral-install-test:ubuntu24` |
 | `ubuntu26` | `ubuntu:26.04` | `coral-install-test:ubuntu26` |
 
-Use the corresponding base image and test tag in the `docker build` command. Replace the path placeholders with the actual DEB, 3.1.0 Linux x86_64 portable archive, and results directory.
+Use the corresponding base image and test tag in the `docker build` command. Replace the path placeholders with the actual DEB, 3.2.1 Linux x86_64 portable archive, and results directory.
 
-The harness checks offline installation, the non-root service account, Web and both MCP transports, version conflicts, recovery, configuration and service-state preservation during upgrades, container restart, removal, purging, and reinstallation. The upgrade baseline repackages the original 3.1.0 portable binary into a test DEB to exercise binary replacement and data retention. **That DEB was not published with 3.1.0.**
+The harness checks offline installation, the non-root service account, Web and both MCP transports, version conflicts, recovery, configuration and service-state preservation during upgrades, container restart, removal, purging, and reinstallation. For this 3.3.0 example, it repackages the released 3.2.1 portable binary with the current maintainer scripts as an upgrade fixture. This tests binary replacement and data retention; it does not install the exact published 3.2.1 DEB. Earlier installation checks used the 3.1.0 portable binary in the same way; **a 3.1.0 DEB was never published.**
 
 The systemd containers for these five distribution userlands share the host kernel. A container restart checks service startup inside the container; it is not a full physical-machine or VM kernel reboot. Each run writes its reports to the selected output directory.

@@ -748,50 +748,7 @@ impl Registry {
         bytes: &[u8],
         version: &str,
     ) -> Result<()> {
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(Error::new(413, "文档超过 16 MiB 大小限制"));
-        }
-        secure_path(&vault.root, relative, true)?;
-        let old = read_bytes(&vault.root, relative)?;
-        if version.is_empty() || digest(&old) != version {
-            return Err(Error::new(409, "文档已被修改，请重新打开后再保存"));
-        }
-        let root = open_root(&vault.root)?;
-        let backup_dir = join(".coral-backups", &new_id());
-        if root
-            .symlink_metadata(".coral-backups")
-            .is_ok_and(|m| !m.is_dir() || m.is_symlink())
-        {
-            return Err(Error::new(400, "文档备份目录不可用"));
-        }
-        root.create_dir_all(&backup_dir)?;
-        let backup = join(&backup_dir, filename(relative));
-        let temporary = join(parent(relative), &format!(".coral-{}.tmp", new_id()));
-        write_exclusive(&vault.root, &temporary, bytes)?;
-        let result = (|| {
-            root.set_permissions(&temporary, root.metadata(relative)?.permissions())?;
-            if digest(&read_bytes(&vault.root, relative)?) != version {
-                return Err(Error::new(409, "文档已被修改，请重新打开后再保存"));
-            }
-            root.rename(relative, &root, &backup)?;
-            let mut captured = vec![];
-            root.open(&backup)?.read_to_end(&mut captured)?;
-            if digest(&captured) != version {
-                let _ = root.hard_link(&backup, &root, relative);
-                return Err(Error::new(409, "文档已被修改，原文件已保留，请重新打开"));
-            }
-            if let Err(e) = root.hard_link(&temporary, &root, relative) {
-                let _ = root.hard_link(&backup, &root, relative);
-                return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::new(409, "文档已被其他程序写入，原文件备份已保留，请重新打开")
-                } else {
-                    e.into()
-                });
-            }
-            Ok(())
-        })();
-        let _ = root.remove_file(&temporary);
-        result
+        replace_file_bytes(&vault.root, relative, bytes, version)
     }
     pub fn update(&self, uri: &str, content: &str, version: &str) -> Result<Document> {
         let old = self.document(uri)?;
@@ -1142,4 +1099,56 @@ pub fn snapshot(root: &Path, relative: &str) -> Result<(String, usize)> {
     let mut count = 0;
     walk(root, relative, &mut parts, &mut count)?;
     Ok((json_digest(&parts), count))
+}
+
+pub fn replace_file_bytes(
+    root_path: &Path,
+    relative: &str,
+    bytes: &[u8],
+    version: &str,
+) -> Result<()> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(Error::new(413, "文档超过 16 MiB 大小限制"));
+    }
+    secure_path(root_path, relative, true)?;
+    let old = read_bytes(root_path, relative)?;
+    if version.is_empty() || digest(&old) != version {
+        return Err(Error::new(409, "文档已被修改，请重新打开后再保存"));
+    }
+    let root = open_root(root_path)?;
+    let backup_dir = join(".coral-backups", &new_id());
+    if root
+        .symlink_metadata(".coral-backups")
+        .is_ok_and(|m| !m.is_dir() || m.is_symlink())
+    {
+        return Err(Error::new(400, "文档备份目录不可用"));
+    }
+    root.create_dir_all(&backup_dir)?;
+    let backup = join(&backup_dir, filename(relative));
+    let temporary = join(parent(relative), &format!(".coral-{}.tmp", new_id()));
+    write_exclusive(root_path, &temporary, bytes)?;
+    let result = (|| {
+        root.set_permissions(&temporary, root.metadata(relative)?.permissions())?;
+        if digest(&read_bytes(root_path, relative)?) != version {
+            return Err(Error::new(409, "文档已被修改，请重新打开后再保存"));
+        }
+        root.rename(relative, &root, &backup)?;
+        let mut captured = vec![];
+        root.open(&backup)?.read_to_end(&mut captured)?;
+        if digest(&captured) != version {
+            let _ = root.hard_link(&backup, &root, relative);
+            return Err(Error::new(409, "文档已被修改，原文件已保留，请重新打开"));
+        }
+        if let Err(e) = root.hard_link(&temporary, &root, relative) {
+            let _ = root.hard_link(&backup, &root, relative);
+            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::new(409, "文档已被其他程序写入，原文件备份已保留，请重新打开")
+            } else {
+                e.into()
+            });
+        }
+        Ok(())
+    })();
+    let _ = root.remove_file(&temporary);
+    result
 }

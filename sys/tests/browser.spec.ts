@@ -1802,7 +1802,7 @@ test('copy feedback is visible, announced, and resets after repeated clicks or r
   }));
   await copy.click();
   await expect(copy.locator('span:not([aria-hidden])')).toHaveText('复制失败，请重试');
-  await expect(page.getByRole('dialog', { name: '手动复制链接' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '手动复制' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: '待复制内容' })).toHaveValue(await copy.getAttribute('data-copy') ?? '');
 });
 
@@ -2402,4 +2402,186 @@ test('bilingual new-version preview keeps its own metadata and resolves relative
   await page.getByRole('link', { name: '切换到中文', exact: true }).click();
   expect(await sourceParagraph.evaluate(element => getComputedStyle(element).textIndent)).toBe('40px');
   await page.screenshot({ path: testInfo.outputPath('bilingual-paragraph-parity.png') });
+});
+
+for (const width of [1280, 390]) {
+  test(`code copy keeps exact source in reading and live preview at ${width}px`, async ({ page, applicationUrl }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: applicationUrl });
+    const code = 'const message = "<>&中文";\n\tconsole.log(message);\n';
+    const response = await page.request.post(applicationUrl + '/new', {
+      headers: { Accept: 'application/json' }, form: { vault: 'default', title: '复制测试', content: '```typescript\n' + code + '```' },
+    });
+    const saved = await response.json();
+    await page.goto(applicationUrl + saved.url);
+    const copy = page.getByRole('button', { name: '复制代码', exact: true });
+    await copy.focus();
+    await page.keyboard.press('Enter');
+    await expect(copy).toContainText('已复制');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(code);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await page.screenshot({ path: testInfo.outputPath(`code-copy-${width}.png`) });
+    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await page.locator('.cm-content').fill('```text\npreview <& 中文\n```');
+    await page.getByRole('button', { name: '预览', exact: true }).click();
+    const previewCopy = page.locator('#preview').getByRole('button', { name: '复制代码', exact: true });
+    await expect(previewCopy).toHaveAttribute('data-copy', 'preview <& 中文\n');
+    await previewCopy.click();
+    await expect(previewCopy).toContainText('已复制');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('preview <& 中文\n');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async () => { throw new Error('Clipboard blocked'); } },
+    }));
+    await previewCopy.click();
+    const dialog = page.getByRole('dialog', { name: '手动复制', exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '待复制内容' })).toHaveValue('preview <& 中文\n');
+    await dialog.getByRole('button', { name: '完成', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(previewCopy).toBeFocused();
+  });
+
+  test(`todo files share dates and priorities with MCP at ${width}px`, async ({ page, applicationUrl, applicationDirectory }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(applicationUrl);
+    await page.getByRole('link', { name: '待办', exact: true }).click();
+    await page.getByRole('textbox', { name: '待办文件名称' }).fill('近期安排');
+    await page.getByRole('button', { name: '新建待办文件' }).click();
+    const uri = new URL(page.url()).searchParams.get('uri')!;
+    await page.getByRole('textbox', { name: '新增待办' }).fill('提交项目材料 <&>');
+    await page.locator('.todo-create').getByLabel('截止日期').fill('2026-12-20');
+    await page.locator('.todo-create').getByLabel('优先级').selectOption('high');
+    await page.getByRole('button', { name: '添加待办', exact: true }).click();
+    await expect(page.locator('.todo-item')).toContainText('提交项目材料 <&>');
+    await expect(page.locator('.todo-item')).toContainText('高优先级');
+    await expect(page.locator('.todo-item time')).toHaveAttribute('datetime', '2026-12-20');
+    await page.getByRole('checkbox', { name: '标记完成：提交项目材料 <&>' }).focus();
+    await page.keyboard.press('Space');
+    await expect(page.getByRole('checkbox', { name: '标记未完成：提交项目材料 <&>' })).toHaveAttribute('aria-checked', 'true');
+    await openActions(page, '待办操作：提交项目材料 <&>');
+    await page.getByRole('textbox', { name: '待办内容' }).fill('提交最终材料');
+    await page.locator('.todo-item').getByLabel('截止日期').fill('2026-12-22');
+    await page.locator('.todo-item').getByLabel('优先级').selectOption('low');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
+    const client = new Client({ name: 'todo-browser-agent', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
+    try {
+      const read = await client.callTool({ name: 'read_todolist', arguments: { uri } });
+      expect(read.isError).not.toBe(true);
+      const before = read.structuredContent as { uri: string; version: string; title: string; items: { text: string; completed: boolean; due_date: string | null; priority: string }[] };
+      expect(before.items).toEqual([{ text: '提交最终材料', completed: true, due_date: '2026-12-22', priority: 'low' }]);
+      const updated = await client.callTool({ name: 'update_todolist', arguments: {
+        ...before, items: [...before.items, { text: '安排下周计划', completed: false, due_date: null, priority: 'medium' }],
+      } });
+      expect(updated.isError).not.toBe(true);
+      const conflict = await page.request.post(applicationUrl + '/todolists/item', {
+        headers: { Accept: 'application/json' }, form: { uri, version: before.version, operation: 'delete', index: '0' },
+      });
+      expect(conflict.status()).toBe(409);
+      await page.reload();
+      await expect(page.locator('.todo-item')).toHaveCount(2);
+      await expect(page.locator('.todo-item').first()).toContainText('低优先级');
+      expect(readFileSync(join(applicationDirectory, 'todolists', uri.split('/').pop()!), 'utf8')).toContain('2026-12-22');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+      await page.screenshot({ path: testInfo.outputPath(`todos-${width}.png`) });
+      await openActions(page, '待办操作：提交最终材料');
+      await page.locator('.todo-item').first().getByRole('button', { name: '删除待办', exact: true }).click();
+      await answerConfirmation(page, { accept: false });
+      await expect(page.locator('.todo-item')).toHaveCount(2);
+      await openActions(page, '待办操作：提交最终材料');
+      await page.locator('.todo-item').first().getByRole('button', { name: '删除待办', exact: true }).click();
+      await answerConfirmation(page, { action: '删除待办' });
+      await expect(page.locator('.todo-item')).toHaveCount(1);
+      await page.getByRole('link', { name: '全部待办', exact: true }).click();
+      await expect(page.getByRole('link', { name: '近期安排', exact: true })).toBeVisible();
+      await page.getByRole('link', { name: '近期安排', exact: true }).click();
+      await expect(page.locator('.todo-item')).toContainText('安排下周计划');
+    } finally { await client.close(); }
+  });
+}
+
+test('todo native forms keep deletion confirmation without JavaScript', async ({ browser, applicationUrl }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  try {
+    await page.goto(applicationUrl + '/todolists');
+    await page.getByRole('textbox', { name: '待办文件名称' }).fill('无需脚本');
+    await page.getByRole('button', { name: '新建待办文件' }).click();
+    await page.getByRole('textbox', { name: '新增待办' }).fill('确认安排');
+    await page.getByRole('button', { name: '添加待办', exact: true }).click();
+    await page.getByRole('checkbox', { name: '标记完成：确认安排' }).click();
+    await expect(page.getByRole('checkbox', { name: '标记未完成：确认安排' })).toHaveAttribute('aria-checked', 'true');
+    await openActions(page, '待办操作：确认安排');
+    await page.getByRole('button', { name: '删除待办', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '删除待办' })).toBeVisible();
+    await page.getByRole('link', { name: '取消', exact: true }).click();
+    await expect(page.locator('.todo-item')).toHaveCount(1);
+    await openActions(page, '待办操作：确认安排');
+    await page.getByRole('button', { name: '删除待办', exact: true }).click();
+    await page.getByRole('button', { name: '删除待办', exact: true }).click();
+    await expect(page.locator('.todo-item')).toHaveCount(0);
+  } finally { await context.close(); }
+});
+
+test('editing todo dates preserves multiline task text from MCP', async ({ page, applicationUrl }, testInfo) => {
+  const client = new Client({ name: 'todo-multiline-agent', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
+  try {
+    const items = [
+      { text: '安排下周计划\n确认项目进度', completed: false, priority: 'medium' },
+      { text: '  安排材料\n  保留缩进和空格  \n', completed: true, priority: 'high' },
+      { text: '\n确认 <&> 和 </textarea>\n保留首尾空行\n', completed: false, priority: 'low' },
+    ];
+    const created = await client.callTool({ name: 'create_todolist', arguments: {
+      title: '项目安排', items,
+    } });
+    expect(created.isError).not.toBe(true);
+    const uri = (created.structuredContent as { uri: string }).uri;
+    await page.goto(applicationUrl + '/todolists?' + new URLSearchParams({ uri }));
+    for (const [index, item] of items.entries()) {
+      const row = page.locator('.todo-item').nth(index);
+      await row.locator('summary').click();
+      await expect(row.getByRole('textbox', { name: '待办内容' })).toHaveValue(item.text);
+      await row.getByLabel('截止日期').fill('2026-12-22');
+      if (index === items.length - 1) await page.screenshot({ path: testInfo.outputPath('todo-multiline-edit.png') });
+      await row.getByRole('button', { name: '保存修改', exact: true }).click();
+      await expect(row.locator('time')).toHaveAttribute('datetime', '2026-12-22');
+    }
+    const read = await client.callTool({ name: 'read_todolist', arguments: { uri } });
+    expect(read.isError).not.toBe(true);
+    expect(read.structuredContent?.items).toEqual(items.map(item => ({ ...item, due_date: '2026-12-22' })));
+  } finally { await client.close(); }
+});
+
+test('todo conflicts retain the latest tasks and exact unsaved text without JavaScript', async ({ browser, applicationUrl }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  const client = new Client({ name: 'todo-conflict-agent', version: '1' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
+    const created = await client.callTool({ name: 'create_todolist', arguments: {
+      title: '项目安排', items: [{ text: '原始安排', completed: false }],
+    } });
+    expect(created.isError).not.toBe(true);
+    const before = created.structuredContent as { uri: string; version: string; title: string };
+    await page.goto(applicationUrl + '/todolists?' + new URLSearchParams({ uri: before.uri }));
+    await openActions(page, '待办操作：原始安排');
+    const draft = '\n  我的安排 <&> </textarea>\n  保留所有空白  \n';
+    await page.getByRole('textbox', { name: '待办内容' }).fill(draft);
+    await page.locator('.todo-item').getByLabel('截止日期').fill('2026-12-23');
+    await page.locator('.todo-item').getByLabel('优先级').selectOption('low');
+    const updated = await client.callTool({ name: 'update_todolist', arguments: {
+      ...before, items: [{ text: '已确认的最新安排', completed: true, due_date: '2026-12-24', priority: 'high' }],
+    } });
+    expect(updated.isError).not.toBe(true);
+    const response = page.waitForResponse(response => response.url().endsWith('/todolists/item') && response.request().method() === 'POST');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
+    expect((await response).status()).toBe(409);
+    await expect(page.getByRole('alert')).toContainText('待办已被修改');
+    await expect(page.getByRole('textbox', { name: '未保存的待办' })).toHaveValue(draft);
+    await expect(page.locator('.todo-item')).toContainText('已确认的最新安排');
+    const read = await client.callTool({ name: 'read_todolist', arguments: { uri: before.uri } });
+    expect(read.isError).not.toBe(true);
+    expect(read.structuredContent).toEqual(updated.structuredContent);
+  } finally { await client.close(); await context.close(); }
 });

@@ -56,7 +56,7 @@ test('native Rust preserves MCP schemas, resource bytes, search entries and vers
       assert.ok(tool.inputSchema.properties?.ci_review);
       assert.ok(tool.inputSchema.properties?.ci_mode);
     }
-    const normalize = (list: typeof tools[number]) => list.tools.map(tool => {
+    const normalize = (list: typeof tools[number]) => list.tools.filter(tool => !['list_todolists', 'read_todolist', 'create_todolist', 'update_todolist'].includes(tool.name)).map(tool => {
       const inputSchema = structuredClone(tool.inputSchema);
       if (documentWrites.includes(tool.name)) {
         delete inputSchema.properties!.ci_review;

@@ -39,7 +39,7 @@ See [offline installation and data retention](sys/docs/design/installation.md) f
 
 Extract the Linux x86_64 archive into a writable directory and run `./coral`. Open [http://127.0.0.1:8300](http://127.0.0.1:8300); press `Ctrl+C` to stop. The portable version listens on loopback by default. Use the DEB for a system service with the intranet defaults described above.
 
-The first run creates `obsdian/default/` beside the program. When upgrading, retain `obsdian/`, `.coral/`, and your existing `config.yaml`; replace only the program and instructions. Existing Markdown and language associations need no conversion. Use `--data-dir` to select an existing data location. The bundled `config.example.yaml` uses the current directory as its data root; copy it to `config.yaml` to customize it.
+The first run creates `obsdian/default/` beside the program. When upgrading, retain `obsdian/`, `todolists/`, `.coral/`, and your existing `config.yaml`; replace only the program and instructions. Existing Markdown and language associations need no conversion. Use `--data-dir` to select an existing data location. The bundled `config.example.yaml` uses the current directory as its data root; copy it to `config.yaml` to customize it.
 
 ### Run from source
 
@@ -107,7 +107,7 @@ Each editing page keeps its own local browser drafts. A single draft matching th
 
 Recovering a draft from another editing page preserves its original snapshot, so saving or discarding in the current tab does not erase another tab's work. A source snapshot whose identical content was saved appears under the directory's older-drafts disclosure and remains recoverable.
 
-Copy actions display their result. Ordinary intranet HTTP uses a compatible clipboard method; if the browser blocks automatic copying, Coral provides selected text for manual copying. Deleting a note or folder requires confirmation. After recycling, the result offers restoration of that exact deletion. Batch uploads report each file, with expandable failure reasons and actual saved paths.
+Code blocks have a copy button in reading pages and live previews. The button copies the code with its spaces and line breaks. Copy actions display their result. Ordinary intranet HTTP uses a compatible clipboard method; if the browser blocks automatic copying, Coral provides selected text for manual copying. Deleting a note or folder requires confirmation. After recycling, the result offers restoration of that exact deletion. Batch uploads report each file, with expandable failure reasons and actual saved paths.
 
 ### Rename, move, and maintain links
 
@@ -118,6 +118,14 @@ Web and MCP can rename files and folders within their current parent. Document n
 Web moves and renames maintain resolvable Markdown links, reference links, Wiki links, local image paths, and Coral URIs in the same vault, including incoming references from other notes. The operation preflights versions and paths, backs up documents it will rewrite, and rejects destination conflicts or detected concurrent changes. Code, HTML, YAML, and link-title text remain opaque. Afterward, the result can show updated notes and unresolved references.
 
 MCP's `move_document`, `rename_document`, and `rename_directory` accept `update_links`. Its default, `false`, preserves original file bytes; set it to `true` to maintain references. For example, to move `work/2026-11-6.md` into `work/2026-11`, pass that `directory` and `update_links: true`. The result includes the new URI/version, `updated_documents`, `unresolved_links`, and `operation_id`. If an error includes recovery details, inspect affected URIs, conflicts, and retained paths before retrying.
+
+## Personal todo lists
+
+Select **待办** in the sidebar to create a todo file. Add a task, set an optional due date, and select high, medium, or low priority. Use the check control to mark a task complete or incomplete. The task menu lets you edit or delete an item. The editor keeps spaces and line breaks in the task text. Deletion requires confirmation. These forms also work without JavaScript.
+
+Todo files use JSON and the `.todolist` extension. Coral stores them in `todolists/` under the data root. Each file has a title and an ordered array of items. Each item has `text`, `completed`, `due_date` (`YYYY-MM-DD` or `null`), and `priority` (`high`, `medium`, or `low`). The default priority is `medium`. Todo files stay outside the knowledge bases and their search results.
+
+Agents can use `list_todolists`, `read_todolist`, `create_todolist`, and `update_todolist`. Use the returned `coral://todolists/<id>.todolist` URI. Before an update, read the complete file. Submit its title, complete item array, and latest version. Preserve tasks, dates, and priorities outside the requested change. If another client changes the file, read it again and combine the changes before retrying. Todo writes do not require document writing CI.
 
 ## Chinese and English versions
 

@@ -75,43 +75,44 @@ const copyStatus = document.createElement('span');
 copyStatus.className = 'sr-only'; copyStatus.setAttribute('role', 'status'); copyStatus.setAttribute('aria-live', 'polite');
 copyStatus.hidden = true;
 let copyAnnouncement = 0;
-if (document.querySelector('[data-copy]')) document.body.append(copyStatus);
-document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
-  const originalTitle = button.title;
-  const originalContent = button.innerHTML;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let attempt = 0;
-  button.addEventListener('click', async () => {
-    const current = ++attempt;
-    clearTimeout(timer);
-    let message = '已复制';
-    setBusy(button, true);
-    const copied = await copyText(button.dataset.copy ?? '');
-    if (!copied) message = '复制失败，请重试';
-    if (current !== attempt) return;
-    setBusy(button, false);
-    button.style.minInlineSize = Math.ceil(button.getBoundingClientRect().width) + 'px';
-    button.replaceChildren();
-    const icon = document.createElement('span');
-    icon.className = 'feedback-icon'; icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = message === '已复制' ? '✓' : '!';
-    button.append(icon);
-    reveal(icon, 'content');
-    const label = document.createElement('span'); label.textContent = message;
-    button.append(label);
-    button.title = message;
-    const announcement = ++copyAnnouncement;
-    copyStatus.hidden = false;
-    copyStatus.textContent = message;
-    timer = setTimeout(() => {
-      button.innerHTML = originalContent; button.title = originalTitle;
-      if (announcement === copyAnnouncement) { copyStatus.textContent = ''; copyStatus.hidden = true; }
-      createIcons({ icons });
-      reveal(button.querySelector('svg'), 'content');
-      button.style.removeProperty('min-inline-size');
-    }, 1800);
-    if (!copied) showManualCopy(button.dataset.copy ?? '');
-  });
+document.body.append(copyStatus);
+const copyStates = new WeakMap<HTMLButtonElement, { title: string; content: string; timer?: ReturnType<typeof setTimeout>; attempt: number }>();
+document.addEventListener('click', async event => {
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-copy]') : null;
+  if (!button) return;
+  let state = copyStates.get(button);
+  if (!state) {
+    state = { title: button.title, content: button.innerHTML, attempt: 0 };
+    copyStates.set(button, state);
+  }
+  const current = ++state.attempt;
+  clearTimeout(state.timer);
+  setBusy(button, true);
+  const copied = await copyText(button.dataset.copy ?? '');
+  if (current !== state.attempt) return;
+  const message = copied ? '已复制' : '复制失败，请重试';
+  setBusy(button, false);
+  button.style.minInlineSize = Math.ceil(button.getBoundingClientRect().width) + 'px';
+  button.replaceChildren();
+  const icon = document.createElement('span');
+  icon.className = 'feedback-icon'; icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = copied ? '✓' : '!';
+  button.append(icon);
+  reveal(icon, 'content');
+  const label = document.createElement('span'); label.textContent = message;
+  button.append(label);
+  button.title = message;
+  const announcement = ++copyAnnouncement;
+  copyStatus.hidden = false;
+  copyStatus.textContent = message;
+  state.timer = setTimeout(() => {
+    button.innerHTML = state.content; button.title = state.title;
+    if (announcement === copyAnnouncement) { copyStatus.textContent = ''; copyStatus.hidden = true; }
+    createIcons({ icons });
+    reveal(button.querySelector('svg'), 'content');
+    button.style.removeProperty('min-inline-size');
+  }, 1800);
+  if (!copied) showManualCopy(button.dataset.copy ?? '');
 });
 
 if (document.querySelector('#editor')) {

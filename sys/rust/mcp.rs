@@ -186,6 +186,21 @@ impl Registry {
             None
         };
         let mut value = match name {
+            "list_todolists" => json!({"todolists": self.list_todolists()?}),
+            "read_todolist" => serde_json::to_value(self.read_todolist(uri)?).unwrap(),
+            "create_todolist" | "update_todolist" => {
+                let data = serde_json::from_value(json!({
+                    "title": s("title"),
+                    "items": args.get("items").cloned().unwrap_or(json!([]))
+                }))
+                .map_err(|_| Error::new(400, "待办内容无效"))?;
+                let list = if name == "create_todolist" {
+                    self.create_todolist(data)?
+                } else {
+                    self.update_todolist(uri, version, data)?
+                };
+                serde_json::to_value(list).unwrap()
+            }
             "get_writing_guide" => writing_guide(s("topic"))?,
             "list_vaults" => self.list_vaults()?,
             "list_documents" => {

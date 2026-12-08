@@ -8,6 +8,8 @@ pub mod mcp;
 pub mod relocation;
 pub mod runtime;
 pub mod search;
+pub mod todo_views;
+pub mod todos;
 pub mod trash;
 pub mod vault;
 pub mod views;

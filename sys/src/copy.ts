@@ -57,7 +57,7 @@ export function showManualCopy(text: string) {
     const dialog = document.createElement('dialog'); dialog.className = 'confirmation-dialog';
     dialog.setAttribute('aria-labelledby', 'coral-copy-title');
     dialog.setAttribute('aria-describedby', 'coral-copy-instructions');
-    const title = document.createElement('h2'); title.id = 'coral-copy-title'; title.textContent = '手动复制链接';
+    const title = document.createElement('h2'); title.id = 'coral-copy-title'; title.textContent = '手动复制';
     const instructions = document.createElement('p'); instructions.id = 'coral-copy-instructions';
     instructions.textContent = '浏览器未允许自动复制。选中下方内容，按 Ctrl+C 或使用右键菜单复制。';
     const input = document.createElement('textarea'); input.readOnly = true; input.rows = 3;

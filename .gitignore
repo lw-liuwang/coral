@@ -1,5 +1,6 @@
-# Knowledge vaults and local state
+# User data and local state
 /obsdian/
+/todolists/
 /.coral/
 
 # Local system configuration

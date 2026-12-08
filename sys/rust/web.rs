@@ -5,6 +5,8 @@ use crate::{
     forms::recovery_notice,
     markdown::{self, escape, view_url},
     mcp, string,
+    todo_views::todolist_url,
+    todos::TodoFile,
     trash::internal_path,
     vault::*,
     views::*,
@@ -99,7 +101,7 @@ impl App {
                 {
                     std::thread::sleep(Duration::from_millis(25))
                 }
-                _ => return Err(Error::new(409, "知识库正在被其他 Coral 进程修改，请重试")),
+                _ => return Err(Error::new(409, "其他 Coral 进程正在修改数据，请重试")),
             }
         }
     }
@@ -158,6 +160,7 @@ impl App {
         };
         if method == Method::GET || method == Method::HEAD {
             let page = match path {
+                "/todolists" => r.todolists_page(uri, &self.nonce, "", &Fields::new())?,
                 "/" => {
                     if q.contains_key("vault") {
                         r.home(id, s("directory"), &self.nonce, q)?
@@ -323,6 +326,37 @@ impl App {
         };
         let return_to = search_return(s("return_to"));
         let json_response = header(headers, "accept") == "application/json";
+        if path == "/todolists/new" || path == "/todolists/item" {
+            if path == "/todolists/item"
+                && s("operation") == "delete"
+                && s("confirmed") != "1"
+                && !json_response
+            {
+                return Ok(response_html(
+                    200,
+                    r.todo_delete_confirmation(&fields, &self.nonce)?,
+                ));
+            }
+            let result = if path == "/todolists/new" {
+                r.create_todolist(TodoFile {
+                    title: s("title").trim().into(),
+                    items: vec![],
+                })
+            } else {
+                r.todo_item_action(&fields)
+            };
+            return match result {
+                Ok(list) if json_response => {
+                    Ok(response_json(200, serde_json::to_value(list).unwrap()))
+                }
+                Ok(list) => Ok(redirect(&todolist_url(&list.uri))),
+                Err(error) if json_response => Err(error),
+                Err(error) => Ok(response_html(
+                    error.status,
+                    r.todolists_page(uri, &self.nonce, &error.message, &fields)?,
+                )),
+            };
+        }
         if !json_response
             && s("confirmed") != "1"
             && [

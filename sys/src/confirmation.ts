@@ -9,6 +9,7 @@ interface Request {
 function actionCopy(form: HTMLFormElement, submitter: HTMLElement | null) {
   const action = new URL(form.action).pathname;
   const message = form.dataset.confirm ?? '确认执行此操作？';
+  if (action === '/todolists/item') return { title: '删除待办', action: '删除待办', message };
   if (action === '/trash/empty') return { title: '清空回收站', action: '清空回收站', message };
   if (action === '/trash/purge') {
     const trigger = submitter ?? form.querySelector<HTMLElement>('button[aria-label], input[aria-label]');

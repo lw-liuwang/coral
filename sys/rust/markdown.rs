@@ -405,11 +405,12 @@ pub fn render(
                 let info=match kind{CodeBlockKind::Fenced(info)=>info.to_string(),_=>String::new()};let mut code=String::new();i+=1;
                 while i<events.len()&&!matches!(events[i],Event::End(TagEnd::CodeBlock)){if let Event::Text(value)=&events[i]{code.push_str(value);}i+=1;}
                 let language=info.split_whitespace().next().unwrap_or("");let escaped=escape(&code);
+                let copy=format!(r#"<div class="code-block-tools"><button class="btn small" type="button" data-copy="{escaped}" aria-label="复制代码" title="复制代码">复制代码</button></div>"#);
                 let html=match language.to_ascii_lowercase().as_str(){
-                    "html" if info.split_whitespace().nth(1).is_none_or(|s|!s.eq_ignore_ascii_case("source"))=>format!("<div class=\"html-diagram\" data-html><details class=\"html-source\"><summary>查看 HTML 源码</summary><pre><code class=\"language-html\">{escaped}</code></pre></details></div>\n"),
-                    "mermaid"=>format!("<div class=\"mermaid-diagram\" data-mermaid><pre><code class=\"language-mermaid\">{escaped}</code></pre></div>\n"),
+                    "html" if info.split_whitespace().nth(1).is_none_or(|s|!s.eq_ignore_ascii_case("source"))=>format!("<div class=\"html-diagram\" data-html><details class=\"html-source\"><summary>查看 HTML 源码</summary><div class=\"code-block\">{copy}<pre><code class=\"language-html\">{escaped}</code></pre></div></details></div>\n"),
+                    "mermaid"=>format!("<div class=\"mermaid-diagram\" data-mermaid><div class=\"code-block\">{copy}<pre><code class=\"language-mermaid\">{escaped}</code></pre></div></div>\n"),
                     "math"|"tex"|"coral-math"=>format!("<div class=\"math-expression math-display katex-block\" data-math-display data-tex=\"{}\">{escaped}</div>\n",escape(code.trim())),
-                    _=>format!("<pre class=\"hljs-chroma\"><code class=\"language-{}\">{}</code></pre>\n",escape(language),highlight_code(&code,language))
+                    _=>format!("<div class=\"code-block\">{copy}<pre class=\"hljs-chroma\"><code class=\"language-{}\">{}</code></pre></div>\n",escape(language),highlight_code(&code,language))
                 };output.push(raw(html));previous_visual=true;
             },
             Event::Start(Tag::Heading{level,..})=>{

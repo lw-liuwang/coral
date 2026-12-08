@@ -81,7 +81,7 @@ for (const failure of ['missing', 'denied'] as const) {
     }, failure);
     const summary = page.getByLabel('文档操作', { exact: true }); await summary.click();
     const copy = page.getByRole('button', { name: '复制 Coral 链接', exact: true }); await copy.click();
-    const dialog = page.getByRole('dialog', { name: '手动复制链接', exact: true });
+    const dialog = page.getByRole('dialog', { name: '手动复制', exact: true });
     await expect(dialog).toBeVisible();
     const input = dialog.getByRole('textbox', { name: '待复制内容', exact: true });
     await expect(input).toHaveValue('coral://vault/default/offline.md'); await expect(input).toBeFocused();
@@ -115,7 +115,7 @@ test('overlapping copy failures preserve the original reading selection and focu
   });
   expect(selected.length).toBeGreaterThan(0);
   await page.evaluate(() => (window as Window & { copyFailures: ((reason: Error) => void)[] }).copyFailures[0](new Error('First copy denied')));
-  const dialog = page.getByRole('dialog', { name: '手动复制链接', exact: true });
+  const dialog = page.getByRole('dialog', { name: '手动复制', exact: true });
   const input = dialog.getByRole('textbox', { name: '待复制内容', exact: true });
   await expect(dialog).toBeVisible(); await expect(input).toHaveValue(await copies.nth(0).getAttribute('data-copy') ?? '');
   await page.evaluate(() => (window as Window & { copyFailures: ((reason: Error) => void)[] }).copyFailures[1](new Error('Second copy denied')));

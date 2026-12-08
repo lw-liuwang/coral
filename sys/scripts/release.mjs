@@ -72,7 +72,7 @@ try {
   const readme = `# Coral ${version} — Linux x86_64\n\n` +
     'This portable program needs no runtime Rust, Go, Node.js, npm, or extra C runtime. The editor, math rendering, diagrams, and fonts are embedded.\n\n' +
     'Extract into a writable directory, run ./coral, and open http://127.0.0.1:8300. Press Ctrl+C to stop. HTTP MCP is available at http://127.0.0.1:8300/mcp; use ./coral --stdio for stdio MCP.\n\n' +
-    'The first run creates obsdian/default/ beside the program. When upgrading, retain obsdian/, .coral/, config.yaml, and each vault\'s history, trash, and backups; replace only the program and instructions. The optional config.example.yaml uses data_dir: ".". No configuration is needed by default.\n\n' +
+    'The first run creates obsdian/default/ beside the program. When upgrading, retain obsdian/, todolists/, .coral/, config.yaml, and each vault\'s history, trash, and backups; replace only the program and instructions. The optional config.example.yaml uses data_dir: ".". No configuration is needed by default.\n\n' +
     'The portable version listens on loopback by default. For an Ubuntu/Debian systemd service with trusted-intranet HTTP access, use the DEB from the same release. The server needs no browser; the client computer needs an existing browser.\n\n' +
     'Git is optional for commit history. Without Git, saves, search, version-conflict protection, local backups, and trash still work. External images, websites, and services retain their own connectivity requirements.\n\n' +
     'BUILD.json records build provenance. THIRD_PARTY_NOTICES.txt contains third-party license notices. Verify downloads using SHA256SUMS from the same release.\n';

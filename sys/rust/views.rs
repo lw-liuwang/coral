@@ -268,8 +268,9 @@ impl Registry {
             format!("/trash?vault={}", encode_uri(&o.vault_id))
         };
         let sidebar = format!(
-            r#"<aside class="sidebar" id="folder-drawer" data-drawer="folders" aria-label="知识库导航"><a class="brand" href="/" aria-label="coral · 全部知识库">{} coral</a>{search}{}<div class="sidebar-scroll">{tree}</div><a class="sidebar-trash" href="{}">{}回收站</a></aside>"#,
+            r#"<aside class="sidebar" id="folder-drawer" data-drawer="folders" aria-label="知识库导航"><a class="brand" href="/" aria-label="coral · 全部知识库">{} coral</a><a class="sidebar-todos" href="/todolists">{}待办</a>{search}{}<div class="sidebar-scroll">{tree}</div><a class="sidebar-trash" href="{}">{}回收站</a></aside>"#,
             icon("library"),
+            icon("list-todo"),
             menu("切换知识库", &vault_links, name, "library"),
             escape(&trash),
             icon("trash-2")

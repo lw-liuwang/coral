@@ -1,4 +1,4 @@
-"""Check explicit arithmetic and ownership models; this is not a Go verifier."""
+"""Check explicit arithmetic and ownership models; these models do not verify the Rust backend."""
 
 import argparse
 import hashlib
@@ -9,8 +9,8 @@ import z3
 
 
 SOURCES = {
-    "internal/coral/pagination.go": "1ca41edce96bebed73d7fb3439b18ce4f285ee37d56aee4d17a8d4a11b35cfae",
-    "internal/coral/languages.go": "b8bb8a7f4643fae8f827de7c0de9ae49c3125cf0e49eb8d472ed5fcd0927c045",
+    "tests/go-reference/internal/coral/pagination.go": "1ca41edce96bebed73d7fb3439b18ce4f285ee37d56aee4d17a8d4a11b35cfae",
+    "tests/go-reference/internal/coral/languages.go": "b8bb8a7f4643fae8f827de7c0de9ae49c3125cf0e49eb8d472ed5fcd0927c045",
     "src/drafts.ts": "12bb62aff179174ac16c8f24cfb162d906e467c52bb2a1e740bd21ec9de433da",
 }
 

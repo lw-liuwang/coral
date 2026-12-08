@@ -100,6 +100,25 @@ func (r *Registry) callTool(name string, a map[string]any) (map[string]any, erro
 	s := func(k string) string { return stringValue(a[k]) }
 	uri, id := s("uri"), s("vault_id")
 	version := s("version")
+	var ci *ciReport
+	if name == "create_document" || name == "create_language_version" || name == "update_document" {
+		var err error
+		ci, err = checkDocumentCI(s("content"), s("ci_mode"), a["ci_review"])
+		if err != nil {
+			return nil, err
+		}
+		if ci.Status != "passed" {
+			return nil, &AppError{Status: 422, Message: "正文尚未保存，请按 CI 结果完成审查后重新提交", Details: map[string]any{"saved": false, "ci": ci}}
+		}
+	}
+	saved := func(d Document, err error) (map[string]any, error) {
+		if err != nil {
+			return nil, err
+		}
+		result := d.Public()
+		result["saved"], result["ci"] = true, ci
+		return result, nil
+	}
 	switch name {
 	case "get_writing_guide":
 		return writingGuide(s("topic"))
@@ -160,13 +179,13 @@ func (r *Registry) callTool(name string, a map[string]any) (map[string]any, erro
 			return nil, err
 		}
 		d, err := r.Create(id, s("title"), body, meta, s("filename"), s("directory"))
-		return d.Public(), err
+		return saved(d, err)
 	case "create_language_version":
 		d, err := r.CreateLanguage(uri, s("language"), s("content"), version, s("source_language"), s("title"))
-		return d.Public(), err
+		return saved(d, err)
 	case "update_document":
 		d, err := r.Update(uri, s("content"), version)
-		return d.Public(), err
+		return saved(d, err)
 	case "rename_document", "rename_directory", "move_document":
 		entry, err := r.Entry(uri)
 		if err != nil {

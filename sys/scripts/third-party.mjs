@@ -13,15 +13,16 @@ async function licenseTexts(directory) {
   return Promise.all(files.map(async name => `${name}\n${normalize(await readFile(join(directory, name), 'utf8'))}`));
 }
 
-// Include build dependencies too, so the notice covers the complete locked bundle.
-export async function thirdPartyNotices(go) {
+export async function thirdPartyNotices(cargo, rustc) {
   const sections = ['Coral third-party notices\n\nThe following components are distributed in the application or used to build its browser resources.'];
-  const toolchain = spawnSync(go, ['env', 'GOROOT'], { encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } });
+  const toolchain = spawnSync(rustc, ['--print', 'sysroot'], { encoding: 'utf8', env: process.env });
   if (toolchain.error) throw toolchain.error;
-  if (toolchain.status !== 0) throw new Error('Cannot locate the Go runtime license: ' + toolchain.stderr);
-  const runtimeLicenses = await licenseTexts(toolchain.stdout.trim());
-  if (!runtimeLicenses.some(text => text.startsWith('LICENSE\n'))) throw new Error('Missing Go runtime license');
-  sections.push('Go runtime and standard library\n' + runtimeLicenses.join('\n\n'));
+  if (toolchain.status !== 0) throw new Error('Cannot locate the Rust standard library licenses: ' + toolchain.stderr);
+  const runtimeDocs = join(toolchain.stdout.trim(), 'share/doc/rust');
+  sections.push('Rust standard library\n' + await readFile(join(runtimeDocs, 'COPYRIGHT-library.html'), 'utf8'));
+  for (const name of (await readdir(join(runtimeDocs, 'licenses'))).sort()) {
+    sections.push(`Rust license: ${name}\n` + await readFile(join(runtimeDocs, 'licenses', name), 'utf8'));
+  }
   const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
   for (const relative of Object.keys(lock.packages).filter(Boolean).sort()) {
     if (!relative.startsWith('node_modules/') || relative.split('/').includes('..')) throw new Error('Unsafe dependency path');
@@ -35,16 +36,25 @@ export async function thirdPartyNotices(go) {
     const licenses = await licenseTexts(directory);
     sections.push(`${info.name} ${info.version}\nLicense: ${typeof info.license === 'string' ? info.license : JSON.stringify(info.license ?? 'See component source')}\n${licenses.join('\n\n')}`);
   }
-  const listed = spawnSync(go, ['list', '-deps', '-f', '{{if .Module}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}', './cmd/coral'],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' } });
+  const listed = spawnSync(cargo, ['metadata', '--locked', '--format-version', '1', '--filter-platform', 'x86_64-unknown-linux-musl'],
+    { cwd: root, encoding: 'utf8', env: process.env, maxBuffer: 16 * 1024 * 1024 });
   if (listed.error) throw listed.error;
-  if (listed.status !== 0) throw new Error('Cannot enumerate Go dependencies: ' + listed.stderr);
-  for (const line of [...new Set(listed.stdout.split(/\r?\n/).filter(line => line && !line.startsWith('coral|')))].sort()) {
-    const [name, version, directory] = line.split('|');
-    if (!directory) throw new Error('Missing cached Go module: ' + name);
+  if (listed.status !== 0) throw new Error('Cannot enumerate Rust dependencies: ' + listed.stderr);
+  const metadata = JSON.parse(listed.stdout);
+  const selected = new Set(metadata.resolve.nodes.map(node => node.id));
+  for (const pkg of metadata.packages.filter(pkg => pkg.name !== 'coral' && selected.has(pkg.id)).sort((a, b) => a.id.localeCompare(b.id))) {
+    const directory = dirname(pkg.manifest_path);
     const licenses = await licenseTexts(directory);
-    if (!licenses.length) throw new Error('Missing license for Go module: ' + name);
-    sections.push(`${name} ${version}\n${licenses.join('\n\n')}`);
+    if (pkg.license_file) licenses.push(await readFile(resolve(directory, pkg.license_file), 'utf8'));
+    const supplied = {
+      'include_dir@0.7.4': 'include-dir-LICENSE',
+      'include_dir_macros@0.7.4': 'include-dir-LICENSE',
+      'uuid-simd@0.8.0': 'simd-LICENSE',
+      'vsimd@0.8.0': 'simd-LICENSE',
+    }[`${pkg.name}@${pkg.version}`];
+    if (!licenses.length && supplied) licenses.push(await readFile(join(root, 'third-party', supplied), 'utf8'));
+    if (!licenses.length) throw new Error('Missing license for Rust crate: ' + pkg.name);
+    sections.push(`${pkg.name} ${pkg.version}\nLicense: ${pkg.license ?? 'See component source'}\n${licenses.join('\n\n')}`);
   }
   return sections.join('\n\n' + '='.repeat(72) + '\n\n') + '\n';
 }

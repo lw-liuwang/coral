@@ -379,7 +379,8 @@ func TestNativeWebAndMCPShareData(t *testing.T) {
 	if !strings.Contains(stringValue(guide["markdown"]), "create_language_version") {
 		t.Fatal(guide)
 	}
-	created := call("create_document", map[string]any{"vault_id": "default", "title": "中文文档", "content": "# 中文文档\n\nMCP written"})
+	content := "# 中文文档\n\nMCP written"
+	created := call("create_document", map[string]any{"vault_id": "default", "title": "中文文档", "content": content, "ci_review": fixtureCIReview(content)})
 	uri := stringValue(created["uri"])
 	response, err := http.Get(server.URL + viewURL(uri))
 	if err != nil {

@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { reviewedWrite } from './mcp-ci.js';
 
 const test = base.extend<{ applicationDirectory: string; applicationUrl: string }>({
   applicationDirectory: async ({}, use) => {
@@ -1266,7 +1267,7 @@ test('Chinese paragraph indentation is opt-in and matches reading and live previ
   await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
   let uri = '';
   try {
-    const created = await client.callTool({ name: 'create_document', arguments: { vault_id: 'default', title: '中文排版', content: source } });
+    const created = await reviewedWrite(client, 'create_document', { vault_id: 'default', title: '中文排版', content: source });
     expect(created.isError).toBeFalsy();
     uri = String(created.structuredContent!.uri);
   } finally { await client.close(); }
@@ -1326,7 +1327,7 @@ test('an agent can retrieve the MCP guide and create a working Mermaid and HTML 
     expect(guide.isError).toBeFalsy();
     const markdown = String(guide.structuredContent?.markdown).match(/````markdown\r?\n([\s\S]*?)\r?\n````/)?.[1];
     expect(markdown).toBeTruthy();
-    const created = await client.callTool({ name: 'create_document', arguments: { vault_id: 'default', title: 'Agent guide example', content: markdown } });
+    const created = await reviewedWrite(client, 'create_document', { vault_id: 'default', title: 'Agent guide example', content: markdown });
     expect(created.isError).toBeFalsy();
     const uri = String(created.structuredContent?.uri);
     const read = await client.callTool({ name: 'read_document', arguments: { uri } });
@@ -1494,7 +1495,7 @@ test('deep folder stays visible and long reading resumes after editing and an MC
   await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
   try {
     const read = await client.callTool({ name: 'read_document', arguments: { uri, max_chars: 64000 } });
-    const updated = await client.callTool({ name: 'update_document', arguments: { uri, version: read.structuredContent!.version, content: String(read.structuredContent!.content) + '\n## Agent 新增章节\n\nAgent 添加的新内容。' } });
+    const updated = await reviewedWrite(client, 'update_document', { uri, version: read.structuredContent!.version, content: String(read.structuredContent!.content) + '\n## Agent 新增章节\n\nAgent 添加的新内容。' });
     expect(updated.isError).toBeFalsy();
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await expect(page.locator('[data-reading-update]')).toBeVisible();
@@ -2285,9 +2286,9 @@ test('bilingual versions added through MCP appear when the reading window is rea
   const client = new Client({ name: 'bilingual-reader-agent', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(applicationUrl + '/mcp')));
   try {
-    const created = await client.callTool({ name: 'create_language_version', arguments: {
+    const created = await reviewedWrite(client, 'create_language_version', {
       uri: source.uri, version: source.version, language: 'en', title: 'Agent English', content: '# Agent English\n\n## English chapter\n\nThe agent supplied this translation.',
-    } });
+    });
     expect(created.isError).toBeFalsy();
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await expect(page.locator('[data-reading-update]')).toBeVisible();

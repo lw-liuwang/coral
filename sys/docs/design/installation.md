@@ -1,6 +1,6 @@
 # Offline installation and data retention
 
-Coral 3.3.0 provides a DEB and a portable archive for Linux x86_64 servers. Both packages include the native Go program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
+Coral 3.3.0 provides a DEB and a portable archive for Linux x86_64 servers. Both packages include the native Rust program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Rust, Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
 
 Git is optional and provides commit history within vaults. Without Git, saves, search, version-conflict checks, local backups, and trash still work. Coral itself needs no public-internet access. External images, links, and services referenced by notes retain their own connectivity requirements.
 

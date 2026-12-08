@@ -1,0 +1,530 @@
+use crate::{content::*, vault::Document};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, html};
+use regex::Regex;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
+
+pub fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&#34;")
+        .replace('\'', "&#39;")
+}
+pub fn view_url(uri: &str) -> String {
+    format!("/document?uri={}", encode_uri(uri))
+}
+pub fn edit_url(uri: &str) -> String {
+    format!("/edit?uri={}", encode_uri(uri))
+}
+pub fn heading_id(value: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in value.trim().chars().map(simple_lower) {
+        if c.is_whitespace() {
+            space = true;
+        } else if is_letter_or_digit(c) || c == '_' || c == '-' {
+            if space && !out.is_empty() {
+                out.push('-');
+            }
+            space = false;
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        "section".into()
+    } else {
+        out
+    }
+}
+pub fn clean_path(path: &str) -> String {
+    let mut parts = vec![];
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|s| *s != "..") {
+                    parts.pop();
+                } else {
+                    parts.push(part);
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+pub fn decode_candidates(target: &str) -> Vec<String> {
+    let decoded = percent_encoding::percent_decode_str(target)
+        .decode_utf8_lossy()
+        .into_owned();
+    if decoded == target {
+        vec![target.into()]
+    } else {
+        vec![target.into(), decoded]
+    }
+}
+pub struct Links<'a> {
+    paths: HashMap<String, &'a Document>,
+    names: HashMap<String, Vec<&'a Document>>,
+}
+impl<'a> Links<'a> {
+    pub fn new(documents: &'a [Document]) -> Self {
+        let mut paths = HashMap::new();
+        let mut names: HashMap<String, Vec<&Document>> = HashMap::new();
+        for d in documents {
+            let base = strip_extension(&d.relative);
+            paths.entry(base.to_string()).or_insert(d);
+            let parts: Vec<_> = base.split('/').collect();
+            let mut keys = HashSet::new();
+            for n in 0..parts.len() {
+                keys.insert(parts[n..].join("/"));
+            }
+            if let Some(aliases) = d.metadata.get("aliases").and_then(|v| v.as_array()) {
+                for alias in aliases {
+                    if let Some(value) = alias.as_str() {
+                        keys.insert(value.into());
+                    }
+                }
+            }
+            for key in keys {
+                names.entry(key).or_default().push(d);
+            }
+        }
+        Self { paths, names }
+    }
+    pub fn resolve(
+        &self,
+        target: &str,
+        current: Option<&Document>,
+        relative: bool,
+    ) -> Option<Document> {
+        let mut candidates = decode_candidates(target.split('#').next().unwrap_or(""));
+        if relative {
+            candidates.reverse();
+        }
+        for candidate in candidates {
+            let base = strip_extension(&candidate);
+            if base.is_empty()
+                && let Some(d) = current
+            {
+                return Some(d.clone());
+            }
+            let local = current
+                .map(|d| clean_path(&join(parent(&d.relative), base)))
+                .unwrap_or_default();
+            if relative {
+                if let Some(d) = self.paths.get(strip_extension(&local)) {
+                    return Some((*d).clone());
+                }
+                continue;
+            }
+            if let Some(d) = self.paths.get(base) {
+                return Some((*d).clone());
+            }
+            if let Some(d) = self.paths.get(strip_extension(&local)) {
+                return Some((*d).clone());
+            }
+            if let Some(matches) = self.names.get(base) {
+                return if matches.len() == 1 {
+                    Some(matches[0].clone())
+                } else {
+                    None
+                };
+            }
+        }
+        None
+    }
+}
+pub fn strip_extension(path: &str) -> &str {
+    if is_markdown(path) { stem(path) } else { path }
+}
+pub fn external_target(target: &str) -> bool {
+    target.starts_with('/') || target.starts_with('#') || url::Url::parse(target).is_ok()
+}
+pub fn dangerous_url(target: &str) -> bool {
+    let target = target.trim().to_lowercase();
+    target.starts_with("javascript:")
+        || target.starts_with("vbscript:")
+        || target.starts_with("data:")
+}
+pub fn image_mime(path: &str) -> &'static str {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        _ => "",
+    }
+}
+static WIKI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]*))?\]\]").unwrap());
+static BRACKET_MATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\\(([^\n]+?)\\\)").unwrap());
+static CAPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:图|表|Figure|Fig\.?|Table)\s*(?:\d+(?:[.\-–]\d+)*|[一二三四五六七八九十百]+)\s*[:：．、.]").unwrap()
+});
+pub fn protected_source(raw: &str) -> Vec<bool> {
+    let mut mask = vec![false; raw.len()];
+    if let Ok((_, body)) = parse_markdown(raw) {
+        mask[..raw.len() - body.len()].fill(true);
+    }
+    let mut block_start = None;
+    for (event, range) in Parser::new_ext(raw, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => block_start = Some(range.start),
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) => {
+                if let Some(start) = block_start.take() {
+                    mask[start..range.end].fill(true);
+                }
+            }
+            Event::Code(_) | Event::InlineHtml(_) => mask[range].fill(true),
+            _ => {}
+        }
+    }
+    static HTML: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<([a-z][\w:-]*)(?:\s[^<>]*|\s*)>").unwrap());
+    for caps in HTML.captures_iter(raw) {
+        let all = caps.get(0).unwrap();
+        let close = format!("</{}>", &caps[1]);
+        if let Some(end) = raw[all.end()..].to_lowercase().find(&close.to_lowercase()) {
+            mask[all.start()..all.end() + end + close.len()].fill(true);
+        }
+    }
+    mask
+}
+pub fn wiki_targets(raw: &str) -> Vec<String> {
+    let mut mask = protected_source(raw);
+    mask_math(raw, &mut mask);
+    for caps in BRACKET_MATH.captures_iter(raw) {
+        let full = caps.get(0).unwrap();
+        mask[full.start()..full.end()].fill(true);
+    }
+    WIKI.captures_iter(raw)
+        .filter(|c| c.get(1).unwrap().as_str().is_empty() && !mask[c.get(0).unwrap().start()])
+        .map(|c| c[2].trim().into())
+        .collect()
+}
+fn mask_math(source: &str, mask: &mut [bool]) {
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_MATH).into_offset_iter() {
+        if matches!(event, Event::InlineMath(_) | Event::DisplayMath(_)) {
+            mask[range].fill(true);
+        }
+    }
+}
+struct Prepared {
+    source: String,
+    trusted: HashMap<usize, String>,
+}
+fn prepare(body: &str) -> Prepared {
+    let mut mask = protected_source(body);
+    mask_math(body, &mut mask);
+    let mut source = body.to_string();
+    let mut edits = vec![];
+    for caps in BRACKET_MATH.captures_iter(body) {
+        let full = caps.get(0).unwrap();
+        if !mask[full.start()] && !caps[1].is_empty() && caps[1].trim() == &caps[1] {
+            edits.push((full.start(), full.end(), format!("${}$", &caps[1])));
+            mask[full.start()..full.end()].fill(true);
+        }
+    }
+    for caps in WIKI.captures_iter(body) {
+        let full = caps.get(0).unwrap();
+        if mask[full.start()] {
+            continue;
+        }
+        let image = !caps[1].is_empty();
+        let target = caps[2].trim();
+        let label = caps
+            .get(3)
+            .map(|m| m.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(target);
+        let label = label
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+        let value = format!(
+            "{}[{label}](coral-wiki{}:{})",
+            if image { "!" } else { "" },
+            if image { "-image" } else { "" },
+            encode_uri(target)
+        );
+        edits.push((full.start(), full.end(), value));
+    }
+    edits.sort_by_key(|edit| edit.0);
+    for (a, b, value) in edits.into_iter().rev() {
+        source.replace_range(a..b, &value);
+    }
+    let mut out = String::new();
+    let (mut fence, mut math) = (String::new(), String::new());
+    for line in source.split_inclusive('\n') {
+        let trim = line.trim();
+        if let Some((mark, suffix)) = fence_marker(line)
+            && math.is_empty()
+        {
+            if fence.is_empty() {
+                fence = mark.into();
+            } else if mark.starts_with(&fence[..1])
+                && mark.len() >= fence.len()
+                && suffix.trim().is_empty()
+            {
+                fence.clear();
+            }
+        }
+        if fence.is_empty() {
+            if math.is_empty() && (trim == "$$" || trim == r"\[") {
+                math = if trim == "$$" {
+                    "$$".into()
+                } else {
+                    r"\]".into()
+                };
+                out.push_str("```coral-math\n");
+                continue;
+            }
+            if !math.is_empty() && trim == math {
+                math.clear();
+                out.push_str("```\n");
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    static STRONG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^\n]+?)\*\*").unwrap());
+    static CJK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]$").unwrap());
+    static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{P}\p{S}]$").unwrap());
+    let mut mask = protected_source(&out);
+    mask_math(&out, &mut mask);
+    let mut edits = vec![];
+    for caps in STRONG.captures_iter(&out) {
+        let full = caps.get(0).unwrap();
+        let inner = caps.get(1).unwrap();
+        if mask[full.start()]
+            || mask[full.end() - 2]
+            || out.as_bytes()[..full.start()]
+                .iter()
+                .rev()
+                .take_while(|c| **c == b'\\')
+                .count()
+                % 2
+                == 1
+        {
+            continue;
+        }
+        let before = out[..full.start()]
+            .chars()
+            .next_back()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        let after = out[full.end()..]
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        let first = inner.as_str().chars().next().unwrap().to_string();
+        let last = inner.as_str().chars().next_back().unwrap().to_string();
+        if CJK.is_match(&before) && PUNCTUATION.is_match(&first)
+            || PUNCTUATION.is_match(&last) && CJK.is_match(&after)
+        {
+            edits.push((full.start(), full.start() + 2, "<strong>"));
+            edits.push((full.end() - 2, full.end(), "</strong>"));
+        }
+    }
+    let mut source = String::new();
+    let mut trusted = HashMap::new();
+    let mut offset = 0;
+    for (start, end, html) in edits {
+        if start < offset {
+            continue;
+        }
+        source.push_str(&out[offset..start]);
+        trusted.insert(source.len(), html.to_string());
+        source.push_str(html);
+        offset = end;
+    }
+    source.push_str(&out[offset..]);
+    Prepared { source, trusted }
+}
+#[derive(Clone, Serialize)]
+pub struct RenderedHeading {
+    pub id: String,
+    pub title: String,
+    pub level: usize,
+}
+pub struct Rendered {
+    pub html: String,
+    pub headings: Vec<RenderedHeading>,
+}
+pub fn render(
+    body: &str,
+    documents: &[Document],
+    current: Option<&Document>,
+    metadata: &Metadata,
+) -> Rendered {
+    let prepared = prepare(body);
+    let parsed: Vec<_> = Parser::new_ext(
+        &prepared.source,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_MATH,
+    )
+    .into_offset_iter()
+    .collect();
+    let ranges: Vec<_> = parsed.iter().map(|(_, range)| range.clone()).collect();
+    let events: Vec<_> = parsed.into_iter().map(|(event, _)| event).collect();
+    let links = Links::new(documents);
+    let mut output = vec![];
+    let mut headings = vec![];
+    let mut ids = HashSet::new();
+    let mut stack = vec![];
+    let mut previous_visual = false;
+    let mut paragraph_visual = false;
+    let mut i = 0;
+    let indented = metadata.get("paragraph_indent").map_or_else(
+        || metadata.get("coral_language").is_some_and(|v| v == "en"),
+        |v| v == "2em",
+    );
+    let raw = |s: String| Event::Html(CowStr::Boxed(s.into_boxed_str()));
+    while i < events.len() {
+        let event = events[i].clone();
+        match event{
+            Event::Start(Tag::CodeBlock(kind))=>{
+                let info=match kind{CodeBlockKind::Fenced(info)=>info.to_string(),_=>String::new()};let mut code=String::new();i+=1;
+                while i<events.len()&&!matches!(events[i],Event::End(TagEnd::CodeBlock)){if let Event::Text(value)=&events[i]{code.push_str(value);}i+=1;}
+                let language=info.split_whitespace().next().unwrap_or("");let escaped=escape(&code);
+                let html=match language.to_ascii_lowercase().as_str(){
+                    "html" if info.split_whitespace().nth(1).is_none_or(|s|!s.eq_ignore_ascii_case("source"))=>format!("<div class=\"html-diagram\" data-html><details class=\"html-source\"><summary>查看 HTML 源码</summary><pre><code class=\"language-html\">{escaped}</code></pre></details></div>\n"),
+                    "mermaid"=>format!("<div class=\"mermaid-diagram\" data-mermaid><pre><code class=\"language-mermaid\">{escaped}</code></pre></div>\n"),
+                    "math"|"tex"|"coral-math"=>format!("<div class=\"math-expression math-display katex-block\" data-math-display data-tex=\"{}\">{escaped}</div>\n",escape(code.trim())),
+                    _=>format!("<pre class=\"hljs-chroma\"><code class=\"language-{}\">{}</code></pre>\n",escape(language),highlight_code(&code,language))
+                };output.push(raw(html));previous_visual=true;
+            },
+            Event::Start(Tag::Heading{level,..})=>{
+                let mut title=String::new();let mut j=i+1;
+                while j<events.len()&&!matches!(events[j],Event::End(TagEnd::Heading(_))){match &events[j]{Event::Text(s)|Event::Code(s)|Event::InlineMath(s)=>title.push_str(s),Event::SoftBreak|Event::HardBreak=>title.push(' '),_=>{}}j+=1;}
+                let base=heading_id(&title);let mut id=base.clone();let mut n=1;while ids.contains(&id){id=format!("{base}-{n}");n+=1;}ids.insert(id.clone());
+                let number=level as usize;headings.push(RenderedHeading{id:id.clone(),title:title.trim().into(),level:number});
+                output.push(raw(format!("<h{number} id=\"{}\">",escape(&id))));stack.push(TagEnd::Heading(level));previous_visual=false;
+            },
+            Event::End(TagEnd::Heading(level))=>{stack.pop();output.push(raw(format!("</h{}>\n",level as usize)));},
+            Event::Start(Tag::Paragraph)=>{
+                let mut plain=String::new();let mut image=false;let mut narrative=false;
+                for next in &events[i+1..]{if matches!(next,Event::End(TagEnd::Paragraph)){break;}match next{Event::Text(s)=>{plain.push_str(s);if !s.trim().is_empty(){narrative=true;}},Event::Start(Tag::Image{..})=>image=true,Event::Start(Tag::Emphasis|Tag::Strong|Tag::Link{..})=>narrative=true,_=>{}}}
+                let indent=indented&&stack.is_empty()&&narrative&&!plain.trim().is_empty()&&!image&&!(previous_visual&&CAPTION.is_match(plain.trim()));
+                output.push(raw(if indent{"<p class=\"paragraph-indent\">".into()}else{"<p>".into()}));stack.push(TagEnd::Paragraph);paragraph_visual=image;
+            },
+            Event::End(TagEnd::Paragraph)=>{stack.pop();output.push(raw("</p>\n".into()));previous_visual=paragraph_visual;},
+            Event::Start(Tag::Image{dest_url,title,..})=>{
+                let mut label=String::new();i+=1;while i<events.len()&&!matches!(events[i],Event::End(TagEnd::Image)){if let Event::Text(value)|Event::Code(value)=&events[i]{label.push_str(value);}i+=1;}
+                let (target,width)=if let Some(encoded)=dest_url.strip_prefix("coral-wiki-image:"){
+                    let target=percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();let width=if label.len()<=4&&label.parse::<usize>().is_ok(){format!(" width=\"{}\"",escape(&label))}else{String::new()};label=target.to_string();(image_url(&target,current,true),width)
+                }else{(image_url(&dest_url,current,false),String::new())};
+                let title=if title.is_empty(){String::new()}else{format!(" title=\"{}\"",escape(&title))};output.push(raw(format!("<img src=\"{}\" alt=\"{}\"{title}{width}>",escape(&target),escape(&label))));
+            },
+            Event::Start(Tag::Link{dest_url,title,..})=>{
+                let (target,class)=if let Some(encoded)=dest_url.strip_prefix("coral-wiki:"){
+                    let target=percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+                    if let Some(d)=links.resolve(&target,current,false){let fragment=target.split_once('#').map(|(_,f)|format!("#{}",encode_uri(&heading_id(f)))).unwrap_or_default();(format!("{}{fragment}",view_url(&d.uri)),"")}
+                    else{(format!("/new?vault={}&title={}",current.map(|d|d.vault_id.as_str()).unwrap_or("default"),encode_uri(target.split('#').next().unwrap_or("")))," class=\"broken\" title=\"页面不存在\"")}
+                }else if dest_url.starts_with("coral://vault/"){
+                    let (uri,fragment)=dest_url.split_once('#').map_or((dest_url.as_ref(),""),|(a,b)|(a,b));(format!("{}{}",view_url(uri),if fragment.is_empty(){String::new()}else{format!("#{}",encode_uri(&heading_id(fragment)))}),"")
+                }else if current.is_some()&&!external_target(&dest_url)&&is_markdown(dest_url.split('#').next().unwrap_or("")){
+                    match links.resolve(&dest_url,current,true){Some(d)=>{let fragment=dest_url.split_once('#').map(|(_,f)|format!("#{}",encode_uri(&heading_id(&percent_encoding::percent_decode_str(f).decode_utf8_lossy())))).unwrap_or_default();(format!("{}{fragment}",view_url(&d.uri)),"")},None=>(dest_url.to_string()," class=\"broken\"")}
+                }else{(if dangerous_url(&dest_url){String::new()}else{dest_url.to_string()},"")};
+                let title=if title.is_empty(){String::new()}else{format!(" title=\"{}\"",escape(&title))};output.push(raw(format!("<a href=\"{}\"{class}{title}>",escape(&target))));stack.push(TagEnd::Link);
+            },
+            Event::End(TagEnd::Link)=>{stack.pop();output.push(raw("</a>".into()));},
+            Event::InlineMath(value)=>output.push(raw(format!("<span class=\"math-expression\" data-tex=\"{}\">{}</span>",escape(&value),escape(&value)))),
+            Event::DisplayMath(value)=>output.push(raw(format!("<div class=\"math-expression math-display katex-block\" data-math-display data-tex=\"{}\">{}</div>",escape(value.trim()),escape(&value)))),
+            Event::Html(value)|Event::InlineHtml(value)=>output.push(raw(if prepared.trusted.get(&ranges[i].start).is_some_and(|html|html==value.as_ref()){value.to_string()}else{escape(&value)})),
+            Event::Start(tag)=>{stack.push(tag.to_end());output.push(Event::Start(tag));},
+            Event::End(tag)=>{stack.pop();if tag==TagEnd::Table{previous_visual=true;}output.push(Event::End(tag));},
+            other=>output.push(other)
+        }
+        i += 1;
+    }
+    let mut html = String::new();
+    html::push_html(&mut html, output.into_iter());
+    Rendered { html, headings }
+}
+fn image_url(target: &str, current: Option<&Document>, wiki: bool) -> String {
+    if let Some(d) = current
+        && !external_target(target)
+    {
+        let decoded = if wiki {
+            target.to_string()
+        } else {
+            percent_encoding::percent_decode_str(target)
+                .decode_utf8_lossy()
+                .into_owned()
+        };
+        let relative = clean_path(&join(parent(&d.relative), &decoded));
+        if safe_parts(&relative, false).is_err() {
+            return String::new();
+        }
+        if !image_mime(&relative).is_empty() {
+            return format!(
+                "/asset?uri={}",
+                encode_uri(&resource_uri(&d.vault_id, &relative))
+            );
+        }
+    }
+    if dangerous_url(target) {
+        String::new()
+    } else {
+        target.into()
+    }
+}
+pub fn highlight_code(code: &str, language: &str) -> String {
+    use syntect::{
+        html::{ClassStyle, ClassedHTMLGenerator},
+        parsing::SyntaxSet,
+        util::LinesWithEndings,
+    };
+    static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+    let Some(syntax) = SYNTAX.find_syntax_by_token(language) else {
+        return escape(code);
+    };
+    let mut generator = ClassedHTMLGenerator::new_with_class_style(
+        syntax,
+        &SYNTAX,
+        ClassStyle::SpacedPrefixed { prefix: "hljs-" },
+    );
+    for line in LinesWithEndings::from(code) {
+        if generator
+            .parse_html_for_line_which_includes_newline(line)
+            .is_err()
+        {
+            return escape(code);
+        }
+    }
+    generator.finalize()
+}
+pub fn syntax_css() -> &'static str {
+    static CSS: LazyLock<String> = LazyLock::new(|| {
+        use syntect::{
+            highlighting::ThemeSet,
+            html::{ClassStyle, css_for_theme_with_class_style},
+        };
+        let themes = ThemeSet::load_defaults();
+        css_for_theme_with_class_style(
+            &themes.themes["InspiredGitHub"],
+            ClassStyle::SpacedPrefixed { prefix: "hljs-" },
+        )
+        .unwrap()
+    });
+    &CSS
+}

@@ -30,8 +30,8 @@ const info = JSON.parse(await readFile(join(systemRoot, 'package.json'), 'utf8')
 const lock = JSON.parse(await readFile(join(systemRoot, 'package-lock.json'), 'utf8'));
 const version = info.version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Release version must be major.minor.patch');
-const configSource = await readFile(join(systemRoot, 'internal/coral/config.go'), 'utf8');
-if (lock.version !== version || lock.packages[''].version !== version || !configSource.includes(`const Version = "${version}"`)) {
+const cargoSource = await readFile(join(systemRoot, 'Cargo.toml'), 'utf8');
+if (lock.version !== version || lock.packages[''].version !== version || !new RegExp(`^version = "${version.replaceAll('.', '\\.')}"$`, 'm').test(cargoSource)) {
   throw new Error('Runtime, package and lockfile versions differ');
 }
 output ??= join(repoRoot, 'output', `coral-${version}`, 'release');
@@ -42,10 +42,12 @@ if (!Number.isSafeInteger(epoch) || epoch < 0 || epoch > 0xffffffff) throw new E
 const tracked = run('git', ['status', '--porcelain', '--untracked-files=no']);
 const untracked = run('git', ['ls-files', '--others', '--exclude-standard', '--', 'sys', '.github', '.gitattributes', 'README.md', 'LICENSE', 'run.cmd'], { cwd: repoRoot });
 const dirty = Boolean(tracked || untracked);
-const go = process.env.CORAL_GO || 'go';
-const buildFlags = ['-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid='];
+const cargo = process.env.CORAL_CARGO || 'cargo';
+const rustc = process.env.RUSTC || (cargo.includes('/') || cargo.includes('\\') ? join(dirname(resolve(cargo)), process.platform === 'win32' ? 'rustc.exe' : 'rustc') : 'rustc');
+const rustTarget = 'x86_64-unknown-linux-musl';
+const buildFlags = ['--release', '--locked', '--target', rustTarget];
 const source = { version, commit, tree: run('git', ['rev-parse', `${commit}^{tree}`]), source_date_epoch: epoch,
-  working_tree: dirty ? 'dirty' : 'clean', go: run(go, ['version']) };
+  working_tree: dirty ? 'dirty' : 'clean', rustc: run(rustc, ['--version']), cargo: run(cargo, ['--version']) };
 const archiveName = `coral-${version}-${target}.tar.gz`;
 const debName = `coral_${version}_amd64.deb`;
 if (dryRun) {
@@ -64,11 +66,11 @@ try {
   const payload = join(temp, 'payload');
   await mkdir(payload);
   console.log(`Building ${target}`);
-  run(go, ['build', ...buildFlags, '-o', join(payload, 'coral'), './cmd/coral'], {
-    env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', GOAMD64: 'v1', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' }, stdio: 'inherit',
-  });
+  run(cargo, ['build', ...buildFlags], { env: { ...process.env, SOURCE_DATE_EPOCH: String(epoch) }, stdio: 'inherit' });
+  const metadata = JSON.parse(run(cargo, ['metadata', '--no-deps', '--locked', '--format-version', '1']));
+  await writeFile(join(payload, 'coral'), await readFile(join(metadata.target_directory, rustTarget, 'release', 'coral')));
   const readme = `# Coral ${version} — Linux x86_64\n\n` +
-    'This portable program needs no runtime Go, Node.js, npm, or extra C runtime. The editor, math rendering, diagrams, and fonts are embedded.\n\n' +
+    'This portable program needs no runtime Rust, Go, Node.js, npm, or extra C runtime. The editor, math rendering, diagrams, and fonts are embedded.\n\n' +
     'Extract into a writable directory, run ./coral, and open http://127.0.0.1:8300. Press Ctrl+C to stop. HTTP MCP is available at http://127.0.0.1:8300/mcp; use ./coral --stdio for stdio MCP.\n\n' +
     'The first run creates obsdian/default/ beside the program. When upgrading, retain obsdian/, .coral/, config.yaml, and each vault\'s history, trash, and backups; replace only the program and instructions. The optional config.example.yaml uses data_dir: ".". No configuration is needed by default.\n\n' +
     'The portable version listens on loopback by default. For an Ubuntu/Debian systemd service with trusted-intranet HTTP access, use the DEB from the same release. The server needs no browser; the client computer needs an existing browser.\n\n' +
@@ -81,7 +83,7 @@ try {
     { name: 'README.md', bytes: Buffer.from(readme), mode: 0o644 },
     { name: 'config.example.yaml', bytes: Buffer.from(config), mode: 0o644 },
     { name: 'BUILD.json', bytes: Buffer.from(JSON.stringify({ ...source, target, build_flags: buildFlags }, null, 2) + '\n'), mode: 0o644 },
-    { name: 'THIRD_PARTY_NOTICES.txt', bytes: Buffer.from(await thirdPartyNotices(go)), mode: 0o644 },
+    { name: 'THIRD_PARTY_NOTICES.txt', bytes: Buffer.from(await thirdPartyNotices(cargo, rustc)), mode: 0o644 },
   ];
   for (const entry of entries) await writeFile(join(payload, entry.name), entry.bytes);
   const prefix = `coral-${version}-${target}`;

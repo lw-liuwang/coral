@@ -1,7 +1,7 @@
 [
   {
     "name": "get_writing_guide",
-    "description": "Read the Coral authoring guide before creating or editing documents. Includes writing and layout conventions, agent editorial review before writes (topic=ci), Chinese/English note versions (topic=languages), LaTeX formulas and JSON escaping (topic=math), supported links, complete read/write and version-conflict workflows, Mermaid syntax, self-contained interactive HTML/CSS/JS sandbox constraints, and copyable Markdown examples. No Vault access or changes. Default topic=all; use html or examples when drawing interactive diagrams. Also available as coral://guide/authoring.",
+    "description": "Read the Coral authoring guide before creating or editing documents. Includes writing and layout conventions, built-in server checks and agent review before MCP writes (topic=ci), Chinese/English note versions (topic=languages), LaTeX formulas and JSON escaping (topic=math), supported links, complete read/write and version-conflict workflows, Mermaid syntax, self-contained interactive HTML/CSS/JS sandbox constraints, and copyable Markdown examples. No Vault access or changes. Default topic=all; use html or examples when drawing interactive diagrams. Also available as coral://guide/authoring.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -20,7 +20,7 @@
             "examples"
           ],
           "default": "all",
-          "description": "all: complete guide; workflow: tools/pagination/versions; languages: Chinese/English versions of one note; writing: prose/layout; ci: pre-write shuorenhua agent review and editing boundaries; links: links/assets; math: LaTeX formulas and JSON escaping; mermaid: static diagrams; html: interactive diagrams and sandbox; examples: copyable Markdown and call sequences."
+          "description": "all: complete guide; workflow: tools/pagination/versions; languages: Chinese/English versions of one note; writing: prose/layout; ci: server checks, contextual agent review, resubmission and editing boundaries; links: links/assets; math: LaTeX formulas and JSON escaping; mermaid: static diagrams; html: interactive diagrams and sandbox; examples: copyable Markdown and call sequences."
         }
       },
       "additionalProperties": false,
@@ -562,7 +562,7 @@
   },
   {
     "name": "create_document",
-    "description": "Create a Markdown document with a title and optional YAML frontmatter in content. Before writing, call get_writing_guide for conventions and examples, then complete the separate shuorenhua agent review described by topic=ci; fix issues before saving and omit review reports from content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagrams, including diagrams adapted from existing material: attractive layout and self-contained HTML/CSS/JS with optional interaction. Fenced mermaid is also supported; html source shows code only. Missing parent directories are created. Optional filename is a filename stem without .md; otherwise title is used. Name collisions get numeric suffixes, never overwrite. Returns the actual URI and version.",
+    "description": "Create a Markdown document with a title and optional YAML frontmatter in content. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagrams, including diagrams adapted from existing material: attractive layout and self-contained HTML/CSS/JS with optional interaction. Fenced mermaid is also supported; html source shows code only. Missing parent directories are created. Optional filename is a filename stem without .md; otherwise title is used. Name collisions get numeric suffixes, never overwrite. Returns the actual URI and version.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -578,7 +578,7 @@
         "content": {
           "type": "string",
           "maxLength": 16777216,
-          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Call get_writing_guide before authoring and complete its agent editorial review (topic=ci) before writing; keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped.",
+          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped.",
           "default": ""
         },
         "directory": {
@@ -591,6 +591,59 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 160
+        },
+        "ci_mode": {
+          "type": "string",
+          "enum": [
+            "descriptive",
+            "procedural"
+          ],
+          "default": "descriptive",
+          "description": "STE sentence profile for English prose. Use procedural for instructions and descriptive for information or mixed content. The agent must also examine actual instructions in mixed content."
+        },
+        "ci_review": {
+          "type": "object",
+          "description": "Omit on the first submission. After reading server feedback, review and repair the draft in a separate pass. Bind this record to the SHA-256 of the exact final content UTF-8 bytes. It records agent judgment; the server cannot prove semantic correctness.",
+          "properties": {
+            "content_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "description": "SHA-256 of the exact final content, including YAML and newlines. Recompute after any edit."
+            },
+            "checks": {
+              "type": "object",
+              "properties": {
+                "scope_and_counting": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "vocabulary_and_meaning": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "grammar_and_voice": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "instructions_and_conditions": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "clarity_and_consistency": {
+                  "$ref": "#/definitions/ci_check"
+                }
+              },
+              "required": [
+                "scope_and_counting",
+                "vocabulary_and_meaning",
+                "grammar_and_voice",
+                "instructions_and_conditions",
+                "clarity_and_consistency"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "content_sha256",
+            "checks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -598,7 +651,33 @@
         "title"
       ],
       "additionalProperties": false,
-      "$schema": "http://json-schema.org/draft-07/schema#"
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ci_check": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "fail",
+                "not_applicable",
+                "blocked"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Evidence from this document. Explain any inapplicable group. A missing fact or unresolved issue must not be marked pass."
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
     },
     "annotations": {
       "readOnlyHint": false,
@@ -612,7 +691,7 @@
   },
   {
     "name": "create_language_version",
-    "description": "Add a Chinese or English version to an existing note using complete Markdown supplied by the caller. Call get_writing_guide(topic=languages) and complete its editorial review before writing. Read the entire current source with read_document and pass its latest version. language selects the missing target; source_language identifies an ordinary source file, default zh, and must match an existing group. Optional title names the new version. This creates a separate Markdown file, links both files under one note and returns its URI/version; an existing target language is never overwritten. Coral does not translate or synchronize content automatically. Update an existing version with update_document at its own URI/version.",
+    "description": "Add a Chinese or English version to an existing note using complete Markdown supplied by the caller. Read get_writing_guide(topic=languages). Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Read the entire current source with read_document and pass its latest version. language selects the missing target; source_language identifies an ordinary source file, default zh, and must match an existing group. Optional title names the new version. This creates a separate Markdown file, links both files under one note and returns its URI/version; an existing target language is never overwritten. Coral does not translate or synchronize content automatically. Update an existing version with update_document at its own URI/version.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -632,7 +711,7 @@
         "content": {
           "type": "string",
           "maxLength": 16777216,
-          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Call get_writing_guide before authoring and complete its agent editorial review (topic=ci) before writing; keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped."
+          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped."
         },
         "version": {
           "type": "string",
@@ -647,6 +726,59 @@
         "title": {
           "type": "string",
           "minLength": 1
+        },
+        "ci_mode": {
+          "type": "string",
+          "enum": [
+            "descriptive",
+            "procedural"
+          ],
+          "default": "descriptive",
+          "description": "STE sentence profile for English prose. Use procedural for instructions and descriptive for information or mixed content. The agent must also examine actual instructions in mixed content."
+        },
+        "ci_review": {
+          "type": "object",
+          "description": "Omit on the first submission. After reading server feedback, review and repair the draft in a separate pass. Bind this record to the SHA-256 of the exact final content UTF-8 bytes. It records agent judgment; the server cannot prove semantic correctness.",
+          "properties": {
+            "content_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "description": "SHA-256 of the exact final content, including YAML and newlines. Recompute after any edit."
+            },
+            "checks": {
+              "type": "object",
+              "properties": {
+                "scope_and_counting": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "vocabulary_and_meaning": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "grammar_and_voice": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "instructions_and_conditions": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "clarity_and_consistency": {
+                  "$ref": "#/definitions/ci_check"
+                }
+              },
+              "required": [
+                "scope_and_counting",
+                "vocabulary_and_meaning",
+                "grammar_and_voice",
+                "instructions_and_conditions",
+                "clarity_and_consistency"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "content_sha256",
+            "checks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -656,7 +788,33 @@
         "version"
       ],
       "additionalProperties": false,
-      "$schema": "http://json-schema.org/draft-07/schema#"
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ci_check": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "fail",
+                "not_applicable",
+                "blocked"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Evidence from this document. Explain any inapplicable group. A missing fact or unresolved issue must not be marked pass."
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
     },
     "annotations": {
       "readOnlyHint": false,
@@ -670,7 +828,7 @@
   },
   {
     "name": "update_document",
-    "description": "Replace the current language file with complete Markdown using the latest version from read_document. Other language versions are preserved and are not automatically synchronized. Keep coral_note_id, coral_language and coral_primary unchanged; the service preserves these grouping fields when omitted and rejects attempts to change them. Consult get_writing_guide; read every chunk without a heading filter before editing, preserve unrelated content, and reread/reconcile on version conflicts. Before saving, complete the separate shuorenhua agent review described by topic=ci, fix issues and recheck; omit review reports from content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Use attractive layout and optional interaction with self-contained HTML/CSS/JS (no CDN/network). Fenced mermaid is also supported; html source displays code. Includes YAML frontmatter when supplied; omitting frontmatter preserves existing properties. Keeps a backup and records Git history when available. Returns the updated URI and version.",
+    "description": "Replace the current language file with complete Markdown using the latest version from read_document. Other language versions are preserved and are not automatically synchronized. Keep coral_note_id, coral_language and coral_primary unchanged; the service preserves these grouping fields when omitted and rejects attempts to change them. Consult get_writing_guide; read every chunk without a heading filter before editing, preserve unrelated content, and reread/reconcile on version conflicts. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Use attractive layout and optional interaction with self-contained HTML/CSS/JS (no CDN/network). Fenced mermaid is also supported; html source displays code. Includes YAML frontmatter when supplied; omitting frontmatter preserves existing properties. Keeps a backup and records Git history when available. Returns the updated URI and version.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -682,13 +840,66 @@
         "content": {
           "type": "string",
           "maxLength": 16777216,
-          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Call get_writing_guide before authoring and complete its agent editorial review (topic=ci) before writing; keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped."
+          "description": "Complete Markdown text with real newlines and optional YAML frontmatter; maximum serialized file size 16 MiB. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Write LaTeX formulas as $...$ inline or $$ on separate lines for display math; use get_writing_guide(topic=math) for examples and JSON escaping. Backticks and text/latex fences display source only. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Self-contained HTML/CSS/JS runs in a sandbox (no external CDN, network or parent access). Fenced mermaid is also supported. html source displays code. Raw HTML outside fences is escaped."
         },
         "version": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "description": "Latest version returned by the corresponding read or listing tool. Required to detect concurrent changes."
+        },
+        "ci_mode": {
+          "type": "string",
+          "enum": [
+            "descriptive",
+            "procedural"
+          ],
+          "default": "descriptive",
+          "description": "STE sentence profile for English prose. Use procedural for instructions and descriptive for information or mixed content. The agent must also examine actual instructions in mixed content."
+        },
+        "ci_review": {
+          "type": "object",
+          "description": "Omit on the first submission. After reading server feedback, review and repair the draft in a separate pass. Bind this record to the SHA-256 of the exact final content UTF-8 bytes. It records agent judgment; the server cannot prove semantic correctness.",
+          "properties": {
+            "content_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "description": "SHA-256 of the exact final content, including YAML and newlines. Recompute after any edit."
+            },
+            "checks": {
+              "type": "object",
+              "properties": {
+                "scope_and_counting": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "vocabulary_and_meaning": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "grammar_and_voice": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "instructions_and_conditions": {
+                  "$ref": "#/definitions/ci_check"
+                },
+                "clarity_and_consistency": {
+                  "$ref": "#/definitions/ci_check"
+                }
+              },
+              "required": [
+                "scope_and_counting",
+                "vocabulary_and_meaning",
+                "grammar_and_voice",
+                "instructions_and_conditions",
+                "clarity_and_consistency"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "content_sha256",
+            "checks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -697,7 +908,33 @@
         "version"
       ],
       "additionalProperties": false,
-      "$schema": "http://json-schema.org/draft-07/schema#"
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ci_check": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "fail",
+                "not_applicable",
+                "blocked"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Evidence from this document. Explain any inapplicable group. A missing fact or unresolved issue must not be marked pass."
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
     },
     "annotations": {
       "readOnlyHint": false,

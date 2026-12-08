@@ -8,7 +8,7 @@ The web UI currently uses Chinese labels. This guide describes its actions in En
 
 ## Install and start
 
-Coral has a native Go backend. The executable includes the editor, formula and diagram renderers, fonts, and other web assets. The Linux x86_64 release packages run offline without runtime Go, Node.js, npm, or an additional C runtime. Git is optional: it adds commit history, while saves, search, version checks, backups, and trash work without it.
+Coral has a native Rust backend. The executable includes the editor, formula and diagram renderers, fonts, and other web assets. The Linux x86_64 release packages run offline without runtime Rust, Go, Node.js, npm, or an additional C runtime. Git is optional: it adds commit history, while saves, search, version checks, backups, and trash work without it.
 
 ### Downloads
 
@@ -43,7 +43,7 @@ The first run creates `obsdian/default/` beside the program. When upgrading, ret
 
 ### Run from source
 
-A first source build requires **Go 1.26+, Node.js 22.13+, and npm**, with build dependencies available. Node.js builds browser components; the compiled server runs independently of it. Use prebuilt packages when deploying to an offline machine.
+A first source build requires **Rust 1.89+, Node.js 22.13+, and npm**, with build dependencies available. Node.js builds browser components; the compiled server runs independently of it. Use prebuilt packages when deploying to an offline machine.
 
 On Windows, double-click the repository's `run.cmd`, or run it from PowerShell:
 
@@ -51,7 +51,7 @@ On Windows, double-click the repository's `run.cmd`, or run it from PowerShell:
 .\run.cmd
 ```
 
-If `sys/dist/coral.exe` exists, the script starts it directly. Otherwise it checks the build tools, installs missing npm dependencies, and builds the Go program. Bash and WSL are not required. Keep the terminal open while running; press `Ctrl+C` to stop. A failed launch leaves its error visible. After updating source, run `npm.cmd ci` and `npm.cmd run build` in `sys/`, then start the program manually.
+If `sys/dist/coral.exe` exists, the script starts it directly. Otherwise it checks the build tools, installs missing npm dependencies, and builds the Rust program. Bash and WSL are not required. Keep the terminal open while running; press `Ctrl+C` to stop. A failed launch leaves its error visible. After updating source, run `npm.cmd ci` and `npm.cmd run build` in `sys/`, then start the program manually.
 
 On Linux or macOS, run this from the repository root:
 
@@ -235,7 +235,7 @@ At connection time, Coral sends workflow instructions and key limits. Tool and c
 | --- | --- |
 | `workflow` | Reading, writing, pagination, and version conflicts |
 | `writing` | Writing rules, paragraph indentation, and diagram choices |
-| `ci` | Editorial review, editing boundaries, and pre-save checks |
+| `ci` | Server checks, contextual review, resubmission, and editing boundaries |
 | `languages` | Chinese/English associations and translation workflow |
 | `links` | Links and attachments |
 | `math` | Formula syntax and JSON escaping |
@@ -247,7 +247,15 @@ The default topic is `all`. The complete guide is also available as the MCP reso
 
 The guide recommends self-contained HTML for creating and revising diagrams, including conversion of existing diagrams within the requested editing scope when practical. Preserve their meaning, relationships, and readability; use interaction when it helps. Mermaid remains supported. The guide does not authorize additional writes or override the user's instructions.
 
-Before creating or updating prose, agents should follow `get_writing_guide({topic:"ci"})`: read `coral://vault/agent/skills/shuorenhua/SKILL.md`, draft, review independently, fix issues, recheck, save, and read back. Preserve facts, terminology, numbers, conditions, commitments, protected code, and quotations. Keep review reports out of the document. This is a client workflow; the server does not judge semantics or block writes based on prose style. If the vault-maintained skill is unavailable, report that the review could not be completed and follow the user's explicit instructions.
+MCP document writes use built-in CI. Submit the complete draft without `ci_review` first. Coral returns fixed-check findings with `saved: false` and does not save the draft. Follow `get_writing_guide({topic:"ci"})` to examine context, clarity, and source fidelity in Chinese or English. English also needs STE vocabulary, grammar, and instruction checks. Repair the draft, then submit it with a `ci_review` record for all five check groups.
+
+Bind that record to the exact final content SHA-256. Coral runs the fixed checks again before saving. Missing, stale, failed, or blocked reviews prevent saving.
+
+Existing clients must add this review step to document writes.
+
+CI rules ship with the executable and need no vault-maintained skill, Python runtime, model service, or network access. Web saves retain their existing workflow.
+
+The server validates the recorded review and fixed rules. It cannot prove the agent's semantic judgment. The restricted STE dictionary is not bundled. A passing result is not formal STE certification. Keep reports out of the document and read back the returned URI after saving.
 
 After upgrading, restart the HTTP service or the client's stdio subprocess, then reconnect or refresh its tool list to receive updated instructions and definitions. Whether a client displays and follows guidance depends on that client.
 
@@ -336,9 +344,13 @@ npm run build
 npm start
 ```
 
-Building requires Go 1.26+, Node.js 22.13+, and npm. `npm run build` checks browser code, bundles assets, and compiles `dist/coral.exe` on Windows or `dist/coral` on Linux/macOS. Set `CORAL_GO` to select a Go compiler. `npm run dev` rebuilds and starts the program; it does not reload automatically.
+Building requires Rust 1.89+, Node.js 22.13+, and npm. `npm run build` checks browser code, bundles assets, and compiles `dist/coral.exe` on Windows or `dist/coral` on Linux/macOS. Set `CORAL_CARGO` to select Cargo. The lockfile fixes Rust dependency versions. `npm run dev` rebuilds and starts the program; it does not reload automatically.
 
-HTTP, MCP, Markdown parsing, search, file protection, language associations, and trash use native Go code. JavaScript runs in the browser for editing, formula rendering, clipboard operations, and interactive diagrams. The server uses no Node.js process, JavaScript interpreter, or model process. Disk files remain the content source.
+HTTP, MCP, Markdown parsing, search, file protection, language associations, and trash use native Rust code. JavaScript runs in the browser for editing, formula rendering, clipboard operations, and interactive diagrams. The server uses no Go or Node.js process, JavaScript interpreter, or model process. Disk files remain the content source.
+
+HTTP request headers have a 64 KiB limit and a 10-second read timeout. The timeout also applies while a connection waits for its next request. Shutdown allows active HTTP requests up to five seconds to finish.
+
+See [Rust backend](sys/docs/design/rust-backend.md) for the source layout, recovery rules, migration checks, and measured performance limits.
 
 After building, you can run the executable directly. For example, on Windows:
 
@@ -356,10 +368,10 @@ Run the relevant checks:
 npm run typecheck
 npm test
 npm run test:browser -- --workers=1
-npm run test:properties -- --fuzztime=100x
+npm run test:properties -- --cases=100
 ```
 
-`npm test` builds the current source, then runs Go tests, browser-state tests, Web/MCP comparisons, and frozen pre-migration regression cases in `tests/reference/`. The reference implementation is used only by tests and is excluded from the executable. Browser scenarios exercise the Go program with temporary vaults, without contacting a running user service or real notes.
+`npm test` builds the current source. It runs Rust tests, browser-state tests, Web/MCP comparisons, and the frozen TypeScript tests in `tests/reference/`. Browser tests use the Rust program with temporary vaults. They do not use a running user service or real notes. The frozen Go backend is in `tests/go-reference/`. Its optional checks require Go and run with `npm run test:reference:go`. Neither reference is included in the program.
 
 Install Chromium with `npx playwright install chromium`, or set `CORAL_BROWSER_EXECUTABLE` to an existing Chrome executable. The property runner adds generated and native fuzz checks; the [invariants guide](sys/docs/design/invariants.md) explains commands, optional SMT checks, model assumptions, and remaining coverage gaps. Passing tests and bounded proofs do not establish correctness for every input, filesystem, or crash schedule.
 
@@ -381,7 +393,7 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-The script checks version consistency and types, rebuilds web assets, and cross-compiles Linux amd64 with `CGO_ENABLED=0`. The build machine needs Go, Node.js, npm, and prepared dependencies; creating archives and DEBs needs no additional compiler or system packaging tool. Outputs go to `output/coral-3.3.0/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
+The script checks versions and types, rebuilds web assets, and compiles for `x86_64-unknown-linux-musl`. The build machine needs Rust, that Rust target, Node.js, npm, and prepared dependencies. The release workflow uses Rust 1.100.1. The script creates archives and DEBs without system packaging tools. Outputs go to `output/coral-3.3.0/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
 
 `--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.3.0 release notes](sys/docs/releases/3.3.0.md) for changes and upgrade details.
 

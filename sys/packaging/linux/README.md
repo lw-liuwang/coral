@@ -1,6 +1,6 @@
 # Coral for Linux
 
-Supported systems are systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13, using amd64 / x86_64. The package includes the native program and all web resources. The server needs no runtime Go, Node.js, npm, extra C runtime, Git, or browser. It must already have the standard Debian/Ubuntu server components `systemd-sysv`, `adduser`, and `init-system-helpers`; the installer does not fetch dependencies.
+Supported systems are systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13, using amd64 / x86_64. The package includes the native program and all web resources. The server needs no runtime Rust, Go, Node.js, npm, extra C runtime, Git, or browser. It must already have the standard Debian/Ubuntu server components `systemd-sysv`, `adduser`, and `init-system-helpers`; the installer does not fetch dependencies.
 
 ```sh
 sudo dpkg -i coral_3.3.0_amd64.deb

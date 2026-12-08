@@ -51,7 +51,7 @@ export async function buildDeb({ payload, output, version, epoch }) {
   for (const name of ['LICENSE', 'BUILD.json', 'THIRD_PARTY_NOTICES.txt']) {
     files.push({ name: `./usr/share/doc/coral/${name}`, bytes: await readFile(join(payload, name)), mode: 0o644 });
   }
-  const control = `Package: coral\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Coral contributors <noreply@github.com>\nSection: web\nPriority: optional\nDepends: adduser, init-system-helpers (>= 1.52), systemd-sysv\nInstalled-Size: ${Math.ceil(files.reduce((sum, file) => sum + file.bytes.length, 0) / 1024)}\nHomepage: https://github.com/lw-liuwang/coral\nDescription: Offline Markdown knowledge base and MCP server\n Native Go server with embedded editor, formulas, diagrams and fonts.\n Intended for trusted intranets; HTTP access has no login authentication.\n`;
+  const control = `Package: coral\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Coral contributors <noreply@github.com>\nSection: web\nPriority: optional\nDepends: adduser, init-system-helpers (>= 1.52), systemd-sysv\nInstalled-Size: ${Math.ceil(files.reduce((sum, file) => sum + file.bytes.length, 0) / 1024)}\nHomepage: https://github.com/lw-liuwang/coral\nDescription: Offline Markdown knowledge base and MCP server\n Native Rust server with embedded editor, formulas, diagrams and fonts.\n Intended for trusted intranets; HTTP access has no login authentication.\n`;
   const controls = [
     { name: './control', bytes: Buffer.from(control), mode: 0o644 },
     { name: './conffiles', bytes: Buffer.from('/etc/coral/config.yaml\n'), mode: 0o644 },

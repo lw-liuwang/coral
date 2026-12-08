@@ -9,18 +9,19 @@
   },
   "scripts": {
     "dev": "npm run build && node scripts/run.mjs",
-    "build": "tsc --noEmit && npm run build:assets && node scripts/go.mjs build",
+    "build": "tsc --noEmit && npm run build:assets && node scripts/rust.mjs build",
     "build:assets": "node scripts/build-assets.mjs",
     "start": "node scripts/run.mjs",
     "mcp": "node scripts/run.mjs --stdio",
     "mcp:prod": "node scripts/run.mjs --stdio",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node scripts/go.mjs test ./... && tsx --test tests/*.test.ts tests/reference/*.test.ts",
+    "test": "npm run build && node scripts/rust.mjs test && tsx --test tests/*.test.ts tests/reference/*.test.ts",
     "test:browser": "npm run build && playwright test",
     "test:properties": "npm run build && node scripts/check-properties.mjs",
     "test:install:linux": "node scripts/test-install-linux.mjs",
     "release:build": "node scripts/release.mjs",
-    "benchmark:motion": "node scripts/benchmark-motion.mjs"
+    "benchmark:motion": "node scripts/benchmark-motion.mjs",
+    "test:reference:go": "node scripts/test-go-reference.mjs"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.3",

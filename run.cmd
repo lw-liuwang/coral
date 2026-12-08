@@ -20,9 +20,9 @@ exit /b %coral_exit_code%
 :run
 if exist "dist\coral.exe" goto start
 
-where go >nul 2>&1
-if errorlevel 1 if not defined CORAL_GO (
-  echo [coral] Build requires Go 1.26+. Install Go from https://go.dev/dl/ or use a prebuilt coral.exe.
+where cargo >nul 2>&1
+if errorlevel 1 if not defined CORAL_CARGO (
+  echo [coral] Build requires Rust 1.89+ and Cargo. Install Rust from https://rustup.rs/ or use a prebuilt coral.exe.
   exit /b 1
 )
 
@@ -53,6 +53,6 @@ call npm.cmd run build
 if errorlevel 1 exit /b %errorlevel%
 
 :start
-echo [coral] Starting Go server. Press Ctrl+C to stop.
+echo [coral] Starting Rust server. Press Ctrl+C to stop.
 dist\coral.exe
 exit /b %errorlevel%

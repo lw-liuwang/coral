@@ -5,8 +5,8 @@ cd "$(dirname "$0")"
 if [ -x dist/coral ]; then
   exec dist/coral
 fi
-if ! command -v "${CORAL_GO:-go}" >/dev/null 2>&1; then
-  echo "[coral] Building from source requires Go 1.26+." >&2
+if ! command -v "${CORAL_CARGO:-cargo}" >/dev/null 2>&1; then
+  echo "[coral] Building from source requires Rust 1.89+ and Cargo." >&2
   exit 1
 fi
 

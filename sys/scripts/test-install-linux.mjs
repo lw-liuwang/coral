@@ -111,7 +111,17 @@ function rpc(method, params) {
   assert.equal(response.status, 200, response.body);
   const value = response.json(); assert.ok(!value.error, response.body); return value.result;
 }
-function tool(name, args = {}) { const result = rpc('tools/call', { name, arguments: args }); assert.ok(!result.isError, JSON.stringify(result)); return result.structuredContent; }
+function tool(name, args = {}) {
+  let result = rpc('tools/call', { name, arguments: args });
+  if (['create_document', 'update_document', 'create_language_version'].includes(name) && result.structuredContent?.saved === false) {
+    assert.ok(result.isError, JSON.stringify(result));
+    const checks = Object.fromEntries(['scope_and_counting', 'vocabulary_and_meaning', 'grammar_and_voice', 'instructions_and_conditions', 'clarity_and_consistency']
+      .map(check => [check, { status: 'pass', reason: 'The fixture defines the source, expected text, and action. The text retains these facts.' }]));
+    result = rpc('tools/call', { name, arguments: { ...args, ci_review: { content_sha256: createHash('sha256').update(args.content).digest('hex'), checks } } });
+  }
+  assert.ok(!result.isError, JSON.stringify(result));
+  return result.structuredContent;
+}
 const query = fields => new URLSearchParams(fields).toString();
 let stableUID, stableConfig, stableManifest;
 let mainURI, version, baselineVersion;
@@ -137,10 +147,10 @@ try {
     assert.equal(inspection.HostConfig.NetworkMode, 'none');
     report.imageID = inspection.Image;
     shell('if [ -e /usr/sbin/policy-rc.d ]; then mv /usr/sbin/policy-rc.d /usr/sbin/policy-rc.d.fixture-disabled; fi\n');
-    const tools = exec(['sh', '-c', 'for tool in node npm go git; do if command -v "$tool"; then exit 1; fi; done']).stdout;
+    const tools = exec(['sh', '-c', 'for tool in node npm go rustc cargo git; do if command -v "$tool"; then exit 1; fi; done']).stdout;
     report.os = exec(['cat', '/etc/os-release']).stdout;
     report.kernel = exec(['uname', '-a']).stdout.trim();
-    return { baselineTools: tools || 'No Node/npm/Go/Git', image: inspection.Config.Image, network: 'none', pid1: 'systemd' };
+    return { baselineTools: tools || 'No Node/npm/Go/Rust/Git', image: inspection.Config.Image, network: 'none', pid1: 'systemd' };
   });
   const oldPayload = join(root, 'baseline-payload');
   await mkdir(oldPayload, { recursive: true });
@@ -219,11 +229,18 @@ try {
     assert.match(tool('read_document', { uri: external.uri }).content, /External path/);
     stableConfig = exec(['cat', '/etc/coral/config.yaml']).stdout;
     install('current'); await waitReady(); assertState('active', 'enabled');
-    assert.ok(exec(['coral', '--version']).stdout.includes(`coral ${version} (Go)`));
+    assert.ok(exec(['coral', '--version']).stdout.includes(`coral ${version} (Rust)`));
     assert.equal(exec(['cat', '/etc/coral/config.yaml']).stdout, stableConfig);
     assert.match(tool('read_document', { uri: external.uri }).content, /External path/);
+    const retained = tool('list_trash', { vault_id: 'default' }).items;
+    assert.equal(retained.length, 1);
+    tool('restore_trash', { vault_id: 'default', entry_id: retained[0].id, version: retained[0].version });
+    const restoredURI = retained[0].uri;
+    const restored = tool('read_document', { uri: restoredURI });
+    assert.match(restored.content, /Retained trash/);
+    tool('delete_document', { uri: restoredURI, version: restored.version });
     stableManifest = shell('find /var/lib/coral -type f ! -name "*.lock" -exec sha256sum {} + | sort\n').stdout;
-    return { version, configPreserved: true, externalVaultReadWrite: true };
+    return { version, configPreserved: true, externalVaultReadWrite: true, priorGoTrashRestored: true };
   });
   await check('print-urls uses configured port without creating data or starting another instance', async () => {
     shell('cat > /opt/coral-fixtures/readonly.yaml <<\'EOF\'\nserver:\n  host: "0.0.0.0"\n  port: 8427\ndata_dir: "/var/lib/coral-readonly-never-created"\nvaults: {}\nEOF\n');

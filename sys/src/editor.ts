@@ -15,7 +15,7 @@ import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDr
 import { changedCharacterCount } from './editor-count.js';
 import { liveMarkdown, setLiveBlocks, setLiveMode } from './live-markdown.js';
 
-export function mountEditor() {
+export function mountEditor(preserveSelection = false) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
   const host = document.querySelector<HTMLElement>('#markdown-editor');
   const surface = document.querySelector<HTMLElement>('.writing-surface');
@@ -345,7 +345,13 @@ export function mountEditor() {
   const frontmatter = syntaxTree(state).topNode.firstChild;
   const bodyStart = frontmatter?.name === 'Frontmatter' && frontmatter.lastChild?.name === 'DashLine'
     && frontmatter.to < state.doc.length ? frontmatter.to : 0;
-  const view = new EditorView({ parent: host, state: state.update({ selection: EditorSelection.cursor(bodyStart) }).state });
+  const focused = document.activeElement === fallbackTextarea;
+  const { selectionStart, selectionEnd, selectionDirection } = fallbackTextarea;
+  const selection = preserveSelection || focused || selectionStart !== 0 || selectionEnd !== 0 || fallbackTextarea.value !== fallbackTextarea.defaultValue
+    ? EditorSelection.range(selectionDirection === 'backward' ? selectionEnd : selectionStart,
+      selectionDirection === 'backward' ? selectionStart : selectionEnd)
+    : EditorSelection.cursor(bodyStart);
+  const view = new EditorView({ parent: host, state: state.update({ selection }).state });
   const submittedContent = document.createElement('input');
   submittedContent.type = 'hidden';
   submittedContent.id = 'editor';
@@ -516,4 +522,5 @@ export function mountEditor() {
   // Initial rendering is immediate; a second render would reset interactive embeds.
   clearTimeout(previewTimer);
   void render();
+  if (focused) view.focus();
 }

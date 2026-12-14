@@ -1288,3 +1288,39 @@ Current increment records remain in workspace
 the selection and syntax functions unchanged. Its source binding includes
 the new runtime, but its formulas do not model native tables or layout.
 Browser geometry and finite editor traces check those separate boundaries.
+
+## Editor startup handoff
+
+The native textarea stays editable while the editor module loads. Its
+current value becomes the root document. Its default value remains the
+saved baseline. Text that differs from the saved baseline stays dirty and
+prevents automatic draft recovery from replacing it.
+
+The handoff retains the selection when the eager client observed focus,
+the textarea has focus, its value changed, or its selection bounds are
+nonzero. This includes a cursor at zero after focus moves to another
+control. Textarea positions and root document positions use UTF-16 units
+and LF line endings. A backward selection uses its end as the anchor and
+its start as the head. The untouched textarea keeps the initial cursor
+at the body boundary. Only a focused textarea transfers focus to the root
+editor. A control that already has focus keeps it.
+
+The eager client tracks composition while the editor module loads. If a
+composition is active when the module is ready, the textarea stays in
+place. Mounting waits until a task after composition ends and reads the
+latest value and selection. If composition is active when that task
+resumes, mounting waits for its end again. Loading failure leaves the
+native textarea in use.
+These listeners cannot identify a composition that started before the
+eager client ran. Synthetic composition events do not verify native IME
+ordering or a Windows input method.
+
+The generated application cases delay the editor module. They check
+continuous keyboard input at two cursor positions, forward and backward
+selections, Chinese and emoji prefixes, another focused control, and an
+available recovery draft. They check exact source, saved Markdown, and
+undo and redo for input after mounting. Separate synthetic cases end
+composition before or after module loading. These are finite traces.
+The handoff does not transfer the native textarea's earlier undo history.
+These checks do not prove every browser input schedule. Records remain in workspace
+`tmp/editor-handoff-20261215/`.

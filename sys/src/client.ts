@@ -112,8 +112,29 @@ document.addEventListener('click', async event => {
   if (!copied) showManualCopy(button.dataset.copy ?? '');
 });
 
-if (document.querySelector('#editor')) {
-  void import('./editor.js').then(({ mountEditor }) => mountEditor()).catch(() => {
+const fallbackEditor = document.querySelector<HTMLTextAreaElement>('#editor');
+if (fallbackEditor) {
+  let composing = false;
+  let preserveSelection = false;
+  const trackFocus = () => { preserveSelection = true; };
+  const startComposition = () => { composing = true; };
+  const endComposition = () => { composing = false; };
+  const stopTracking = () => {
+    fallbackEditor.removeEventListener('focus', trackFocus);
+    fallbackEditor.removeEventListener('compositionstart', startComposition);
+    fallbackEditor.removeEventListener('compositionend', endComposition);
+  };
+  fallbackEditor.addEventListener('focus', trackFocus);
+  fallbackEditor.addEventListener('compositionstart', startComposition);
+  fallbackEditor.addEventListener('compositionend', endComposition);
+  void import('./editor.js').then(async ({ mountEditor }) => {
+    while (composing) {
+      await new Promise<void>(resolve => fallbackEditor.addEventListener('compositionend', () => setTimeout(resolve, 0), { once: true }));
+    }
+    stopTracking();
+    mountEditor(preserveSelection);
+  }).catch(() => {
+    stopTracking();
     const status = document.querySelector<HTMLElement>('#save-status');
     if (status) status.textContent = '增强编辑暂不可用，仍可书写和保存';
   });

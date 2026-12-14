@@ -547,3 +547,180 @@ test('synthetic composition keeps an unrelated rendered block and its text stabl
   await expect(block).toContainText('Stable cell');
   await expect(page.locator('#editor')).toHaveValue(original + '中文输入');
 });
+
+async function openDelayedEditor(page: Page, applicationUrl: string, title: string, content: string) {
+  const response = await page.request.post(applicationUrl + '/new', {
+    form: { vault: 'default', title, content }, headers: { Accept: 'application/json' },
+  });
+  expect(response.ok()).toBeTruthy();
+  const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
+  const original = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text();
+  let release!: () => void;
+  let observed!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requested = new Promise<void>(resolve => { observed = resolve; });
+  await page.route('**/chunks/editor-*.js', async route => {
+    observed();
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }), { waitUntil: 'domcontentloaded' });
+    await requested;
+    await expect(page.locator('textarea#editor')).toBeVisible();
+    await expect(page.locator('.cm-content')).toHaveCount(0);
+    return { uri, original, release };
+  } catch (error) { release(); throw error; }
+}
+
+for (let seed = 0; seed < 8; seed++) {
+  const mode = ['end cursor', 'middle cursor', 'forward selection', 'backward selection'][seed % 4];
+  test(`editor handoff keeps early keyboard input and ${mode} for generated seed ${seed}`, async ({ page, applicationUrl }) => {
+    const atoms = ['中文😀', 'e\u0301 👩‍💻'];
+    const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff ' + seed,
+      '# Handoff\n\n' + atoms[Math.floor(seed / 4)] + '\n\nTail marker');
+    try {
+      const fallback = page.locator('textarea#editor');
+      await fallback.click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type('EARLY');
+      const early = delayed.original + 'EARLY';
+      let from = early.length, to = early.length;
+      if (seed % 4 !== 0) {
+        const left = seed % 4 === 1 ? 8 : seed % 4 === 2 ? 11 : 5;
+        for (let index = 0; index < left; index++) await page.keyboard.press('ArrowLeft');
+        from = to = early.length - left;
+      }
+      if (seed % 4 === 2 || seed % 4 === 3) {
+        const key = seed % 4 === 2 ? 'Shift+ArrowRight' : 'Shift+ArrowLeft';
+        for (let index = 0; index < 6; index++) await page.keyboard.press(key);
+        from = early.length - 11;
+        to = early.length - 5;
+      }
+      await expect(fallback).toHaveValue(early);
+      expect(await fallback.evaluate(element => ({ from: element.selectionStart, to: element.selectionEnd,
+        direction: element.selectionDirection }))).toEqual({ from, to, direction: seed % 4 === 3 ? 'backward' : 'forward' });
+      delayed.release();
+      const editor = page.locator('.cm-content');
+      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(editor).toBeFocused();
+      await expect(page.locator('#editor')).toHaveValue(early);
+      if (seed % 4 === 2 || seed % 4 === 3) {
+        expect(await page.evaluate(() => getSelection()?.toString())).toBe('marker');
+        await page.keyboard.press('Shift+ArrowRight');
+        if (seed % 4 === 2) to++;
+        else from++;
+        expect(await page.evaluate(() => getSelection()?.toString())).toBe(seed % 4 === 2 ? 'markerE' : 'arker');
+      }
+      await page.keyboard.type('LATE');
+      const continued = early.slice(0, from) + 'LATE' + early.slice(to);
+      await expect(page.locator('#editor')).toHaveValue(continued);
+      expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(continued);
+      await editor.press('ControlOrMeta+z');
+      await expect(page.locator('#editor')).toHaveValue(early);
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect(page.locator('#editor')).toHaveValue(continued);
+    } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+}
+
+test('editor handoff keeps focus on the control selected after early input', async ({ page, applicationUrl }) => {
+  const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff focus', '# Handoff\n\nTail marker');
+  try {
+    await page.locator('textarea#editor').click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('EARLY');
+    await page.keyboard.press('Shift+Tab');
+    const save = page.getByRole('button', { name: '保存', exact: true });
+    await expect(save).toBeFocused();
+    delayed.release();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(save).toBeFocused();
+    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLY');
+    expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLY');
+  } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+});
+
+test('editor handoff keeps an unchanged zero cursor after focus leaves the fallback', async ({ page, applicationUrl }) => {
+  const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff zero cursor', '---\ncustom: keep\n---\n\n# Handoff\n\nTail marker');
+  try {
+    const fallback = page.locator('textarea#editor');
+    await fallback.click();
+    await page.keyboard.press('ControlOrMeta+Home');
+    expect(await fallback.evaluate(element => ({ from: element.selectionStart, to: element.selectionEnd }))).toEqual({ from: 0, to: 0 });
+    await expect(fallback).toHaveValue(delayed.original);
+    await page.keyboard.press('Shift+Tab');
+    const save = page.getByRole('button', { name: '保存', exact: true });
+    await expect(save).toBeFocused();
+    delayed.release();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(save).toBeFocused();
+    const editor = page.locator('.cm-content');
+    await editor.focus();
+    await page.keyboard.type('ZERO');
+    await expect(page.locator('#editor')).toHaveValue('ZERO' + delayed.original);
+    await editor.press('ControlOrMeta+z');
+    await expect(page.locator('#editor')).toHaveValue(delayed.original);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.type('LATE');
+    const continued = delayed.original + 'LATE';
+    await expect(page.locator('#editor')).toHaveValue(continued);
+    expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(continued);
+  } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+});
+
+test('editor handoff keeps early input ahead of an available recovery draft', async ({ page, applicationUrl }) => {
+  const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff recovery', '# Handoff\n\nTail marker');
+  try {
+    const document = await (await page.request.get(applicationUrl + '/api/document?' + new URLSearchParams({ uri: delayed.uri }))).json();
+    await page.evaluate(({ uri, version }) => localStorage.setItem('coral:draft:' + uri, JSON.stringify({
+      content: 'Earlier recovery candidate', title: '', directory: '', version, updated: Date.now(),
+    })), { uri: delayed.uri, version: document.version });
+    await page.locator('textarea#editor').click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('EARLY');
+    delayed.release();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.cm-content')).toBeFocused();
+    await expect(page.locator('.draft-notice')).toContainText('有未恢复的本地草稿');
+    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLY');
+    await page.keyboard.type('LATE');
+    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLYLATE');
+    expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLYLATE');
+  } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+});
+
+for (const endsBeforeLoad of [false, true]) {
+  test(`editor handoff respects synthetic composition ending ${endsBeforeLoad ? 'before' : 'after'} module load`, async ({ page, applicationUrl }) => {
+    const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff synthetic composition', '# Handoff\n\nTail marker');
+    try {
+      const fallback = page.locator('textarea#editor');
+      await fallback.click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await fallback.dispatchEvent('compositionstart', { data: '' });
+      await page.keyboard.type('EARLY');
+      if (endsBeforeLoad) await fallback.dispatchEvent('compositionend', { data: 'EARLY' });
+      const loaded = page.waitForResponse(response => /\/chunks\/editor-[^/]+\.js$/.test(response.url()));
+      delayed.release();
+      const response = await loaded;
+      await page.evaluate(url => import(url).then(() => undefined), response.url());
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      let early = delayed.original + 'EARLY';
+      if (!endsBeforeLoad) {
+        await expect(fallback).toBeVisible();
+        await expect(fallback).toBeFocused();
+        await expect(page.locator('.cm-content')).toHaveCount(0);
+        await page.keyboard.type('MORE');
+        early += 'MORE';
+        await expect(fallback).toHaveValue(early);
+        await fallback.dispatchEvent('compositionend', { data: 'EARLYMORE' });
+      }
+      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(page.locator('.cm-content')).toBeFocused();
+      await expect(page.locator('#editor')).toHaveValue(early);
+      await page.keyboard.type('LATE');
+      await expect(page.locator('#editor')).toHaveValue(early + 'LATE');
+      expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(early + 'LATE');
+    } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+}

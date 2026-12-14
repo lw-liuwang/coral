@@ -2,7 +2,7 @@ use crate::{content::*, vault::Document};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
 use serde::Serialize;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{cell::Cell, collections::HashMap, ops::Range, sync::LazyLock};
 
 pub fn escape(value: &str) -> String {
     value
@@ -281,8 +281,41 @@ fn mask_link_sources(source: &str, mask: &mut [bool]) {
 struct Prepared {
     source: String,
     trusted: HashMap<usize, String>,
+    source_maps: Vec<Vec<SourceEdit>>,
 }
-fn prepare(body: &str) -> Prepared {
+struct SourceEdit {
+    before: Range<usize>,
+    after: Range<usize>,
+}
+impl Prepared {
+    fn original_range(&self, range: Range<usize>) -> (Range<usize>, bool) {
+        let translate = |mut offset: usize, end: bool| {
+            let mut exact = true;
+            for edits in self.source_maps.iter().rev() {
+                let index = edits.partition_point(|edit| edit.after.start <= offset);
+                if let Some(edit) = index.checked_sub(1).map(|index| &edits[index]) {
+                    offset = if offset >= edit.after.end {
+                        edit.before.end + offset - edit.after.end
+                    } else if offset == edit.after.start {
+                        edit.before.start
+                    } else {
+                        exact = false;
+                        if end {
+                            edit.before.end
+                        } else {
+                            edit.before.start
+                        }
+                    };
+                }
+            }
+            (offset, exact)
+        };
+        let (start, start_exact) = translate(range.start, false);
+        let (end, end_exact) = translate(range.end, true);
+        (start..end, start_exact && end_exact)
+    }
+}
+fn prepare(body: &str, collect_blocks: bool) -> Prepared {
     let mut mask = if body.contains("[[") || body.contains(r"\(") || body.contains(r"\[") {
         let mut mask = protected_source(body);
         mask_math(body, &mut mask);
@@ -332,19 +365,34 @@ fn prepare(body: &str) -> Prepared {
     }
     edits.sort_by_key(|edit| edit.0);
     let mut source = String::with_capacity(body.len());
+    let mut source_maps = vec![];
+    let mut source_edits = vec![];
     let mut offset = 0;
     for (start, end, value) in edits {
         if start < offset {
             continue;
         }
         source.push_str(&body[offset..start]);
+        if collect_blocks {
+            source_edits.push(SourceEdit {
+                before: start..end,
+                after: source.len()..source.len() + value.len(),
+            });
+        }
         source.push_str(&value);
         offset = end;
     }
     source.push_str(&body[offset..]);
+    if collect_blocks {
+        source_maps.push(source_edits);
+    }
+    let mut source_edits = vec![];
     let mut out = String::new();
     let (mut fence, mut math) = (String::new(), String::new());
+    let mut offset = 0;
     for line in source.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
         let trim = line.trim();
         if let Some((mark, suffix)) = fence_marker(line)
             && math.is_empty()
@@ -365,16 +413,31 @@ fn prepare(body: &str) -> Prepared {
                 } else {
                     r"\]".into()
                 };
+                if collect_blocks {
+                    source_edits.push(SourceEdit {
+                        before: start..offset,
+                        after: out.len()..out.len() + "```coral-math\n".len(),
+                    });
+                }
                 out.push_str("```coral-math\n");
                 continue;
             }
             if !math.is_empty() && trim == math {
                 math.clear();
+                if collect_blocks {
+                    source_edits.push(SourceEdit {
+                        before: start..offset,
+                        after: out.len()..out.len() + "```\n".len(),
+                    });
+                }
                 out.push_str("```\n");
                 continue;
             }
         }
         out.push_str(line);
+    }
+    if collect_blocks {
+        source_maps.push(source_edits);
     }
     static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\*\*\*([^\n]+?)\*\*\*|\*\*([^\n]+?)\*\*|\*([^\n]+?)\*").unwrap()
@@ -449,6 +512,7 @@ fn prepare(body: &str) -> Prepared {
     }
     let mut source = String::new();
     let mut trusted = HashMap::new();
+    let mut source_edits = vec![];
     let mut offset = 0;
     for (start, end, html) in edits {
         if start < offset {
@@ -456,11 +520,24 @@ fn prepare(body: &str) -> Prepared {
         }
         source.push_str(&out[offset..start]);
         trusted.insert(source.len(), html.to_string());
+        if collect_blocks {
+            source_edits.push(SourceEdit {
+                before: start..end,
+                after: source.len()..source.len() + html.len(),
+            });
+        }
         source.push_str(html);
         offset = end;
     }
     source.push_str(&out[offset..]);
-    Prepared { source, trusted }
+    if collect_blocks {
+        source_maps.push(source_edits);
+    }
+    Prepared {
+        source,
+        trusted,
+        source_maps,
+    }
 }
 #[derive(Clone, Serialize)]
 pub struct RenderedHeading {
@@ -472,6 +549,159 @@ pub struct RenderedHeading {
 pub struct Rendered {
     pub html: String,
     pub headings: Vec<RenderedHeading>,
+}
+#[derive(Debug, Serialize)]
+pub struct LiveRange {
+    pub from: usize,
+    pub to: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct LiveBlock {
+    pub from: usize,
+    pub to: usize,
+    pub html: String,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<LiveRange>,
+}
+struct SourceBlock {
+    events: Range<usize>,
+    source: Range<usize>,
+    kind: &'static str,
+    cells: Vec<Range<usize>>,
+}
+fn source_blocks(events: &[Event<'_>], ranges: &[Range<usize>]) -> Vec<SourceBlock> {
+    let mut blocks = vec![];
+    let mut depth = 0;
+    let mut start = 0;
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    start = index;
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if depth != 0 {
+                    continue;
+                }
+                let block = &events[start..=index];
+                let kind = match &events[start] {
+                    Event::Start(Tag::CodeBlock(kind)) => match kind {
+                        CodeBlockKind::Fenced(info) => {
+                            let mut words = info.split_whitespace();
+                            match words.next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                "math" | "tex" | "coral-math" => "math",
+                                "mermaid" => "mermaid",
+                                "html"
+                                    if words
+                                        .next()
+                                        .is_none_or(|s| !s.eq_ignore_ascii_case("source")) =>
+                                {
+                                    "html"
+                                }
+                                _ => "code",
+                            }
+                        }
+                        CodeBlockKind::Indented => "code",
+                    },
+                    Event::Start(Tag::Table(_)) => "table",
+                    Event::Start(Tag::HtmlBlock) => "html",
+                    _ if block
+                        .iter()
+                        .any(|event| matches!(event, Event::Start(Tag::Image { .. }))) =>
+                    {
+                        "image"
+                    }
+                    _ if block.iter().any(|event| match event {
+                        Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => true,
+                        Event::Start(Tag::Link {
+                            link_type,
+                            dest_url,
+                            ..
+                        }) => {
+                            matches!(
+                                link_type,
+                                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                            ) || dest_url.starts_with("coral-wiki:")
+                        }
+                        _ => false,
+                    }) =>
+                    {
+                        "paragraph"
+                    }
+                    _ => continue,
+                };
+                let mut cells = vec![];
+                let mut cell_start = None;
+                let mut row_end = 0;
+                let mut complete_cells = true;
+                for cell_index in start..=index {
+                    match events[cell_index] {
+                        Event::Start(Tag::TableHead | Tag::TableRow) => {
+                            row_end = ranges[cell_index].end;
+                        }
+                        Event::Start(Tag::TableCell) => {
+                            let range = &ranges[cell_index];
+                            if range.start == range.end && range.end == row_end {
+                                complete_cells = false;
+                            }
+                            cell_start = Some(range.start);
+                        }
+                        Event::End(TagEnd::TableCell) => {
+                            if let Some(from) = cell_start.take() {
+                                cells.push(from..ranges[cell_index].end);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !complete_cells {
+                    cells.clear();
+                }
+                blocks.push(SourceBlock {
+                    events: start..index + 1,
+                    source: ranges[start].start..ranges[index].end,
+                    kind,
+                    cells,
+                });
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+struct BlockHtml<'a> {
+    html: &'a mut String,
+    active: &'a Cell<Option<usize>>,
+    ranges: &'a mut [Range<usize>],
+}
+impl std::fmt::Write for BlockHtml<'_> {
+    fn write_str(&mut self, value: &str) -> std::fmt::Result {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let start = self.html.len();
+        self.html.push_str(value);
+        if let Some(index) = self.active.get() {
+            let range = &mut self.ranges[index];
+            if range.start == range.end {
+                range.start = start;
+            }
+            range.end = self.html.len();
+        }
+        Ok(())
+    }
+}
+pub fn render_preview(
+    body: &str,
+    documents: &[Document],
+    current: Option<&Document>,
+    metadata: &Metadata,
+) -> (Rendered, Vec<LiveBlock>) {
+    render_document(body, &Links::new(documents), current, metadata, true)
 }
 pub fn render(
     body: &str,
@@ -487,7 +717,16 @@ pub(crate) fn render_with_links(
     current: Option<&Document>,
     metadata: &Metadata,
 ) -> Rendered {
-    let prepared = prepare(body);
+    render_document(body, links, current, metadata, false).0
+}
+fn render_document(
+    body: &str,
+    links: &Links<'_>,
+    current: Option<&Document>,
+    metadata: &Metadata,
+    collect_blocks: bool,
+) -> (Rendered, Vec<LiveBlock>) {
+    let prepared = prepare(body, collect_blocks);
     let parsed: Vec<_> = Parser::new_ext(
         &prepared.source,
         Options::ENABLE_TABLES
@@ -499,7 +738,17 @@ pub(crate) fn render_with_links(
     .collect();
     let ranges: Vec<_> = parsed.iter().map(|(_, range)| range.clone()).collect();
     let events: Vec<_> = parsed.into_iter().map(|(event, _)| event).collect();
+    let blocks = if collect_blocks {
+        source_blocks(&events, &ranges)
+    } else {
+        vec![]
+    };
+    let mut event_blocks = vec![None; if collect_blocks { events.len() } else { 0 }];
+    for (index, block) in blocks.iter().enumerate() {
+        event_blocks[block.events.clone()].fill(Some(index));
+    }
     let mut output = vec![];
+    let mut output_blocks = vec![];
     let mut headings = vec![];
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut stack = vec![];
@@ -512,6 +761,8 @@ pub(crate) fn render_with_links(
     );
     let raw = |s: String| Event::Html(CowStr::Boxed(s.into_boxed_str()));
     while i < events.len() {
+        let event_index = i;
+        let output_start = output.len();
         let event = events[i].clone();
         match event{
             Event::Start(Tag::CodeBlock(kind))=>{
@@ -570,11 +821,74 @@ pub(crate) fn render_with_links(
             Event::End(tag)=>{stack.pop();if tag==TagEnd::Table{previous_visual=true;}output.push(Event::End(tag));},
             other=>output.push(other)
         }
+        if collect_blocks {
+            output_blocks.extend(std::iter::repeat_n(
+                event_blocks[event_index],
+                output.len() - output_start,
+            ));
+        }
         i += 1;
     }
     let mut html = String::new();
-    html::push_html(&mut html, output.into_iter());
-    Rendered { html, headings }
+    let mut live_blocks = vec![];
+    if collect_blocks {
+        let active = Cell::new(None);
+        let mut html_ranges = vec![0..0; blocks.len()];
+        html::write_html_fmt(
+            BlockHtml {
+                html: &mut html,
+                active: &active,
+                ranges: &mut html_ranges,
+            },
+            output.into_iter().zip(output_blocks).map(|(event, block)| {
+                active.set(block);
+                event
+            }),
+        )
+        .unwrap();
+        let mut byte_offset = 0;
+        let mut utf16_offset = 0;
+        let mut source_offset = |offset| {
+            utf16_offset += body[byte_offset..offset].encode_utf16().count();
+            byte_offset = offset;
+            utf16_offset
+        };
+        for (block, html_range) in blocks.into_iter().zip(html_ranges) {
+            let (source, _) = prepared.original_range(block.source);
+            let from = source_offset(source.start);
+            let cells = block
+                .cells
+                .into_iter()
+                .map(|cell| {
+                    let (cell, exact) = prepared.original_range(cell);
+                    if !exact {
+                        return None;
+                    }
+                    let source = &body[cell.clone()];
+                    let start =
+                        cell.start + source.len() - source.trim_start_matches([' ', '\t']).len();
+                    Some(start..start + source.trim_matches([' ', '\t']).len())
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|cell| LiveRange {
+                    from: source_offset(cell.start),
+                    to: source_offset(cell.end),
+                })
+                .collect();
+            live_blocks.push(LiveBlock {
+                from,
+                to: source_offset(source.end),
+                html: html[html_range].to_string(),
+                kind: block.kind,
+                cells,
+            });
+        }
+    } else {
+        html::push_html(&mut html, output.into_iter());
+    }
+    (Rendered { html, headings }, live_blocks)
 }
 fn image_url(target: &str, current: Option<&Document>, wiki: bool) -> String {
     if let Some(d) = current

@@ -176,6 +176,7 @@ test('formula batches keep navigation responsive, restore reading position and f
   await expect(page.locator('[data-math-rendered]')).toHaveCount(200);
   await page.getByRole('link', { name: '编辑', exact: true }).click();
   await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   const replacement = '# Replacement\n\n$z^2$';
   await editor.focus();
@@ -1418,7 +1419,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.getByRole('button', { name: '预览', exact: true }).click();
     await expect(page.locator('#preview .mermaid-diagram[data-mermaid-state="rendered"]')).toHaveCount(2);
     expect(blockedStyles).toEqual([]);
-    await page.getByRole('button', { name: '书写', exact: true }).click();
+    await page.getByRole('button', { name: '源码', exact: true }).click();
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
     await editor.fill('```mermaid\nflowchart TD\nA -->\n```');
     await editor.fill('```mermaid\nflowchart TD\nA["新的起点"] --> B["最新预览"]\n```');
@@ -1489,7 +1490,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await expect(page.locator('#preview .html-diagram[data-html-state="rendered"]')).toHaveCount(2);
     await page.locator('#preview .html-diagram').first().frameLocator('iframe').getByRole('button', { name: /MCP/ }).click();
     await expect(page.locator('#preview .html-diagram').first().frameLocator('iframe').locator('#description')).toContainText('Agent');
-    await page.getByRole('button', { name: '书写', exact: true }).click();
+    await page.getByRole('button', { name: '源码', exact: true }).click();
     await page.getByRole('textbox', { name: 'Markdown 正文' }).fill('```html\n<button onclick="this.textContent=\'更新成功\'">新交互</button>\n```');
     await page.getByRole('button', { name: '预览', exact: true }).click();
     await expect(page.locator('#preview .html-diagram')).toHaveCount(1);
@@ -1590,7 +1591,7 @@ $\includegraphics{https://example.com/a.png}$`;
   await expect(page.locator('#preview')).toContainText('正文仍然可读。');
   await expect(page.locator('#preview a, #preview img, #preview script, #preview [style]')).toHaveCount(0);
   await assertMathStyles();
-  await page.getByRole('button', { name: '书写', exact: true }).click();
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   await page.getByRole('textbox', { name: 'Markdown 正文' }).fill('$$\n\\frac{a}{\\sqrt{b}}\n$$');
   await page.getByRole('button', { name: '预览', exact: true }).click();
   await expect(page.locator('#preview .katex-display')).toHaveCount(1);
@@ -1611,6 +1612,7 @@ test('CJK bold labels with punctuation render in documents and live previews', a
   await expect(page.locator('article code')).toHaveText('**参考答案：**不能。');
   expect(await page.locator('article strong').first().evaluate(node => Number(getComputedStyle(node).fontWeight))).toBeGreaterThanOrEqual(600);
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   await expect(page.locator('#preview strong')).toHaveText(['参考答案：', '“重点”']);
   await page.getByRole('textbox', { name: 'Markdown 正文' }).fill('**更新答案：**可以。');
   await expect(page.locator('#preview strong')).toHaveText(['更新答案：']);
@@ -1656,6 +1658,7 @@ test('Chinese paragraph indentation is opt-in and matches reading and live previ
   expect(lines.second!.x).toBeLessThan(2);
   await page.screenshot({ path: testInfo.outputPath('chinese-paragraph-reading.png'), fullPage: true });
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   await assertLayout('#preview', true);
   await page.screenshot({ path: testInfo.outputPath('chinese-paragraph-preview.png') });
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
@@ -1720,6 +1723,7 @@ test('browse, search, edit preview, download and upload', async ({ page, applica
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: '下载', exact: true }).click()]);
   expect(download.suggestedFilename()).toBe('项目设计.md');
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
   await expect(page.locator('#preview')).toContainText('数据模型');
   await page.screenshot({ path: testInfo.outputPath('markdown-editor.png'), fullPage: true });
@@ -1747,6 +1751,7 @@ test('writing tools, modes, local drafts and conflict protection', async ({ page
   await page.goto(applicationUrl + '/?vault=default');
   await page.getByRole('link', { name: '项目设计', exact: true }).click();
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
   await editor.fill('写作体验验证');
   await editor.press('ControlOrMeta+a');
@@ -1773,6 +1778,7 @@ test('writing tools, modes, local drafts and conflict protection', async ({ page
   await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   await expect(editor).toHaveText('**写作体验验证**');
   await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
   await editor.press('ControlOrMeta+s');
@@ -2421,6 +2427,7 @@ test('abandoned new-note drafts are discoverable from their directory', async ({
 test('formatting commands toggle the same selection without nesting markup', async ({ page, applicationUrl }) => {
   const uri = 'coral://vault/default/' + encodeURIComponent('项目设计.md');
   await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   for (const name of ['加粗', '斜体', '插入链接', '代码块']) {
     await editor.fill('Repeated formatting');
@@ -2436,6 +2443,7 @@ test('formatting commands toggle the same selection without nesting markup', asy
 test('formatting preserves existing emphasis and handles partial Markdown selections', async ({ page, applicationUrl }) => {
   const uri = 'coral://vault/default/' + encodeURIComponent('项目设计.md');
   await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   for (const scenario of [
     { source: '**bold**', start: 2, length: 4, command: '斜体', expected: '***bold***' },
@@ -2864,6 +2872,7 @@ test('bilingual notes add and edit a language while browsing and search show one
   await openActions(page, '文档操作');
   await page.getByRole('link', { name: '添加语言版本', exact: true }).click();
   await expect(page.getByRole('combobox', { name: '原文语言', exact: true })).toHaveValue('zh');
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   await expect(page.locator('input[name="language"]')).toHaveValue('en');
   await expect(page.locator('[data-target-language]')).toHaveText('新增英文版');
   await page.getByRole('textbox', { name: '标题', exact: true }).fill('KV Cache');
@@ -3067,6 +3076,7 @@ test('bilingual new-version preview keeps its own metadata and resolves relative
   await openActions(page, '文档操作');
   await page.getByRole('link', { name: '添加语言版本', exact: true }).click();
   await page.getByRole('textbox', { name: '标题', exact: true }).fill('English default indentation');
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '新版本正文', exact: true });
   const content = '# English default indentation\n\nAn English paragraph with default indentation.\n\n![Pixel](../assets/pixel.png)';
   await editor.fill(content);
@@ -3091,6 +3101,7 @@ test('bilingual new-version preview keeps its own metadata and resolves relative
   expect(readFileSync(filename, 'utf8')).toBe(legacy);
   await page.screenshot({ path: testInfo.outputPath('english-paragraph-default.png') });
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   const existingEditor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   await existingEditor.fill('---\n---\nAn updated English paragraph.');
   await expect.poll(() => page.locator('#preview > p').first().evaluate(element => getComputedStyle(element).textIndent)).toBe('40px');
@@ -3124,6 +3135,7 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath(`code-copy-${width}.png`) });
     await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await page.getByRole('button', { name: '源码', exact: true }).click();
     await page.locator('.cm-content').fill('```text\npreview <& 中文\n```');
     await page.getByRole('button', { name: '预览', exact: true }).click();
     const previewCopy = page.locator('#preview').getByRole('button', { name: '复制代码', exact: true });

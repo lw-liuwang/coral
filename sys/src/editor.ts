@@ -1,18 +1,19 @@
 import { EditorState, EditorSelection } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands';
-import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
+import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting, indentOnInput, syntaxTree } from '@codemirror/language';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { renderDiagrams } from './diagrams.js';
-import { renderHtmlBlocks } from './html.js';
-import { renderMath } from './math-client.js';
+import { renderHtmlBlocks, stopHtmlBlocks } from './html.js';
+import { renderMath, stopMath } from './math-client.js';
 import { classHighlighter } from '@lezer/highlight';
 import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { changedCharacterCount } from './editor-count.js';
+import { liveMarkdown, setLiveBlocks, setLiveMode } from './live-markdown.js';
 
 export function mountEditor() {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -47,6 +48,9 @@ export function mountEditor() {
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let draftTimer: ReturnType<typeof setTimeout>;
   let controller: AbortController | undefined;
+  let previewHtml: string | undefined;
+  let previewError: string | undefined;
+  let paintedHtml: string | undefined;
   const snapshot = (): Draft => ({ content: textarea.value, title: title?.value ?? '', directory: directory?.value ?? '', version: version?.value ?? '', updated: Date.now(), language: language?.value, sourceLanguage: sourceLanguage?.value });
   const fingerprint = draftFingerprint;
   const defaultLanguage = (field: HTMLInputElement | HTMLSelectElement | null) => field instanceof HTMLSelectElement
@@ -129,24 +133,47 @@ export function mountEditor() {
   } catch { /* Storage can be disabled by the browser. */ }
   updateNotice();
 
+  function paintPreview() {
+    if (!['split', 'preview'].includes(surface!.dataset.mode ?? '')) {
+      stopMath(preview!); stopHtmlBlocks(preview!);
+      preview!.replaceChildren();
+      paintedHtml = undefined;
+      return;
+    }
+    if (previewError) {
+      stopMath(preview!); stopHtmlBlocks(preview!);
+      preview!.textContent = previewError;
+      paintedHtml = undefined;
+    } else if (previewHtml !== undefined && previewHtml !== paintedHtml) {
+      stopMath(preview!); stopHtmlBlocks(preview!);
+      preview!.innerHTML = previewHtml;
+      paintedHtml = previewHtml;
+      renderMath(preview!);
+      renderDiagrams(preview!);
+      renderHtmlBlocks(preview!);
+    }
+  }
+
   async function render() {
     controller?.abort();
     const request = new AbortController();
     controller = request;
+    const source = textarea.value;
+    const previewLanguage = language?.value;
     try {
       const response = await fetch('/api/preview', { method: 'POST', signal: request.signal,
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown: textarea!.value, vault, uri, context_uri: previewContextUri, language: language?.value }) });
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown: source, vault, uri, context_uri: previewContextUri, language: previewLanguage }) });
       const data = await response.json();
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || textarea.value !== source || language?.value !== previewLanguage) return;
       if (response.ok) {
-        preview!.innerHTML = data.html;
-        renderMath(preview!);
-        renderDiagrams(preview!);
-        renderHtmlBlocks(preview!);
+        setLiveBlocks(view, Array.isArray(data.live_blocks) ? data.live_blocks : []);
+        previewHtml = data.html;
+        previewError = undefined;
       }
-      else preview!.textContent = data.error ?? '预览暂不可用';
+      else { setLiveBlocks(view, []); previewError = data.error ?? '预览暂不可用'; }
+      paintPreview();
     } catch {
-      if (!request.signal.aborted) preview!.textContent = '预览暂不可用';
+      if (!request.signal.aborted) { setLiveBlocks(view, []); previewError = '预览暂不可用'; paintPreview(); }
     }
   }
 
@@ -256,14 +283,15 @@ export function mountEditor() {
   const view = new EditorView({ parent: host, state: EditorState.create({ doc: textarea.value, extensions: [
     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(),
-    yamlFrontmatter({ content: markdown() }), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(), indentOnInput(),
+    yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveMarkdown,
+    syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(), indentOnInput(),
     highlightSelectionMatches(), EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': textarea.getAttribute('aria-label') ?? 'Markdown 正文', spellcheck: 'false' }),
     keymap.of([
-      { key: 'Mod-s', run: () => { form.requestSubmit(); return true; } },
-      { key: 'Mod-Enter', run: () => { form.requestSubmit(); return true; } },
-      { key: 'Mod-b', run: () => { commands.bold(); return true; } },
-      { key: 'Mod-i', run: () => { commands.italic(); return true; } },
+      { key: 'Mod-s', run: () => { if (!view.compositionStarted) form.requestSubmit(); return true; } },
+      { key: 'Mod-Enter', run: () => { if (!view.compositionStarted) form.requestSubmit(); return true; } },
+      { key: 'Mod-b', run: () => { if (!view.compositionStarted) commands.bold(); return true; } },
+      { key: 'Mod-i', run: () => { if (!view.compositionStarted) commands.italic(); return true; } },
       ...markdownKeymap, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
     ]),
     EditorView.updateListener.of(update => {
@@ -293,10 +321,12 @@ export function mountEditor() {
   });
   const setMode = (mode: string) => {
     surface.dataset.mode = mode;
+    setLiveMode(view, mode === 'live');
+    paintPreview();
     surface.querySelectorAll<HTMLButtonElement>('button[data-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
     if (mode !== 'preview') view.requestMeasure();
   };
-  if (matchMedia('(max-width: 800px)').matches) setMode('write');
+  setMode(surface.dataset.mode || 'live');
   surface.querySelectorAll<HTMLButtonElement>('button[data-mode]').forEach(button => button.addEventListener('click', () => setMode(button.dataset.mode!)));
   const focusButton = surface.querySelector<HTMLButtonElement>('[data-focus-editor]')!;
   const setFocus = (active: boolean) => {
@@ -307,7 +337,7 @@ export function mountEditor() {
   focusButton.addEventListener('click', () => setFocus(!document.body.classList.contains('editor-focused')));
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') setFocus(false);
-    if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (!event.defaultPrevented && !event.isComposing && !view.compositionStarted && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault(); form.requestSubmit();
     }
   });

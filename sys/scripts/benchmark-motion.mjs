@@ -70,7 +70,10 @@ export async function measureMotion(page, session, kind) {
     for (let index = 0; index < count; index++) {
       if (kind === 'drawers') document.querySelectorAll('[data-drawer-toggle]')[index % 3].click();
       else if (kind === 'menus') document.querySelector('.page-head .tools-menu > summary').click();
-      else if (kind === 'modes') document.querySelectorAll('button[data-mode]')[index % 3].click();
+      else if (kind === 'modes') {
+        const modes = document.querySelectorAll('button[data-mode]');
+        modes[index % modes.length].click();
+      }
       else document.querySelector('[data-focus-editor]').click();
       await new Promise(resolve => setTimeout(resolve, 65));
     }
@@ -145,6 +148,7 @@ async function main() {
         result.scenarios.menus = await measureMotion(page, session, 'menus');
         await page.goto(fixture.url + '/edit?' + new URLSearchParams({ uri: motionURI }));
         await page.waitForFunction(() => document.querySelector('button[data-mode]')?.disabled === false);
+        await page.locator('button[data-mode="split"]').click();
         await page.waitForFunction(expected => document.querySelectorAll('#preview [data-math-rendered]').length === expected, motionFormulaCount);
         await page.waitForTimeout(350);
         result.scenarios.modes = await measureMotion(page, session, 'modes');

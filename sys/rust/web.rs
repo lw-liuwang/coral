@@ -583,9 +583,22 @@ impl App {
                     }
                     meta.insert("coral_language".into(), language.into());
                 }
+                let (rendered, mut live_blocks) =
+                    markdown::render_preview(&body, &scan.documents, current.as_ref(), &meta);
+                let prefix = s("markdown")[..s("markdown").len() - body.len()]
+                    .encode_utf16()
+                    .count();
+                for block in &mut live_blocks {
+                    block.from += prefix;
+                    block.to += prefix;
+                    for cell in &mut block.cells {
+                        cell.from += prefix;
+                        cell.to += prefix;
+                    }
+                }
                 Ok(response_json(
                     200,
-                    json!({"html":markdown::render(&body,&scan.documents,current.as_ref(),&meta).html}),
+                    json!({"html":rendered.html,"live_blocks":live_blocks}),
                 ))
             }
             _ => Err(Error::new(404, "页面不存在")),

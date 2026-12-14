@@ -2,7 +2,7 @@
 
 Coral is a self-hosted knowledge base that reads and writes Markdown files directly on disk. Write in Obsidian, read and edit in the web interface, or let an AI agent search and update documents through MCP. All three use the same files.
 
-The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its CodeMirror editor provides syntax highlighting, live preview, undo/redo, and local browser drafts. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
+The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Click formatted content to edit its source. Source, split, and preview views are also available. Undo/redo and local browser drafts use the same Markdown document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
 The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.0 release notes](sys/docs/releases/3.4.0.md) for cache behavior, Windows installation, backend changes, and verification limits.
 

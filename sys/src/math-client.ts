@@ -109,6 +109,15 @@ export function renderMath(root: ParentNode = document) {
   });
 }
 
+export function stopMath(root: ParentNode) {
+  const job = jobs.get(root);
+  if (!job) return;
+  job.cancelled = true;
+  clearTimeout(job.timer);
+  active.delete(job);
+  jobs.delete(root);
+}
+
 window.addEventListener('beforeprint', () => {
   if (!runtime) return;
   for (const job of active) {

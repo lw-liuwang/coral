@@ -1089,3 +1089,70 @@ check fixed link URIs and HTTP image bytes. The refused move keeps its
 error and unchanged-disk checks. The original independent heading check
 remains. These finite cases allow removal of one duplicate model. They
 do not prove all Markdown forms, crash schedules, or every invariant.
+
+## Live Markdown source and presentation
+
+`EditorState.doc` is the only Markdown source for saves, drafts, counts,
+and version checks. The live, source, split, and preview modes share that
+document and its history. Mode and decoration changes do not change its
+text. HTML is not converted back to Markdown. A task checkbox changes the
+original `[ ]` or `[x]` marker through a text transaction with its own undo
+boundary.
+
+The Rust preview response takes block HTML from the same whole-document
+render as its complete HTML. References, heading IDs, and captions keep
+that document context. Block and cell ranges use UTF-16 positions in the
+original submitted Markdown, including any BOM and frontmatter. Preparation
+steps map their ranges back to that source. A math block range can include
+the original closing marker line and its newline. The map does not add or
+change source text.
+
+Table cells require exact boundaries through every preparation step.
+If one replacement crosses cell boundaries, or the parser infers a missing
+cell, the response omits all cell ranges for that table. Clicking the table
+then opens its whole source block. An explicit empty cell can retain an
+exact zero-length insertion point. Cell ranges omit outer ASCII spaces and
+tabs, but retain nonbreaking spaces and code. These rules avoid guessing
+an edit range from rendered text.
+
+A successful asynchronous preview can replace widgets only while its
+source and language snapshots still match the editor. A text change
+removes touched widgets but retains their mapped source ranges until the
+next response. These ranges suppress internal client decorations without
+showing the old HTML. Untouched blocks retain their mapped widgets.
+Cursor movement does not request another preview. Equal widget content
+and an unchanged reveal selection retain their existing DOM and decorations.
+Client syntax decorations stay outside server block ranges, including a
+block opened for editing. Its complete Markdown markers stay visible when
+the client and server parse CJK emphasis differently.
+
+Composition start freezes the current decorations. Text transactions map
+them until CodeMirror finishes composition. A later composition cancels
+the pending end timer. The document still accepts text transactions.
+Widget destruction cancels pending math work and removes HTML frame
+observers. Leaving split or preview mode also clears the separate preview
+DOM, so its hidden frames do not remain active.
+
+The [native preview tests](../../tests/live_preview.rs) check Unicode,
+LF and CRLF, final newlines, preparation maps, whole-document rendering
+context, exact empty cells, and whole-table fallback. Their API fixtures
+also check unchanged file bytes. The
+`inferred_missing_table_cells_keep_the_whole_table_edit_path` and
+`table_cells_that_split_one_preparation_edit_keep_a_whole_block_edit_path`
+cases check the two fallback rules. The [live Markdown tests](../../tests/live-markdown.test.ts)
+check keyboard edits, one-step task undo, stable widget DOM, cell
+replacement, exact CJK source after a block click, ordinary inline
+rendering outside the block, source edits before a new response, mode
+changes, and synthetic composition in
+`live Markdown keeps one editable source, stable widgets and undo`. The existing
+[editor properties](../../tests/editor.property.test.ts) retain source,
+counts, dirty state, formatting, undo, and redo checks.
+
+The recorded native target and targeted frontend checks passed for their
+saved source snapshots. Logs and hashes remain under workspace
+`tmp/wysiwyg-editor-20261214/`: `rust-source-freeze.json`,
+`rust-targeted-cell-fallback.log`, and `frontend-cjk-input-final/`.
+These records do not certify later combined source. The source arguments
+and finite tests are not a formal proof. They do not verify a real Windows
+Chinese IME, every editing schedule, or every historical bug. Complex
+blocks use source editing in the main CodeMirror document.

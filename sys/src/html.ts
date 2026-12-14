@@ -48,3 +48,7 @@ export function renderHtmlBlocks(root: ParentNode = document) {
     loadingFrames.observe(frame);
   });
 }
+
+export function stopHtmlBlocks(root: ParentNode) {
+  root.querySelectorAll<HTMLIFrameElement>('.html-frame').forEach(frame => loadingFrames.unobserve(frame));
+}

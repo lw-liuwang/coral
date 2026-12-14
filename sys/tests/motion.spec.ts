@@ -95,11 +95,13 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
 
     await page.getByRole('link', { name: '编辑', exact: true }).click();
     await expect(page.locator('button[data-mode]').first()).toBeEnabled();
+    await page.getByRole('button', { name: '分栏', exact: true }).click();
     await expect(page.locator('#preview [data-math-rendered]')).toHaveCount(motionFormulaCount);
     const content = await page.locator('#editor').inputValue();
     await page.evaluate(() => {
       const modes = document.querySelectorAll<HTMLButtonElement>('button[data-mode]');
-      for (let index = 0; index < 20; index++) modes[index % 3].click();
+      for (let index = 0; index < 20; index++) modes[index % modes.length].click();
+      document.querySelector<HTMLButtonElement>('[data-mode="split"]')!.click();
       const focus = document.querySelector<HTMLButtonElement>('[data-focus-editor]')!;
       for (let index = 0; index < 13; index++) focus.click();
     });
@@ -199,6 +201,7 @@ test('paragraph edits finish diagram previews without replaying frame or error f
   const created = await response.json();
   await page.goto(motionApplication.url + '/edit?' + new URLSearchParams({ uri: created.uri }));
   await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '分栏', exact: true }).click();
   const rendered = async () => {
     await expect(page.locator('#preview [data-mermaid-state="rendered"]')).toHaveCount(1);
     await expect(page.locator('#preview [data-mermaid-state="error"] .mermaid-error')).toHaveCount(1);

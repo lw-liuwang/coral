@@ -1,0 +1,143 @@
+{
+  "provenance": {
+    "source": "The TypeScript reference HTTP server. No native response supplies an expected value.",
+    "base_commit": "e02c70d",
+    "captured_utc": "2026-12-09T19:21:06.169113+00:00",
+    "capture_command": [
+      "/home/wuti/github/lw-liuwang/coral-ws/coral/sys/node_modules/.bin/tsx",
+      "/home/wuti/github/lw-liuwang/coral-ws/tmp/native-parity-frozen-oracle-20261210/capture.mts",
+      "/home/wuti/github/lw-liuwang/coral-ws/tmp/native-parity-frozen-oracle-20261210/capture/reference-output.json"
+    ],
+    "capture_cwd": "sys",
+    "evidence_workspace_directory": "tmp/native-parity-frozen-oracle-20261210/capture",
+    "raw_output_sha256": "1f7198a0439ae1819b2608c2f6f82e1773b0496719208801212b3bebfcfe939e",
+    "capture_script_sha256": "54856445cb2a6f223cb637182de43c37c5f9a2904d7433131530205b6095414c",
+    "capture_result_sha256": "2caf1be4ace03e9a3709dc66d25dcd9f6a742a244ceddf8d74c4403842faecb6",
+    "source_sha256": {
+      "docs/agent-writing-guide.md": "e72a909803e8ae447b67c4c6b9e88711e3927b9ed04c10d21eda3ded6e09c083",
+      "package-lock.json": "1c14eb194efeee9085b76b83e680d5b1c27721c72b3508261e95b8ff1060eb41",
+      "tests/reference/src/config.ts": "dca545a15ecc3a6df60208c9b51866dd3c9994e8c9e9ce6da59dbf3afe542721",
+      "tests/reference/src/content.ts": "14d8babf05fa528b25dd861ff9bbfbdbc6754ff874e1e68e77878b60a5d6427e",
+      "tests/reference/src/markdown.ts": "8de6fbfe5678aa1abddc7c8684e2916e6eac276a4e9a45fbf335b00c510d6c62",
+      "tests/reference/src/math.ts": "5bce5c984578d1f6d37f72abf349a30ddd32de70b03aedaabf7246b6382178b0",
+      "tests/reference/src/mcp-guide.ts": "9008a7d5197b2e03259328608d71c7cb516018a4a1380d55eee06d637369898f",
+      "tests/reference/src/mcp.ts": "054d9147f7d9242161c481c58359128f67e7765a3b1d8550c2c686d598362586",
+      "tests/reference/src/note-languages.ts": "c2a42fb3ceb41de693f7fe7249991881c15b24d30df002c46d1caab297da0db7",
+      "tests/reference/src/relocation-links.ts": "3c87b2dd0799133cba1d96546cbedfea817fa7645700fb3fca3be4363022ffec",
+      "tests/reference/src/search-query.ts": "52e2f40b936e7b827f0d372dc8640dbcda1819b7b8443b0d9a93d539449cc379",
+      "tests/reference/src/vault.ts": "6cb50d3f8cd41d7fec67380f3f2420ac33d8a14fae178792369fecd5d1e22fd5",
+      "tests/reference/src/views.ts": "e11a58928838d438fd9b2e91f30fe8962b57c652ba0d34bc5bfde6e255e5d8cb",
+      "tests/reference/src/web-context.ts": "c26a64b5b0cb16020b477553f373587c00e563254a122e3ac6b3c4cbaeb604fe",
+      "tests/reference/src/web.ts": "d8943a488db8e8006b0c61dcf05e075403a327f66be82302b903ddc6d54320e3"
+    },
+    "schema_contract": "Each hash covers the complete object after the original parity test normalization. It does not bind raw schema bytes.",
+    "normalization": [
+      "Keep name, inputSchema, and description. Omit tool description for create_document, create_language_version, update_document, and get_writing_guide.",
+      "For the three document writes, omit inputSchema.properties.ci_review, inputSchema.properties.ci_mode, inputSchema.definitions, and inputSchema.properties.content.description.",
+      "For get_writing_guide, omit inputSchema.properties.topic.description.",
+      "Check native create_vault.display_name separately before omitting that native-only property from the common comparison.",
+      "Check native todo tools and refresh_vaults separately. They do not occur in the common reference output."
+    ],
+    "canonicalization": "Recursively sort object keys by code point. Preserve array order. Encode JSON without added spaces and hash its UTF-8 bytes. All object keys in this capture are ASCII."
+  },
+  "fixture_sha256": {
+    "index.md": "8695e179fbb27c6bfe8f4e4df969dc3b4d6c4c2b97f3266ea5c7ea758887d801",
+    "docs/note.md": "49bd8e6e46d9053cdfa0c8bbc04e97a7d3b4571b0e63c8fa134ddf960dc83057",
+    "docs/11.md": "28decb4a4be6ec2896a43dd65eff16aad480e55277ba2c076f8f0cb7d692e85e",
+    "docs/100.md": "87e7f3e7d5420a50b1ee9f7af7732f8c84d698def571d0263b0cdae00e673b77",
+    "docs/assets/pixel.png": "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
+  },
+  "common_tools_sha256": {
+    "browse_directory": "dc85b57a878febdfb17823a8ca6aa72fecd008eb213aee598ee99af056c4e65c",
+    "create_directory": "15875e7dae1a825d4687ef113744e10b0117e0f1f55459cc9d89b4f44290fc0d",
+    "create_document": "04bd7425edbc217c0f63f63469ba2f4636fbaaeeea58f976988842be424f5c00",
+    "create_language_version": "7165a5f19f1aedcc5a33dd35cf5207386c3234ffb79d574760a10074fc4fb3b5",
+    "create_vault": "9aca387d2434cec2f607664e97207b78ec3c180bb8fd00a33cb78a5c94deaada",
+    "delete_directory": "7d73f7343dd6758957243d20d8ae5ecfe44a43745fb26bf4a48ab54155cb33ba",
+    "delete_document": "bd610a034dc5250d250b02ea2bc7072c24c7920e3fa3ee16ec9ce805f9a5ceb3",
+    "delete_vault": "fb04d951eff0ac195c0943ef39a0e1712364c3aab6b595cbf20d959156101d96",
+    "download_document": "535c16707161bcb3f9edb7e26e74fb56271b89cc7645002ecd9f77528f5afed9",
+    "get_writing_guide": "826b8fd6b61d74db357302d3db649a5749e5a04b8a763fa4e31ae3eb9b8bd13a",
+    "list_documents": "7161abebd24083456091ac8b3f0723f50933bbdd13d4c099aa5cfd5cf9a4285f",
+    "list_trash": "0c964f90723248aed3a1641a04983bae079cc065cd059a9b22ebeeec731ac5eb",
+    "list_vaults": "d20b4987b5e7e600e0605d057a51ca7c1f571631fd655ae5604e68c7b73b96c6",
+    "move_document": "419ba86eabe8ed6e6dea411fce166825c2fef70bf6c94fdc936613685e3c6b03",
+    "read_document": "791cf488ba0b0cac3b8080bceba75261ea6180bbf935765fd3b1d4953d473bcf",
+    "rename_directory": "e7d5b7594f506f01dddc126298f0d7c0261edc25b247de5757460ec7c3c9f051",
+    "rename_document": "436cc89650f06371d92be7d26bd9bee10dcc56e29dc623058cedadbae8512921",
+    "restore_trash": "6467e57da669db76d1965ea1cf8c0f7907451064c98448174877aeee65e02825",
+    "restore_vault": "a3a426356ce44cfea1d021c5be668249b9c64d33ff8376b836447f158ac4896d",
+    "search_documents": "7f26c0dbf5a216c9111ee57938b8ffc8adece1b4447ab1c958ccb54a3993c81d",
+    "update_document": "2af371ea60a53618c0c56daaabb9e1049cad5197f4c51cbc8184c4651f7ae786"
+  },
+  "read": {
+    "content": "﻿---\r\ntitle: KV Cache 容量与带宽\r\n---\r\n# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n",
+    "version": "49bd8e6e46d9053cdfa0c8bbc04e97a7d3b4571b0e63c8fa134ddf960dc83057",
+    "path": "docs/note.md",
+    "uri": "coral://vault/default/docs/note.md",
+    "total_chars": 79,
+    "headings": [
+      {
+        "title": "Note",
+        "level": 1,
+        "offset": 34,
+        "line": 4
+      }
+    ]
+  },
+  "resource": {
+    "contents": [
+      {
+        "uri": "coral://vault/default/docs/note.md",
+        "mimeType": "text/markdown",
+        "text": "﻿---\r\ntitle: KV Cache 容量与带宽\r\n---\r\n# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n"
+      }
+    ]
+  },
+  "searches": [
+    {
+      "query": "KV 带宽",
+      "results": [
+        {
+          "uri": "coral://vault/default/docs/note.md",
+          "snippet": "# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n",
+          "start_line": 4
+        }
+      ]
+    },
+    {
+      "query": "Cache",
+      "results": [
+        {
+          "uri": "coral://vault/default/docs/note.md",
+          "snippet": "# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n",
+          "start_line": 4
+        }
+      ]
+    },
+    {
+      "query": "docs/note.md",
+      "results": [
+        {
+          "uri": "coral://vault/default/docs/note.md",
+          "snippet": "# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n",
+          "start_line": 4
+        }
+      ]
+    }
+  ],
+  "download": {
+    "status": 200,
+    "base64": "77u/LS0tDQp0aXRsZTogS1YgQ2FjaGUg5a656YeP5LiO5bim5a69DQotLS0NCiMgTm90ZQ0KDQpLViDluKblrr0NCiFbcGl4ZWxdKGFzc2V0cy9waXhlbC5wbmcpDQo="
+  },
+  "edit_status": 200,
+  "stale": {
+    "content": [
+      {
+        "type": "text",
+        "text": "文档已被修改，请重新打开后再保存"
+      }
+    ],
+    "isError": true
+  }
+}

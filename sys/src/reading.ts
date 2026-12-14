@@ -15,7 +15,7 @@ export function mountReading() {
     const update = document.querySelector<HTMLElement>('[data-reading-update]');
     const topbar = document.querySelector<HTMLElement>('.topbar');
     const updateHeadingOffset = () => {
-      if (topbar) document.documentElement.style.setProperty('--reading-heading-offset', Math.ceil(topbar.getBoundingClientRect().height + 16) + 'px');
+      if (topbar) article.style.setProperty('--reading-heading-offset', Math.ceil(topbar.getBoundingClientRect().height + 16) + 'px');
     };
     updateHeadingOffset();
     if (topbar) new ResizeObserver(updateHeadingOffset).observe(topbar);
@@ -175,7 +175,7 @@ export function mountReading() {
     const index = rows.findIndex(row => row.dataset.documentUri === uri);
     rows.forEach((row, i) => {
       row.classList.toggle('is-last-read', i === index);
-      row.querySelector<HTMLElement>('.reading-marker')!.hidden = i !== index;
+      row.querySelector<HTMLElement>('.reading-marker')!.toggleAttribute('hidden', i !== index);
     });
     resume.hidden = index < 0;
     if (index < 0) return; // Renamed or deleted documents cannot leave stale resume links.

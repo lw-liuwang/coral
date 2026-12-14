@@ -65,7 +65,11 @@ pub fn save_json(root: &Path, relative: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 pub fn transfer_file(root_path: &Path, from: &str, to: &str, version: &str) -> Result<()> {
-    transfer_captured(root_path, from, to, version, |_| Ok(()))
+    transfer_captured(root_path, from, to, version, |_phase| {
+        #[cfg(test)]
+        crate::recovery_tests::apply_failure(root_path, _phase)?;
+        Ok(())
+    })
 }
 pub(crate) fn transfer_captured(
     root_path: &Path,
@@ -203,6 +207,18 @@ impl Registry {
             return Err(Error::new(409, "同名知识库位于回收站"));
         }
         let base = self.config.data_dir.join("obsdian");
+        if let Ok(entries) = fs::read_dir(self.config.data_dir.join(".coral/vault-trash")) {
+            for entry in entries {
+                let id = entry?.file_name().to_string_lossy().into_owned();
+                if let Ok(state) = self.vault_state(&id)
+                    && state["state"] == "trash"
+                    && state["source"] == "managed"
+                    && Path::new(string(&state["root"])) == base.join(&name)
+                {
+                    return Err(Error::new(409, "同名知识库位于回收站"));
+                }
+            }
+        }
         fs::create_dir_all(&base)?;
         let root = base.join(&name);
         fs::create_dir(&root).map_err(|e| {
@@ -402,9 +418,13 @@ impl Registry {
         let mut completed = vec![];
         let result = (|| {
             for (from, to, version) in moves {
+                #[cfg(test)]
+                crate::recovery_tests::apply_failure(&vault.root, "before-transfer")?;
                 transfer(from, to, version)?;
                 completed.push((from.as_str(), to.as_str(), version.as_str()));
             }
+            #[cfg(test)]
+            crate::recovery_tests::apply_failure(&vault.root, "after-transfers")?;
             for (_, to, version) in moves {
                 if digest(&internal_bytes(&vault.root, to)?) != *version {
                     return Err(Error::new(409, "操作期间文件被其他程序修改，内容已保留"));
@@ -531,9 +551,6 @@ impl Registry {
                 return Err(e);
             }
         }
-        let mut paths = vec![entry.relative.clone()];
-        paths.extend(members.iter().map(|d| d.relative.clone()));
-        self.history(&vault, &paths, &format!("删除：{}", entry.relative));
         let (_, _, version, _) = self.trash_batch(&vault.id, &id)?;
         Ok(json!({"scope":"item","vault_id":vault.id,"entry_id":id,"version":version}))
     }
@@ -645,9 +662,9 @@ impl Registry {
             .as_array()
             .map(|m| m.iter().map(|v| string(v).to_string()).collect())
             .unwrap_or_else(|| vec![string(&record["path"]).into()]);
-        for relative in paths {
-            if internal_path(&vault.root, &join(&batch, &relative))?.exists() {
-                remaining.push(relative);
+        for relative in &paths {
+            if internal_path(&vault.root, &join(&batch, relative))?.exists() {
+                remaining.push(relative.clone());
             }
         }
         let mut record = record.clone();
@@ -660,7 +677,9 @@ impl Registry {
         } else {
             let cap = open_root(&vault.root)?;
             cap.remove_file(join(&batch, ".coral-trash.json"))?;
-            remove_empty_parents(&cap, &batch, &batch);
+            for relative in &paths {
+                remove_empty_parents(&cap, parent(&join(&batch, relative)), &batch);
+            }
         }
         Ok(())
     }
@@ -718,11 +737,6 @@ impl Registry {
             remove_empty_parents(&root, parent(&join(&batch, relative)), &batch);
         }
         let _ = root.remove_dir(&batch);
-        self.history(
-            &vault,
-            &paths,
-            &format!("恢复：{}", string(&record["path"])),
-        );
         Ok(())
     }
     pub fn empty_trash(&self, filter: &str, version: &str) -> Result<()> {

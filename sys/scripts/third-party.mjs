@@ -13,7 +13,7 @@ async function licenseTexts(directory) {
   return Promise.all(files.map(async name => `${name}\n${normalize(await readFile(join(directory, name), 'utf8'))}`));
 }
 
-export async function thirdPartyNotices(cargo, rustc) {
+export async function thirdPartyNotices(cargo, rustc, target = 'x86_64-unknown-linux-musl') {
   const sections = ['Coral third-party notices\n\nThe following components are distributed in the application or used to build its browser resources.'];
   const toolchain = spawnSync(rustc, ['--print', 'sysroot'], { encoding: 'utf8', env: process.env });
   if (toolchain.error) throw toolchain.error;
@@ -36,7 +36,7 @@ export async function thirdPartyNotices(cargo, rustc) {
     const licenses = await licenseTexts(directory);
     sections.push(`${info.name} ${info.version}\nLicense: ${typeof info.license === 'string' ? info.license : JSON.stringify(info.license ?? 'See component source')}\n${licenses.join('\n\n')}`);
   }
-  const listed = spawnSync(cargo, ['metadata', '--locked', '--format-version', '1', '--filter-platform', 'x86_64-unknown-linux-musl'],
+  const listed = spawnSync(cargo, ['metadata', '--locked', '--format-version', '1', '--filter-platform', target],
     { cwd: root, encoding: 'utf8', env: process.env, maxBuffer: 16 * 1024 * 1024 });
   if (listed.error) throw listed.error;
   if (listed.status !== 0) throw new Error('Cannot enumerate Rust dependencies: ' + listed.stderr);
@@ -51,6 +51,7 @@ export async function thirdPartyNotices(cargo, rustc) {
       'include_dir_macros@0.7.4': 'include-dir-LICENSE',
       'uuid-simd@0.8.0': 'simd-LICENSE',
       'vsimd@0.8.0': 'simd-LICENSE',
+      'winapi-x86_64-pc-windows-gnu@0.4.0': 'winapi-LICENSE-MIT',
     }[`${pkg.name}@${pkg.version}`];
     if (!licenses.length && supplied) licenses.push(await readFile(join(root, 'third-party', supplied), 'utf8'));
     if (!licenses.length) throw new Error('Missing license for Rust crate: ' + pkg.name);

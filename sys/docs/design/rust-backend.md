@@ -1,6 +1,6 @@
 # Rust backend
 
-The Rust program provides HTTP, HTTP MCP, and stdio MCP. It contains the web resources and writing rules. It does not start Go, Node.js, Python, or a model service. Git is optional for commit history.
+The Rust program provides HTTP, HTTP MCP, and stdio MCP. It contains the web resources and writing rules. It does not start Go, Node.js, Python, or a model service. Coral does not run Git for note operations. It preserves existing Git data.
 
 ## Source and build
 
@@ -18,7 +18,7 @@ npm run test:properties -- --cases=200
 
 Set `CORAL_CARGO` if Cargo is not on `PATH`. Linux release builds need the `x86_64-unknown-linux-musl` Rust target. The DEB and portable archive contain a static executable. The target server needs no Rust toolchain or extra C runtime.
 
-The Go source is preserved in `tests/go-reference/`. Its checks are optional and need Go. The TypeScript reference remains in `tests/reference/`. Neither reference is a product dependency. Reference tests alone do not validate Rust.
+The backend and its native tests use Rust. The Go reference and its optional check command have been removed. No Go toolchain is required. The TypeScript reference remains in `tests/reference/` for browser code and migration checks. It is not a product dependency. Reference-only tests do not validate Rust.
 
 ## Writes and recovery
 
@@ -40,9 +40,19 @@ The review contains the final text hash and five check groups. Chinese and Engli
 
 Request headers have a 64 KiB limit and a 10-second read timeout. This timeout also applies between requests on a persistent connection. The former Go server used a separate 60-second idle timeout. HTTP shutdown allows five seconds for active requests.
 
-Parsed documents use file stamps for cache validation on Unix. On other systems, cache validation also reads and hashes the bytes. Search tokens are shared with the cached document. A replacement invalidates those tokens, including a replacement with the same size and modification time.
+Web, HTTP MCP, and stdio MCP share cached read results within one application process. The cache holds vault lists, scans, directory listings, and document text. Browser reload, MCP refresh, and Coral writes replace the cache. It does not expire with time. A request that needs an uncached vault scan still reads disk entries. Uncached directory listings still compute child-folder snapshots. No background scan runs.
+
+Reload the browser page or call MCP `refresh_vaults` to read external changes immediately. There is no extra refresh button. A page left open does not reload itself. Lists and search results can retain content from before an external edit, deletion, or permission change until the cache is replaced. Selected document reads still check the current path, read access, file type, and 16 MiB size limit. Web downloads and MCP `download_document` read current file bytes directly.
+
+Write operations use current file bytes and versions for conflict and recovery checks. After an operation returns, Coral replaces the full read cache on both success and error. New scopes from a direct `Registry::new` still read current disk state. App read scopes share the current read cache. Read-cache keys retain the requested vault and resolved path context.
+
+Below the read cache, Unix parsed documents use file identity and change times for validation. Windows reads and hashes bytes before it can reuse a parsed document. A native NTFS check restored change time and write time while changing the bytes. Windows snapshot calculations also read file bytes instead of reusing a digest from matching metadata. Native metadata still supplies size, times, and identity.
+
+Document copies share text allocations. Search tokens use a lazy cache for each cached document. The Wiki target cache retains its source body. It returns borrowed targets only when the public body uses that same allocation. A clone with replaced text gets fresh targets without changing the shared cache. A different file byte hash creates new text and new derived data.
 
 ## Performance evidence
+
+The measurements in this section describe earlier source. They predate the 10-second read cache and do not measure its effect. See [note and directory performance](performance.md) for the later saved Windows comparisons and their source limits. That guide also records the earlier native Windows comparison for the ten-second cache and its controlled expiry results. The current cache has no time limit.
 
 A local comparison used 500 synthetic notes, one HTTP client, and three alternating runs for each backend. Each case had three warm-up requests and 30 measured requests per run. Both programs ran without Git. The filesystem cache was warm. The host was WSL2 on an Intel Core Ultra 5 125H. These measurements do not cover concurrent load or all vault sizes.
 

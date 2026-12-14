@@ -15,6 +15,8 @@ pub mod vault;
 pub mod views;
 pub mod web;
 pub mod web_operations;
+#[cfg(windows)]
+mod windows_stamp;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type Result<T> = std::result::Result<T, Error>;

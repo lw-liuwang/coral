@@ -194,11 +194,6 @@ impl Registry {
                 vec![uri.to_string(), resource_uri(&vault.id, &relative)],
             ));
         }
-        self.history(
-            &vault,
-            &[source.relative.clone(), relative.clone()],
-            &format!("语言版本：{} ({language})", source.title),
-        );
         Ok(self.describe(self.document_at(&vault, &relative)?))
     }
 }
@@ -206,8 +201,14 @@ pub fn recovery_error(
     mut error: Error,
     op: &str,
     conflicts: Vec<Value>,
-    affected: Vec<String>,
+    mut affected: Vec<String>,
 ) -> Error {
+    for conflict in &conflicts {
+        let uri = conflict["uri"].as_str().unwrap().to_owned();
+        if !affected.contains(&uri) {
+            affected.push(uri);
+        }
+    }
     let partial = !conflicts.is_empty() || error.details["transfer_recovery"]["partial"] == true;
     error.message.push_str(if partial {
         "；部分更改未撤回，备份及操作记录已保留"

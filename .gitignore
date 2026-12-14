@@ -16,7 +16,5 @@
 /sys/playwright-report/
 /sys/test-results/
 
-# Rust build output and optional reference assets
+# Rust build output
 /sys/target/
-/sys/tests/go-reference/internal/assets/web/*
-!/sys/tests/go-reference/internal/assets/web/README.txt

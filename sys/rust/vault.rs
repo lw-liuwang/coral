@@ -2,6 +2,7 @@ use crate::{
     Error, Result,
     config::{Config, valid_id, valid_vault_name},
     content::*,
+    markdown::{self, Links, Rendered},
     string,
 };
 use cap_std::{
@@ -12,11 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
@@ -35,6 +36,10 @@ pub struct LanguageVersion {
     pub title: String,
     pub version: String,
 }
+struct WikiTargets {
+    body: Arc<str>,
+    targets: OnceLock<Vec<String>>,
+}
 #[derive(Clone, Serialize)]
 pub struct Document {
     pub uri: String,
@@ -45,9 +50,9 @@ pub struct Document {
     pub version: String,
     pub size_bytes: usize,
     #[serde(skip)]
-    pub raw: String,
+    pub raw: Arc<str>,
     #[serde(skip)]
-    pub body: String,
+    pub body: Arc<str>,
     #[serde(skip)]
     pub metadata: Metadata,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -66,6 +71,8 @@ pub struct Document {
     pub language_info_error: String,
     #[serde(skip)]
     pub(crate) search_index: Arc<OnceLock<crate::search::SearchIndex>>,
+    #[serde(skip)]
+    wiki_targets: Arc<WikiTargets>,
 }
 impl Document {
     pub fn public(&self) -> Value {
@@ -86,6 +93,16 @@ impl Document {
             .map(string)
             .is_some_and(valid_uuid)
     }
+    pub fn wiki_targets(&self) -> Cow<'_, [String]> {
+        if !Arc::ptr_eq(&self.body, &self.wiki_targets.body) {
+            return Cow::Owned(crate::markdown::wiki_targets(&self.body));
+        }
+        Cow::Borrowed(
+            self.wiki_targets
+                .targets
+                .get_or_init(|| crate::markdown::wiki_targets(&self.wiki_targets.body)),
+        )
+    }
 }
 #[derive(Clone)]
 pub struct Family {
@@ -96,7 +113,7 @@ pub struct Family {
 }
 impl Family {
     pub fn signature(&self) -> String {
-        let mut versions = self.versions.clone();
+        let mut versions: Vec<_> = self.versions.iter().collect();
         versions.sort_by(|a, b| a.language().cmp(b.language()));
         let mut parts = vec![json!(self.primary.uri)];
         parts.extend(
@@ -123,7 +140,6 @@ impl Family {
         d
     }
 }
-#[derive(Clone)]
 pub struct Scan {
     pub documents: Vec<Document>,
     pub directories: Vec<String>,
@@ -131,15 +147,16 @@ pub struct Scan {
     pub groups: HashMap<String, Family>,
 }
 impl Scan {
+    pub(crate) fn primary_documents(&self) -> impl Iterator<Item = &Document> {
+        self.documents.iter().filter(|d| {
+            self.groups
+                .get(&d.uri)
+                .is_some_and(|f| f.primary.uri == d.uri)
+        })
+    }
     pub fn notes(&self) -> Vec<Document> {
-        self.documents
-            .iter()
-            .filter_map(|d| {
-                self.groups
-                    .get(&d.uri)
-                    .filter(|f| f.primary.uri == d.uri)
-                    .map(|f| f.describe(d.clone()))
-            })
+        self.primary_documents()
+            .map(|d| self.groups[&d.uri].describe(d.clone()))
             .collect()
     }
 }
@@ -152,6 +169,7 @@ pub struct Folder {
     pub file_count: usize,
     pub document_count: usize,
 }
+#[derive(Clone)]
 pub struct Browse {
     pub documents: Vec<Document>,
     pub directories: Vec<Folder>,
@@ -174,6 +192,16 @@ struct Stamp {
     modified: Option<SystemTime>,
     identity: Vec<u64>,
 }
+#[cfg(windows)]
+impl From<crate::windows_stamp::EntryStamp> for Stamp {
+    fn from(current: crate::windows_stamp::EntryStamp) -> Self {
+        Self {
+            size: current.size,
+            modified: current.modified,
+            identity: current.identity,
+        }
+    }
+}
 fn stamp(metadata: &fs::Metadata) -> Stamp {
     #[cfg(unix)]
     let identity = {
@@ -193,15 +221,51 @@ fn stamp(metadata: &fs::Metadata) -> Stamp {
         identity,
     }
 }
+fn file_stamp(path: &Path) -> Result<Stamp> {
+    #[cfg(windows)]
+    if let Some(current) = crate::windows_stamp::file_stamp(path) {
+        return Ok(current.into());
+    }
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() {
+        return Err(Error::new(404, "文档不存在"));
+    }
+    Ok(stamp(&info))
+}
+fn opened_file_stamp(file: &fs::File) -> Result<Stamp> {
+    #[cfg(windows)]
+    if let Some(current) = crate::windows_stamp::opened_file_stamp(file) {
+        return Ok(current.into());
+    }
+    Ok(stamp(&file.metadata()?))
+}
 #[derive(Clone)]
 struct CachedDocument {
     stamp: Stamp,
     document: Document,
 }
+struct CachedDigest {
+    stamp: Stamp,
+    hash: String,
+}
+#[derive(Default)]
+struct ReadCache {
+    vaults: Option<Vec<Vault>>,
+    scans: HashMap<(String, PathBuf), Arc<Scan>>,
+    browses: HashMap<(String, PathBuf, String), Browse>,
+    documents: HashMap<(String, PathBuf), Document>,
+    renderings: HashMap<String, CachedRendering>,
+}
+struct CachedRendering {
+    scan: Arc<Scan>,
+    rendered: Rendered,
+}
 pub struct Registry {
     pub config: Arc<Config>,
-    cache: Arc<Mutex<HashMap<PathBuf, CachedDocument>>>,
-    scans: Option<Mutex<HashMap<String, Scan>>>,
+    cache: Arc<Mutex<HashMap<(String, PathBuf), CachedDocument>>>,
+    digests: Arc<Mutex<HashMap<(PathBuf, PathBuf), CachedDigest>>>,
+    scans: Option<Mutex<HashMap<String, Arc<Scan>>>>,
+    reads: Option<Arc<Mutex<ReadCache>>>,
 }
 impl Registry {
     pub fn new(config: Config) -> Result<Self> {
@@ -217,17 +281,56 @@ impl Registry {
         Ok(Self {
             config: Arc::new(config),
             cache: Arc::new(Mutex::new(HashMap::new())),
+            digests: Arc::new(Mutex::new(HashMap::new())),
             scans: None,
+            reads: None,
         })
     }
     pub fn scoped(&self, read_only: bool) -> Self {
         Self {
             config: self.config.clone(),
             cache: self.cache.clone(),
+            digests: self.digests.clone(),
             scans: read_only.then(|| Mutex::new(HashMap::new())),
+            reads: if read_only { self.reads.clone() } else { None },
         }
     }
+    pub(crate) fn cached_reads(&self) -> Self {
+        let mut registry = self.scoped(true);
+        registry.reads = Some(Arc::new(Mutex::new(ReadCache::default())));
+        registry
+    }
+    pub(crate) fn render_document(
+        &self,
+        scan: &Arc<Scan>,
+        document: &Document,
+        links: &Links<'_>,
+    ) -> Rendered {
+        if let Some(reads) = &self.reads
+            && let Some(cached) = reads.lock().unwrap().renderings.get(&document.uri)
+            && Arc::ptr_eq(&cached.scan, scan)
+        {
+            return cached.rendered.clone();
+        }
+        let rendered =
+            markdown::render_with_links(&document.body, links, Some(document), &document.metadata);
+        if let Some(reads) = &self.reads {
+            reads.lock().unwrap().renderings.insert(
+                document.uri.clone(),
+                CachedRendering {
+                    scan: scan.clone(),
+                    rendered: rendered.clone(),
+                },
+            );
+        }
+        rendered
+    }
     pub fn vaults(&self) -> Result<Vec<Vault>> {
+        if let Some(reads) = &self.reads
+            && let Some(vaults) = &reads.lock().unwrap().vaults
+        {
+            return Ok(vaults.clone());
+        }
         let root = self.config.data_dir.join("obsdian");
         let mut list = vec![];
         let mut seen = HashSet::new();
@@ -296,6 +399,10 @@ impl Registry {
                 }
             }
         }
+        if let Some(reads) = &self.reads {
+            let mut reads = reads.lock().unwrap();
+            return Ok(reads.vaults.get_or_insert(list).clone());
+        }
         Ok(list)
     }
     pub fn vault(&self, id: &str) -> Result<Vault> {
@@ -318,36 +425,87 @@ impl Registry {
             return Err(Error::new(404, "仅支持 Markdown 文档"));
         }
         let target = secure_path(&vault.root, relative, true)?;
-        let before = fs::metadata(&target)?;
-        if !before.is_file() {
-            return Err(Error::new(404, "文档不存在"));
-        }
-        self.load_document(vault, relative, target, &before)
+        let current = file_stamp(&target)?;
+        self.load_document(vault, relative, target, current)
     }
     fn load_document(
         &self,
         vault: &Vault,
         relative: &str,
         target: PathBuf,
-        before: &fs::Metadata,
+        current: Stamp,
     ) -> Result<Document> {
-        let current = stamp(before);
-        let bytes = if cfg!(unix) {
+        let Some(reads) = &self.reads else {
+            return self.load_current_document(vault, relative, target, current);
+        };
+        let key = (vault.id.clone(), target.clone());
+        let cached = reads
+            .lock()
+            .unwrap()
+            .documents
+            .get(&key)
+            .filter(|document| document.relative == relative)
+            .cloned();
+        if let Some(document) = cached {
+            secure_path(&vault.root, relative, true)?;
+            let file = open_root(&vault.root)?
+                .open(relative)
+                .map_err(|_| Error::new(404, "无法读取文档"))?;
+            let info = file.metadata()?;
+            if !info.is_file() {
+                return Err(Error::new(404, "文档不存在"));
+            }
+            if info.len() > MAX_FILE_BYTES as u64 {
+                return Err(Error::new(413, "文档超过 16 MiB 大小限制"));
+            }
+            return Ok(document);
+        }
+        let document = self.load_current_document(vault, relative, target, current)?;
+        let mut reads = reads.lock().unwrap();
+        if let Some(cached) = reads.documents.get(&key)
+            && cached.relative == relative
+        {
+            return Ok(cached.clone());
+        }
+        reads.documents.insert(key, document.clone());
+        Ok(document)
+    }
+    fn load_current_document(
+        &self,
+        vault: &Vault,
+        relative: &str,
+        target: PathBuf,
+        current: Stamp,
+    ) -> Result<Document> {
+        let read = || -> Result<(Vec<u8>, bool)> {
+            secure_path(&vault.root, relative, true)?;
+            let mut file = open_root(&vault.root)?
+                .open(relative)
+                .map_err(|_| Error::new(404, "无法读取文档"))?
+                .into_std();
+            let before = opened_file_stamp(&file)?;
+            let bytes = read_opened_bytes(&mut file)?;
+            let after = opened_file_stamp(&file)?;
+            Ok((bytes, before == current && after == current))
+        };
+        let loaded = if cfg!(not(windows)) && !current.identity.is_empty() {
             None
         } else {
-            Some(read_bytes(&vault.root, relative)?)
+            Some(read()?)
         };
-        if let Some(cached) = self.cache.lock().unwrap().get(&target).filter(|c| {
-            c.stamp == current
-                && bytes
+        let key = (vault.id.clone(), target);
+        if let Some(cached) = self.cache.lock().unwrap().get(&key).filter(|c| {
+            c.document.relative == relative
+                && c.stamp == current
+                && loaded
                     .as_ref()
-                    .is_none_or(|bytes| digest(bytes) == c.document.version)
+                    .is_none_or(|(bytes, _)| digest(bytes) == c.document.version)
         }) {
             return Ok(cached.document.clone());
         }
-        let bytes = match bytes {
-            Some(bytes) => bytes,
-            None => read_bytes(&vault.root, relative)?,
+        let (bytes, cacheable) = match loaded {
+            Some(loaded) => loaded,
+            None => read()?,
         };
         let raw = String::from_utf8(bytes)
             .map_err(|_| Error::new(400, "文档不是 UTF-8 编码，请下载原始文件"))?;
@@ -360,6 +518,7 @@ impl Registry {
             ),
         };
         let title = title_for(&metadata, stem(filename(relative)));
+        let body: Arc<str> = body.into();
         let d = Document {
             uri: resource_uri(&vault.id, relative),
             vault_id: vault.id.clone(),
@@ -367,8 +526,8 @@ impl Registry {
             title,
             version: digest(raw.as_bytes()),
             size_bytes: raw.len(),
-            raw,
-            body,
+            raw: raw.into(),
+            body: body.clone(),
             metadata,
             warning,
             note_uri: String::new(),
@@ -378,23 +537,35 @@ impl Registry {
             language_info_incomplete: false,
             language_info_error: String::new(),
             search_index: Arc::new(OnceLock::new()),
+            wiki_targets: Arc::new(WikiTargets {
+                body,
+                targets: OnceLock::new(),
+            }),
         };
-        self.cache.lock().unwrap().insert(
-            target,
-            CachedDocument {
-                stamp: current,
-                document: d.clone(),
-            },
-        );
+        if cacheable {
+            self.cache.lock().unwrap().insert(
+                key,
+                CachedDocument {
+                    stamp: current,
+                    document: d.clone(),
+                },
+            );
+        }
         Ok(d)
     }
-    pub fn scan(&self, id: &str) -> Result<Scan> {
+    pub fn scan(&self, id: &str) -> Result<Arc<Scan>> {
+        let vault = self.vault(id)?;
+        let key = (id.to_string(), secure_path(&vault.root, "", true)?);
+        if let Some(reads) = &self.reads
+            && let Some(scan) = reads.lock().unwrap().scans.get(&key)
+        {
+            return Ok(scan.clone());
+        }
         if let Some(scans) = &self.scans
             && let Some(scan) = scans.lock().unwrap().get(id)
         {
             return Ok(scan.clone());
         }
-        let vault = self.vault(id)?;
         let mut scan = Scan {
             documents: vec![],
             directories: vec![String::new()],
@@ -402,16 +573,19 @@ impl Registry {
             groups: HashMap::new(),
         };
         self.scan_dir(&vault, "", &mut scan)?;
-        scan.documents.sort_by(|a, b| {
-            if parent(&a.relative) == parent(&b.relative)
-                && is_index(&a.relative) != is_index(&b.relative)
-            {
-                is_index(&b.relative).cmp(&is_index(&a.relative))
-            } else {
-                natural_cmp(&a.relative, &b.relative)
-            }
-        });
+        scan.documents
+            .sort_by(|a, b| document_cmp(&a.relative, &b.relative));
         scan.groups = group_notes(&scan.documents);
+        let scan = Arc::new(scan);
+        if let Some(reads) = &self.reads {
+            return Ok(reads
+                .lock()
+                .unwrap()
+                .scans
+                .entry(key)
+                .or_insert(scan)
+                .clone());
+        }
         if let Some(scans) = &self.scans {
             scans.lock().unwrap().insert(id.into(), scan.clone());
         }
@@ -419,25 +593,60 @@ impl Registry {
     }
     fn scan_dir(&self, vault: &Vault, relative: &str, scan: &mut Scan) -> Result<()> {
         let base = secure_path(&vault.root, relative, true)?;
-        let root = open_root(&vault.root)?;
+        let directory_error = |_| Error::new(404, "无法读取知识库目录");
+        let root = open_root(&vault.root).map_err(directory_error)?;
         let directory = if relative.is_empty() {
             root
         } else {
-            root.open_dir(relative)?
+            root.open_dir(relative).map_err(directory_error)?
         };
-        let mut entries = directory.entries()?.collect::<std::io::Result<Vec<_>>>()?;
+        let mut entries = directory
+            .entries()
+            .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
+            .map_err(directory_error)?;
         entries.sort_by(|a, b| {
             natural_cmp(
                 &a.file_name().to_string_lossy(),
                 &b.file_name().to_string_lossy(),
             )
         });
+        if !relative.is_empty() || cfg!(not(windows)) {
+            return self.scan_entries(vault, relative, &base, &entries, scan);
+        }
+        for partial in ordered_chunks(&entries, |entries| {
+            let mut partial = Scan {
+                documents: vec![],
+                directories: vec![],
+                skipped: 0,
+                groups: HashMap::new(),
+            };
+            self.scan_entries(vault, relative, &base, entries, &mut partial)?;
+            Ok(partial)
+        })? {
+            scan.documents.extend(partial.documents);
+            scan.directories.extend(partial.directories);
+            scan.skipped += partial.skipped;
+        }
+        Ok(())
+    }
+    fn scan_entries(
+        &self,
+        vault: &Vault,
+        relative: &str,
+        base: &Path,
+        entries: &[cap_std::fs::DirEntry],
+        scan: &mut Scan,
+    ) -> Result<()> {
         for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e.file_name();
             let kind = e.file_type()?;
-            if name.starts_with('.') || kind.is_symlink() {
+            if name.to_string_lossy().starts_with('.') || kind.is_symlink() {
                 continue;
             }
+            let Ok(name) = name.into_string() else {
+                scan.skipped += 1;
+                continue;
+            };
             let rel = join(relative, &name);
             if kind.is_dir() {
                 scan.directories.push(rel.clone());
@@ -446,11 +655,8 @@ impl Registry {
                 let document = (|| {
                     safe_parts(&rel, false)?;
                     let target = base.join(&name);
-                    let info = fs::symlink_metadata(&target)?;
-                    if !info.is_file() {
-                        return Err(Error::new(404, "文档不存在"));
-                    }
-                    self.load_document(vault, &rel, target, &info)
+                    let current = file_stamp(&target)?;
+                    self.load_document(vault, &rel, target, current)
                 })();
                 match document {
                     Ok(d) => scan.documents.push(d),
@@ -462,7 +668,7 @@ impl Registry {
     }
     pub fn family(&self, uri: &str) -> Result<Family> {
         let d = self.document(uri)?;
-        let groups = if d.grouped() {
+        let family = if d.grouped() {
             let scan = self.scan(&d.vault_id)?;
             if scan.skipped > 0 {
                 return Err(Error::new(
@@ -470,14 +676,11 @@ impl Registry {
                     "部分笔记无法读取，不能确认完整的语言版本关联，请修复后重试",
                 ));
             }
-            scan.groups
+            scan.groups.get(&d.uri).cloned()
         } else {
-            group_notes(std::slice::from_ref(&d))
-        };
-        let family = groups
-            .get(&d.uri)
-            .cloned()
-            .ok_or_else(|| Error::new(409, "读取期间笔记位置发生变化，请重新打开"))?;
+            group_notes(std::slice::from_ref(&d)).remove(&d.uri)
+        }
+        .ok_or_else(|| Error::new(409, "读取期间笔记位置发生变化，请重新打开"))?;
         if family
             .versions
             .iter()
@@ -571,7 +774,7 @@ impl Registry {
             let mut value = json!({"id":vault.id,"name":vault.name,"description":vault.description,"uri":resource_uri(&vault.id,""),"version":json_digest(&vault),"external":self.config.vaults.contains_key(&vault.id),"available":false,"document_count":0,"skipped_documents":0});
             if let Ok(scan) = self.scan(&vault.id) {
                 value["available"] = true.into();
-                value["document_count"] = scan.notes().len().into();
+                value["document_count"] = scan.primary_documents().count().into();
                 value["skipped_documents"] = scan.skipped.into();
             }
             out.push(value);
@@ -588,15 +791,18 @@ impl Registry {
         safe_parts(dir, true)?;
         page_limit(limit)?;
         let scan = self.scan(id)?;
+        let prefix = format!("{dir}/");
         let notes: Vec<_> = scan
-            .notes()
-            .into_iter()
-            .filter(|d| dir.is_empty() || d.relative.starts_with(&format!("{dir}/")))
-            .map(|d| d.public())
+            .primary_documents()
+            .filter(|d| dir.is_empty() || d.relative.starts_with(&prefix))
             .collect();
         let (start, end, next) = page_bounds(notes.len(), cursor, limit);
+        let documents: Vec<_> = notes[start..end]
+            .iter()
+            .map(|d| scan.groups[&d.uri].describe((*d).clone()).public())
+            .collect();
         Ok(
-            json!({"vault_uri":resource_uri(id,""),"documents":notes[start..end],"total":notes.len(),"skipped_documents":scan.skipped,"next_cursor":next}),
+            json!({"vault_uri":resource_uri(id,""),"documents":documents,"total":notes.len(),"skipped_documents":scan.skipped,"next_cursor":next}),
         )
     }
     pub fn browse(&self, id: &str, relative: &str) -> Result<Browse> {
@@ -605,18 +811,39 @@ impl Registry {
         if !path.is_dir() {
             return Err(Error::new(404, "目录不存在"));
         }
+        let root = open_root(&vault.root)?;
+        if !relative.is_empty() {
+            root.open_dir(relative)?;
+        }
+        let key = (id.to_string(), path.clone(), relative.to_string());
+        if let Some(reads) = &self.reads
+            && let Some(browse) = reads.lock().unwrap().browses.get(&key)
+        {
+            return Ok(browse.clone());
+        }
         let scan = self.scan(id)?;
-        let notes = scan.notes();
-        let mut directories = vec![];
-        for entry in fs::read_dir(&path)? {
-            let e = entry?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !name.starts_with('.') && e.file_type()?.is_dir() {
+        let notes: Vec<_> = scan.primary_documents().collect();
+        let entries: Vec<Result<_>> = fs::read_dir(&path)?
+            .map(|entry| entry.map_err(Error::from))
+            .collect();
+        let describe_directories = |entries: &[Result<fs::DirEntry>]| -> Result<Vec<Folder>> {
+            let mut directories = vec![];
+            for entry in entries {
+                let entry = entry.as_ref().map_err(Clone::clone)?;
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if name.starts_with('.') || !entry.file_type()?.is_dir() {
+                    continue;
+                }
                 let rel = join(relative, &name);
-                let (version, count) = snapshot(&vault.root, &rel)?;
+                let (version, count) = snapshot_with(&vault.root, &rel, |relative, current| {
+                    self.cached_digest(&vault.root, &root, relative, current)
+                })?;
+                let prefix = format!("{rel}/");
                 let document_count = notes
                     .iter()
-                    .filter(|d| d.relative.starts_with(&format!("{rel}/")))
+                    .filter(|d| d.relative.starts_with(&prefix))
                     .count();
                 directories.push(Folder {
                     name,
@@ -627,18 +854,69 @@ impl Registry {
                     document_count,
                 });
             }
-        }
+            Ok(directories)
+        };
+        let mut directories = ordered_chunks(&entries, describe_directories)?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         directories.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-        Ok(Browse {
+        let browse = Browse {
             documents: notes
                 .iter()
                 .filter(|d| parent(&d.relative) == relative)
-                .cloned()
+                .map(|d| scan.groups[&d.uri].describe((*d).clone()))
                 .collect(),
             directories,
             total: notes.len(),
             skipped: scan.skipped,
-        })
+        };
+        if let Some(reads) = &self.reads {
+            return Ok(reads
+                .lock()
+                .unwrap()
+                .browses
+                .entry(key)
+                .or_insert(browse)
+                .clone());
+        }
+        Ok(browse)
+    }
+    fn cached_digest(
+        &self,
+        root_path: &Path,
+        root: &Dir,
+        relative: &str,
+        current: &Stamp,
+    ) -> Result<String> {
+        crate::trash::internal_path(root_path, relative)?;
+        let path = root_path.join(relative);
+        let key = (root_path.to_path_buf(), path);
+        if cfg!(not(windows))
+            && !current.identity.is_empty()
+            && let Some(cached) = self
+                .digests
+                .lock()
+                .unwrap()
+                .get(&key)
+                .filter(|cached| cached.stamp == *current)
+        {
+            return Ok(cached.hash.clone());
+        }
+        let mut file = root.open(relative)?.into_std();
+        let before = opened_file_stamp(&file)?;
+        let hash = file_digest(&mut file)?;
+        let after = opened_file_stamp(&file)?;
+        if cfg!(not(windows)) && !after.identity.is_empty() && before == after {
+            self.digests.lock().unwrap().insert(
+                key,
+                CachedDigest {
+                    stamp: after,
+                    hash: hash.clone(),
+                },
+            );
+        }
+        Ok(hash)
     }
     pub fn entry(&self, uri: &str) -> Result<Entry> {
         let (id, rel) = parse_uri(uri)?;
@@ -728,11 +1006,6 @@ impl Registry {
             let relative = join(directory, &name);
             match write_exclusive(&vault.root, &relative, &bytes) {
                 Ok(()) => {
-                    self.history(
-                        &vault,
-                        std::slice::from_ref(&relative),
-                        &format!("页面：新建 {title}"),
-                    );
                     return self.document_at(&vault, &relative);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -773,67 +1046,7 @@ impl Registry {
         meta.insert("updated".into(), today().into());
         let vault = self.vault(&old.vault_id)?;
         self.replace_bytes(&vault, &old.relative, &serialize(&meta, &body)?, version)?;
-        self.history(
-            &vault,
-            std::slice::from_ref(&old.relative),
-            &format!("页面：编辑 {}", old.title),
-        );
         Ok(self.describe(self.document(uri)?))
-    }
-    pub fn history(&self, vault: &Vault, paths: &[String], message: &str) {
-        let git = |args: &[String]| -> bool {
-            let Ok(mut child) = Command::new("git")
-                .args(["-c", "user.name=coral", "-c", "user.email=coral@local"])
-                .args(args)
-                .current_dir(&vault.root)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
-                return false;
-            };
-            let start = std::time::Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => return status.success(),
-                    Ok(None) if start.elapsed().as_secs() < 5 => {
-                        std::thread::sleep(std::time::Duration::from_millis(25))
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return false;
-                    }
-                }
-            }
-        };
-        if !vault.root.join(".git").exists() {
-            if !git(&["init".into(), "-q".into()]) {
-                return;
-            }
-            let _ = write_exclusive(
-                &vault.root,
-                ".gitignore",
-                b"*.tmp\n.trash/\n.coral-backups/\n.obsidian/workspace*.json\n",
-            );
-        }
-        let mut add = vec!["add".into(), "-A".into(), "--".into()];
-        add.extend_from_slice(paths);
-        if !git(&add) {
-            return;
-        }
-        let mut commit = vec![
-            "commit".into(),
-            "-q".into(),
-            "--only".into(),
-            "--author".into(),
-            "coral-user <coral-user@coral>".into(),
-            "-m".into(),
-            message.into(),
-            "--".into(),
-        ];
-        commit.extend_from_slice(paths);
-        git(&commit);
     }
     pub fn download(&self, uri: &str) -> Result<(Vec<u8>, Value)> {
         let (id, rel) = parse_uri(uri)?;
@@ -844,6 +1057,37 @@ impl Registry {
         let value = json!({"uri":resource_uri(&id,&rel),"vault_id":id,"filename":filename(&rel),"mime_type":"text/markdown","size_bytes":bytes.len(),"version":digest(&bytes)});
         Ok((bytes, value))
     }
+}
+fn ordered_chunks<T: Sync, R: Send>(
+    entries: &[T],
+    operation: impl Fn(&[T]) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+        .min(entries.len());
+    if workers < 2 {
+        return Ok(vec![operation(entries)?]);
+    }
+    std::thread::scope(|scope| {
+        let operation = &operation;
+        let tasks: Vec<_> = entries
+            .chunks(entries.len().div_ceil(workers))
+            .map(|chunk| {
+                (
+                    chunk,
+                    std::thread::Builder::new().spawn_scoped(scope, move || operation(chunk)),
+                )
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .map(|(chunk, task)| match task {
+                Ok(task) => task.join().unwrap(),
+                Err(_) => operation(chunk),
+            })
+            .collect()
+    })
 }
 pub fn open_root(root: &Path) -> std::io::Result<Dir> {
     Dir::open_ambient_dir(root, ambient_authority())
@@ -872,9 +1116,13 @@ pub fn secure_path(root: &Path, relative: &str, must_exist: bool) -> Result<Path
 }
 pub fn read_bytes(root: &Path, relative: &str) -> Result<Vec<u8>> {
     secure_path(root, relative, true)?;
-    let file = open_root(root)?
+    let mut file = open_root(root)?
         .open(relative)
-        .map_err(|_| Error::new(404, "无法读取文档"))?;
+        .map_err(|_| Error::new(404, "无法读取文档"))?
+        .into_std();
+    read_opened_bytes(&mut file)
+}
+fn read_opened_bytes(file: &mut fs::File) -> Result<Vec<u8>> {
     let info = file.metadata()?;
     if !info.is_file() {
         return Err(Error::new(404, "文档不存在"));
@@ -929,7 +1177,9 @@ pub fn collision(root: &Path, directory: &str, name: &str, except: &str) -> Resu
     };
     let pattern = regex::Regex::new(&format!("(?i)^{}$", regex::escape(name))).unwrap();
     for e in dir.entries()? {
-        let n = e?.file_name().to_string_lossy().into_owned();
+        let Ok(n) = e?.file_name().into_string() else {
+            continue;
+        };
         if n != except && pattern.is_match(&n) {
             return Ok(true);
         }
@@ -1046,48 +1296,87 @@ pub fn page_bounds(total: usize, cursor: usize, limit: usize) -> (usize, usize, 
     (start, end, (end < total).then_some(end))
 }
 pub fn snapshot(root: &Path, relative: &str) -> Result<(String, usize)> {
-    fn walk(root: &Path, rel: &str, parts: &mut Vec<Value>, count: &mut usize) -> Result<()> {
+    snapshot_with(root, relative, |relative, _| {
+        crate::trash::internal_path(root, relative)?;
+        file_digest(open_root(root)?.open(relative)?)
+    })
+}
+fn file_digest(mut file: impl Read) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let size = file.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        hash.update(&buffer[..size]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn snapshot_with(
+    root: &Path,
+    relative: &str,
+    mut file_hash: impl FnMut(&str, &Stamp) -> Result<String>,
+) -> Result<(String, usize)> {
+    fn walk(
+        root: &Path,
+        rel: &Path,
+        label: Option<&str>,
+        parts: &mut Vec<Value>,
+        count: &mut usize,
+        file_hash: &mut impl FnMut(&str, &Stamp) -> Result<String>,
+    ) -> Result<()> {
         let path = root.join(rel);
-        let info = fs::symlink_metadata(&path)?;
-        let kind = if info.is_dir() {
-            "directory"
-        } else if info.file_type().is_symlink() {
-            "symlink"
-        } else {
-            "file"
-        };
-        let hash = if info.is_file() {
-            crate::trash::internal_path(root, rel)?;
-            let mut file = open_root(root)?.open(rel)?;
-            let mut hash = Sha256::new();
-            let mut buffer = [0; 64 * 1024];
-            loop {
-                let size = file.read(&mut buffer)?;
-                if size == 0 {
-                    break;
-                }
-                hash.update(&buffer[..size]);
+        #[cfg(windows)]
+        let direct = crate::windows_stamp::file_stamp(&path)
+            .map(|current| ("file", true, Stamp::from(current)));
+        #[cfg(not(windows))]
+        let direct: Option<(&str, bool, Stamp)> = None;
+        let (kind, is_file, current) = match direct {
+            Some(current) => current,
+            None => {
+                let info = fs::symlink_metadata(&path)?;
+                let kind = if info.is_dir() {
+                    "directory"
+                } else if info.file_type().is_symlink() {
+                    "symlink"
+                } else {
+                    "file"
+                };
+                (kind, info.is_file(), stamp(&info))
             }
-            format!("{:x}", hash.finalize())
+        };
+        let hash = if is_file {
+            match label {
+                Some(label) => file_hash(label, &current)?,
+                None => file_digest(open_root(root)?.open(rel)?)?,
+            }
         } else {
             String::new()
         };
-        let modified = info
-            .modified()
-            .ok()
+        let modified = current
+            .modified
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map(|t| t.as_nanos().to_string())
             .unwrap_or_default();
-        parts.push(json!([rel, kind, info.len(), modified, hash]));
-        if info.is_dir() {
+        let name = label.map_or_else(
+            || json!({"path_bytes": rel.as_os_str().as_encoded_bytes()}),
+            |label| json!(label),
+        );
+        parts.push(json!([name, kind, current.size, modified, hash]));
+        if kind == "directory" {
             let mut entries = fs::read_dir(&path)?.collect::<std::io::Result<Vec<_>>>()?;
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
+                let name = e.file_name();
+                let label = label.and_then(|parent| name.to_str().map(|name| join(parent, name)));
                 walk(
                     root,
-                    &join(rel, &e.file_name().to_string_lossy()),
+                    &rel.join(name),
+                    label.as_deref(),
                     parts,
                     count,
+                    file_hash,
                 )?;
             }
         } else {
@@ -1097,7 +1386,14 @@ pub fn snapshot(root: &Path, relative: &str) -> Result<(String, usize)> {
     }
     let mut parts = vec![];
     let mut count = 0;
-    walk(root, relative, &mut parts, &mut count)?;
+    walk(
+        root,
+        Path::new(relative),
+        Some(relative),
+        &mut parts,
+        &mut count,
+        &mut file_hash,
+    )?;
     Ok((json_digest(&parts), count))
 }
 
@@ -1129,10 +1425,16 @@ pub fn replace_file_bytes(
     write_exclusive(root_path, &temporary, bytes)?;
     let result = (|| {
         root.set_permissions(&temporary, root.metadata(relative)?.permissions())?;
+        #[cfg(test)]
+        crate::recovery_tests::apply_failure(root_path, "before-file-replace")?;
         if digest(&read_bytes(root_path, relative)?) != version {
             return Err(Error::new(409, "文档已被修改，请重新打开后再保存"));
         }
+        #[cfg(test)]
+        crate::recovery_tests::apply_failure(root_path, "before-file-backup")?;
         root.rename(relative, &root, &backup)?;
+        #[cfg(test)]
+        crate::recovery_tests::apply_failure(root_path, "after-file-backup")?;
         let mut captured = vec![];
         root.open(&backup)?.read_to_end(&mut captured)?;
         if digest(&captured) != version {
@@ -1152,3 +1454,7 @@ pub fn replace_file_bytes(
     let _ = root.remove_file(&temporary);
     result
 }
+
+#[cfg(test)]
+#[path = "vault_cache_tests.rs"]
+mod cache_tests;

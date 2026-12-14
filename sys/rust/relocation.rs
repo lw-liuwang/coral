@@ -13,18 +13,22 @@ use pulldown_cmark::{Event, LinkType, Parser, Tag};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fs,
     io::Read,
     path::Path,
     sync::LazyLock,
 };
+#[cfg(test)]
+#[path = "relocation_http_tests.rs"]
+mod http_tests;
 
 pub struct Destination {
     pub start: usize,
     pub end: usize,
     pub target: String,
     pub kind: &'static str,
+    pub located: bool,
 }
 fn scan_destination(raw: &str, mut start: usize) -> Option<(usize, usize)> {
     let bytes = raw.as_bytes();
@@ -60,6 +64,19 @@ fn scan_destination(raw: &str, mut start: usize) -> Option<(usize, usize)> {
     }
     (i > start).then_some((start, i))
 }
+fn source_fragment<'a>(source: &'a str, fragment: &'a str) -> &'a str {
+    for (start, _) in source.match_indices('#') {
+        let candidate = &source[start..];
+        if candidate == fragment {
+            return candidate;
+        }
+        let link = format!("[link](<{candidate}>)");
+        if Parser::new(&link).any(|event| matches!(event, Event::Start(Tag::Link { dest_url, .. }) if dest_url.as_ref() == fragment)) {
+            return candidate;
+        }
+    }
+    fragment
+}
 pub fn source_destinations(raw: &str) -> Vec<Destination> {
     static WIKI: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]|\r\n]+)(?:\|[^\]\r\n]*)?\]\]").unwrap());
@@ -71,8 +88,9 @@ pub fn source_destinations(raw: &str) -> Vec<Destination> {
     });
     let mask = protected_source(raw);
     let mut out = vec![];
+    let mut unlocated = vec![];
     let mut occupied = HashSet::new();
-    let mut used = HashMap::new();
+    let mut used: BTreeMap<usize, (usize, String, bool)> = BTreeMap::new();
     for caps in WIKI.captures_iter(raw) {
         let full = caps.get(0).unwrap();
         if mask[full.start()] {
@@ -90,10 +108,12 @@ pub fn source_destinations(raw: &str) -> Vec<Destination> {
             } else {
                 "wiki-image"
             },
+            located: true,
         });
         occupied.extend(full.start()..full.end());
     }
-    for (event, range) in Parser::new(raw).into_offset_iter() {
+    let mut parser = Parser::new(raw).into_offset_iter();
+    while let Some((event, range)) = parser.next() {
         let (link_type, target, id, image) = match event {
             Event::Start(Tag::Link {
                 link_type,
@@ -116,14 +136,11 @@ pub fn source_destinations(raw: &str) -> Vec<Destination> {
             link_type,
             LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
         ) {
-            used.entry(
-                id.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_uppercase(),
-            )
-            .and_modify(|v: &mut bool| *v |= image)
-            .or_insert(image);
+            if let Some(definition) = parser.reference_definitions().get(&id) {
+                used.entry(definition.span.start)
+                    .and_modify(|entry| entry.2 |= image)
+                    .or_insert((definition.span.end, target.into_string(), image));
+            }
             continue;
         }
         if matches!(link_type, LinkType::Autolink) {
@@ -132,6 +149,7 @@ pub fn source_destinations(raw: &str) -> Vec<Destination> {
                 end: range.end - 1,
                 target: target.into_string(),
                 kind: "link",
+                located: true,
             });
             continue;
         }
@@ -167,43 +185,62 @@ pub fn source_destinations(raw: &str) -> Vec<Destination> {
                 end,
                 target: target.into_string(),
                 kind: if image { "image" } else { "link" },
+                located: true,
+            });
+            continue;
+        }
+        if !target.is_empty() {
+            unlocated.push(Destination {
+                start: 0,
+                end: 0,
+                target: target.into_string(),
+                kind: if image { "image" } else { "link" },
+                located: false,
             });
         }
     }
-    let mut defined = HashSet::new();
-    for caps in DEFINITION.captures_iter(raw) {
-        let full = caps.get(0).unwrap();
-        if mask[full.start()] {
-            continue;
-        }
-        let key = caps[1]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_uppercase();
-        let Some(image) = used.get(&key) else {
-            continue;
+    for (definition_start, (definition_end, target, image)) in used {
+        let source = &raw[definition_start..definition_end];
+        let span = DEFINITION
+            .find(source)
+            .filter(|definition| definition.start() == 0 && !mask[definition_start])
+            .and_then(|definition| scan_destination(source, definition.end()))
+            .filter(|&(start, end)| {
+                let Some(destination) = source.get(start..end) else {
+                    return false;
+                };
+                let link = format!("[link](<{destination}>)");
+                Parser::new(&link).into_offset_iter().any(|(event, range)| {
+                    range == (0..link.len())
+                        && matches!(event, Event::Start(Tag::Link { dest_url, .. }) if dest_url.as_ref() == target)
+                })
+            });
+        let kind = if image && !image_mime(target.split('#').next().unwrap_or("")).is_empty() {
+            "image"
+        } else {
+            "link"
         };
-        if !defined.insert(key) {
-            continue;
-        }
-        if let Some((start, end)) = scan_destination(raw, full.end()) {
+        if let Some((start, end)) = span {
             out.push(Destination {
-                start,
-                end,
-                target: raw[start..end].into(),
-                kind: if *image
-                    && !image_mime(raw[start..end].split('#').next().unwrap_or("")).is_empty()
-                {
-                    "image"
-                } else {
-                    "link"
-                },
+                start: definition_start + start,
+                end: definition_start + end,
+                target,
+                kind,
+                located: true,
+            });
+        } else {
+            unlocated.push(Destination {
+                start: 0,
+                end: 0,
+                target,
+                kind,
+                located: false,
             });
         }
     }
-    out.sort_by_key(|d| d.start);
-    out.dedup_by_key(|d| d.start);
+    out.sort_by_key(|destination| destination.start);
+    out.dedup_by_key(|destination| destination.start);
+    out.extend(unlocated);
     out
 }
 #[derive(Clone)]
@@ -211,6 +248,7 @@ struct Change {
     original: Document,
     relative: String,
     raw: String,
+    attempted: bool,
     applied: bool,
 }
 fn encoded_path(path: &str) -> String {
@@ -270,6 +308,7 @@ fn rewrite_links(
         .collect();
     let original_links = Links::new(documents);
     let relocated_links = Links::new(&relocated);
+    let relocated_files: HashSet<_> = files.iter().map(|path| mapping[path].as_str()).collect();
     let mut changes = vec![];
     let mut unresolved = vec![];
     for (index, document) in documents.iter().enumerate() {
@@ -279,7 +318,7 @@ fn rewrite_links(
             let target = &destination.target;
             let wiki = destination.kind.starts_with("wiki");
             let image = destination.kind.ends_with("image");
-            let (pathname, fragment) = if destination.kind == "wiki-image" {
+            let (pathname, mut fragment) = if destination.kind == "wiki-image" {
                 (target.as_str(), "")
             } else {
                 target
@@ -288,6 +327,10 @@ fn rewrite_links(
                         (p, &target[p.len()..p.len() + f.len() + 1])
                     })
             };
+            if destination.located && !fragment.is_empty() {
+                let source = &document.raw[destination.start..destination.end];
+                fragment = source_fragment(source, fragment);
+            }
             let mut report = |reason: &str| {
                 let value = json!({"uri":after.uri,"target":target,"reason":reason});
                 if !unresolved.contains(&value) {
@@ -363,7 +406,7 @@ fn rewrite_links(
                         report("目标不存在");
                         continue;
                     };
-                    original_path = original.relative;
+                    original_path = original.relative.clone();
                 } else if wiki {
                     for candidate in decode_candidates(pathname) {
                         let p = clean_path(&join(parent(&document.relative), &candidate));
@@ -397,13 +440,41 @@ fn rewrite_links(
                         }
                     );
                 }
+                if wiki && image {
+                    let target = if replacement.is_empty() {
+                        pathname
+                    } else {
+                        &replacement
+                    };
+                    let resolved = decode_candidates(target)
+                        .iter()
+                        .map(|candidate| clean_path(&join(parent(&after.relative), candidate)))
+                        .find(|candidate| {
+                            Path::new(candidate).ancestors().any(|path| {
+                                path.to_str()
+                                    .is_some_and(|path| relocated_files.contains(path))
+                            })
+                        });
+                    if resolved.as_ref() != Some(next) {
+                        return Err(Error::new(
+                            409,
+                            format!("无法明确保持 Wiki 图片目标，尚未整理：{}", document.uri),
+                        ));
+                    }
+                }
             }
             if !replacement.is_empty() && replacement != *target {
+                if !destination.located {
+                    return Err(Error::new(
+                        409,
+                        format!("无法准确定位受影响的链接，尚未整理：{}", document.uri),
+                    ));
+                }
                 edits.push((destination.start, destination.end, replacement));
             }
         }
         edits.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let mut raw = document.raw.clone();
+        let mut raw = document.raw.to_string();
         let mut last = raw.len() + 1;
         for (start, end, value) in edits {
             if end > last {
@@ -415,7 +486,7 @@ fn rewrite_links(
             raw.replace_range(start..end, &value);
             last = start;
         }
-        if raw != document.raw {
+        if raw != document.raw.as_ref() {
             if raw.len() > MAX_FILE_BYTES {
                 return Err(Error::new(413, "更新链接后文档超过 16 MiB 大小限制"));
             }
@@ -423,6 +494,7 @@ fn rewrite_links(
                 original: document.clone(),
                 relative: after.relative.clone(),
                 raw,
+                attempted: false,
                 applied: false,
             });
         }
@@ -435,13 +507,43 @@ struct InventoryItem {
     symbolic: bool,
     version: String,
 }
-fn inventory(root: &Path) -> Result<BTreeMap<String, InventoryItem>> {
+fn inventory_item(root: &Path, relative: &str, info: fs::FileType) -> Result<InventoryItem> {
+    let version = if info.is_symlink() {
+        fs::read_link(root.join(relative))?
+            .to_string_lossy()
+            .into_owned()
+    } else if info.is_file() {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut file = open_root(root)?.open(relative)?;
+        let mut buf = [0u8; 65536];
+        loop {
+            let size = file.read(&mut buf)?;
+            if size == 0 {
+                break;
+            }
+            hash.update(&buf[..size]);
+        }
+        format!("{:x}", hash.finalize())
+    } else {
+        String::new()
+    };
+    Ok(InventoryItem {
+        directory: info.is_dir(),
+        symbolic: info.is_symlink(),
+        version,
+    })
+}
+fn inventory(root: &Path, paths: Option<(&str, &str)>) -> Result<BTreeMap<String, InventoryItem>> {
     fn walk(root: &Path, relative: &str, out: &mut BTreeMap<String, InventoryItem>) -> Result<()> {
         let mut entries =
             fs::read_dir(root.join(relative))?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e
+                .file_name()
+                .into_string()
+                .map_err(|_| Error::new(409, "目录含非 UTF-8 文件名，请先在文件系统中重命名"))?;
             if relative.is_empty()
                 && [".git", ".obsidian", ".coral-backups", ".trash"].contains(&name.as_str())
                 || name.starts_with(".coral-") && name.ends_with(".tmp")
@@ -450,34 +552,8 @@ fn inventory(root: &Path) -> Result<BTreeMap<String, InventoryItem>> {
             }
             let rel = join(relative, &name);
             let info = e.file_type()?;
-            let symbolic = info.is_symlink();
             let directory = info.is_dir();
-            let version = if symbolic {
-                fs::read_link(e.path())?.to_string_lossy().into_owned()
-            } else if info.is_file() {
-                use sha2::{Digest, Sha256};
-                let mut hash = Sha256::new();
-                let mut file = open_root(root)?.open(&rel)?;
-                let mut buf = [0u8; 65536];
-                loop {
-                    let size = file.read(&mut buf)?;
-                    if size == 0 {
-                        break;
-                    }
-                    hash.update(&buf[..size]);
-                }
-                format!("{:x}", hash.finalize())
-            } else {
-                String::new()
-            };
-            out.insert(
-                rel.clone(),
-                InventoryItem {
-                    directory,
-                    symbolic,
-                    version,
-                },
-            );
+            out.insert(rel.clone(), inventory_item(root, &rel, info)?);
             if directory {
                 walk(root, &rel, out)?;
             }
@@ -485,6 +561,21 @@ fn inventory(root: &Path) -> Result<BTreeMap<String, InventoryItem>> {
         Ok(())
     }
     let mut result = BTreeMap::new();
+    if let Some((from, to)) = paths {
+        for relative in [from, to] {
+            match fs::symlink_metadata(root.join(relative)) {
+                Ok(info) => {
+                    result.insert(
+                        relative.to_string(),
+                        inventory_item(root, relative, info.file_type())?,
+                    );
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        return Ok(result);
+    }
     walk(root, "", &mut result)?;
     Ok(result)
 }
@@ -539,6 +630,7 @@ impl Registry {
             }
         }
         let mut moves = BTreeMap::from([(entry.relative.clone(), destination.to_string())]);
+        let mut versions = BTreeMap::from([(entry.relative.clone(), entry.version.clone())]);
         let mut destination = destination.to_string();
         if entry.kind == "document" {
             let family = self.family(uri)?;
@@ -547,6 +639,11 @@ impl Registry {
             }
             if !family.issue.is_empty() {
                 return Err(Error::new(409, family.issue));
+            }
+            for document in &family.versions {
+                versions
+                    .entry(document.relative.clone())
+                    .or_insert_with(|| document.version.clone());
             }
             if family.versions.len() > 1 {
                 for d in &family.versions {
@@ -572,7 +669,10 @@ impl Registry {
             }
         }
         for (from, to) in &moves {
-            secure_path(&vault.root, parent(to), true)?;
+            let directory = secure_path(&vault.root, parent(to), true)?;
+            if !directory.is_dir() {
+                return Err(Error::new(400, "目标位置不是文件夹"));
+            }
             let except = if parent(from) == parent(to) {
                 filename(from)
             } else {
@@ -582,7 +682,19 @@ impl Registry {
                 return Err(Error::new(409, "目标位置已有同名文件或文件夹"));
             }
         }
-        let all = inventory(&vault.root)?;
+        #[cfg(test)]
+        crate::recovery_tests::apply_failure(&vault.root, "before-relocation-inventory")?;
+        let paths = (!update_links && entry.kind == "document" && moves.len() == 1)
+            .then_some((entry.relative.as_str(), destination.as_str()));
+        let inspect = || inventory(&vault.root, paths);
+        let all = inspect()?;
+        if entry.kind == "document"
+            && versions
+                .iter()
+                .any(|(path, version)| all.get(path).is_none_or(|item| &item.version != version))
+        {
+            return Err(Error::new(409, "整理前文件已变化，请刷新后重试"));
+        }
         let mut mapping = BTreeMap::new();
         let mut files = HashSet::new();
         for (rel, item) in &all {
@@ -599,16 +711,14 @@ impl Registry {
                 files.insert(rel.clone());
             }
         }
-        let scan = self.scan(&vault.id)?;
-        if update_links
-            && (scan.skipped > 0 || scan.documents.iter().any(|d| !d.warning.is_empty()))
-        {
-            return Err(Error::new(
-                409,
-                "部分笔记无法完整读取或 YAML 属性无效，尚未整理；请先修复后重试",
-            ));
-        }
         let (mut changes, unresolved) = if update_links {
+            let scan = self.scan(&vault.id)?;
+            if scan.skipped > 0 || scan.documents.iter().any(|d| !d.warning.is_empty()) {
+                return Err(Error::new(
+                    409,
+                    "部分笔记无法完整读取或 YAML 属性无效，尚未整理；请先修复后重试",
+                ));
+            }
             rewrite_links(&scan.documents, &mapping, &files)?
         } else {
             (vec![], vec![])
@@ -628,13 +738,10 @@ impl Registry {
             )?;
         }
         save_json(&vault.root, &state_file, &state)?;
-        let mut expected: BTreeMap<_, _> = all
-            .iter()
-            .map(|(rel, item)| (mapping.get(rel).unwrap_or(rel).clone(), item.clone()))
-            .collect();
+        let mut expected = all.clone();
         let mut completed: Vec<(String, String, String)> = vec![];
         let result = (|| {
-            if inventory(&vault.root)? != all {
+            if inspect()? != all {
                 return Err(Error::new(409, "整理前文件已变化，请刷新后重试"));
             }
             for (from, to) in &moves {
@@ -644,16 +751,33 @@ impl Registry {
                 if entry.kind == "directory" {
                     rename_directory(&root, from, to)?;
                 } else {
+                    #[cfg(test)]
+                    crate::recovery_tests::apply_failure(
+                        &vault.root,
+                        "before-relocation-transfer",
+                    )?;
                     transfer_file(&vault.root, from, to, &all[from].version)?;
                 }
                 completed.push((from.clone(), to.clone(), all[from].version.clone()));
+                for (original, item) in all.iter().filter(|(relative, _)| {
+                    *relative == from
+                        || entry.kind == "directory" && relative.starts_with(&format!("{from}/"))
+                }) {
+                    expected.remove(original);
+                    expected.insert(mapping[original].clone(), item.clone());
+                }
             }
-            if inventory(&vault.root)? != expected {
+            #[cfg(test)]
+            http_tests::apply_external_edit(&vault.root);
+            if inspect()? != expected {
                 return Err(Error::new(409, "整理期间发生外部修改，内容已保留"));
             }
             state["status"] = "applying".into();
             save_json(&vault.root, &state_file, &state)?;
             for change in &mut changes {
+                change.attempted = true;
+                #[cfg(test)]
+                crate::recovery_tests::apply_failure(&vault.root, "before-replace")?;
                 self.replace_bytes(
                     &vault,
                     &change.relative,
@@ -665,7 +789,7 @@ impl Registry {
                     item.version = digest(change.raw.as_bytes());
                 }
             }
-            if inventory(&vault.root)? != expected {
+            if inspect()? != expected {
                 return Err(Error::new(409, "整理期间发生外部修改，内容已保留"));
             }
             Ok(())
@@ -674,6 +798,12 @@ impl Registry {
             let mut conflicts = vec![];
             for change in changes.iter_mut().rev() {
                 if !change.applied {
+                    if change.attempted
+                        && !read_bytes(&vault.root, &change.relative)
+                            .is_ok_and(|bytes| digest(&bytes) == change.original.version)
+                    {
+                        conflicts.push(json!({"uri":resource_uri(&vault.id,&change.relative),"reason":"写入时文件被外部替换或无法恢复，原文件备份已保留"}));
+                    }
                     continue;
                 }
                 if self
@@ -690,7 +820,7 @@ impl Registry {
                     item.version = change.original.version.clone();
                 }
             }
-            if inventory(&vault.root).is_ok_and(|current| current == expected) {
+            if inspect().is_ok_and(|current| current == expected) {
                 for (from, to, version) in completed.iter().rev() {
                     let result = if entry.kind == "directory" {
                         rename_directory(&root, to, from)
@@ -727,17 +857,6 @@ impl Registry {
         state["status"] = "complete".into();
         state["report"] = report.clone();
         save_json(&vault.root, &state_file, &state)?;
-        let mut paths = vec![];
-        for (from, to) in &moves {
-            paths.push(from.clone());
-            paths.push(to.clone());
-        }
-        paths.extend(changes.iter().map(|c| c.relative.clone()));
-        self.history(
-            &vault,
-            &paths,
-            &format!("整理：{} → {destination}", entry.relative),
-        );
         let actual_uri = resource_uri(&vault.id, &destination);
         let actual = self.entry(&actual_uri)?;
         let mut value = if actual.kind == "document" {

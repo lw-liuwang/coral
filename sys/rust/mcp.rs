@@ -3,6 +3,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::LazyLock};
 
+#[cfg(test)]
+#[path = "mcp_error_tests.rs"]
+mod error_tests;
+
 pub const GUIDE_URI: &str = "coral://guide/authoring";
 pub const GUIDE: &str = include_str!("../docs/agent-writing-guide.md");
 pub const INSTRUCTIONS: &str = include_str!("../internal/coral/data/mcp-instructions.txt");
@@ -114,7 +118,7 @@ fn read_resource(registry: &Registry, uri: &str) -> Result<Value> {
                 "Resource exceeds 1 MiB; use read_document or download_document",
             ));
         }
-        d.raw
+        d.raw.to_string()
     };
     Ok(json!({"contents":[{"uri":uri,"mimeType":"text/markdown","text":content}]}))
 }
@@ -163,6 +167,12 @@ impl Registry {
             args[key]
                 .as_u64()
                 .map(|n| n.min(usize::MAX as u64) as usize)
+                .or_else(|| {
+                    args[key]
+                        .as_f64()
+                        .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
+                        .map(|n| n as usize)
+                })
                 .unwrap_or(default)
         };
         let (uri, id, version) = (s("uri"), s("vault_id"), s("version"));
@@ -203,6 +213,7 @@ impl Registry {
             }
             "get_writing_guide" => writing_guide(s("topic"))?,
             "list_vaults" => self.list_vaults()?,
+            "refresh_vaults" => self.list_vaults()?,
             "list_documents" => {
                 self.list_documents(id, s("directory"), n("cursor", 0), n("limit", 50))?
             }

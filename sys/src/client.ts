@@ -29,8 +29,6 @@ for (const drawer of Array.from(document.querySelectorAll<HTMLElement>('[data-dr
   // Start the three-column layout open instead of inheriting the old menu's hidden panels.
   const key = 'coral:drawer:v2:' + name;
   const apply = (closed: boolean) => {
-    drawer.dataset.collapsed = String(closed);
-    document.body.setAttribute('data-' + name + '-drawer', closed ? 'closed' : 'open');
     drawer.inert = closed;
     toggle.setAttribute('aria-expanded', String(!closed));
     toggle.setAttribute('aria-label', (closed ? '展开' : '收起') + label);
@@ -45,12 +43,12 @@ for (const drawer of Array.from(document.querySelectorAll<HTMLElement>('[data-dr
   try { closed = drawerPreferences?.isClosed(name) ?? localStorage.getItem(key) === 'closed'; } catch { /* Navigation works without storage. */ }
   apply(closed);
   toggle.addEventListener('click', () => {
-    const closed = drawer.dataset.collapsed !== 'true';
+    const closed = !drawer.inert;
     apply(closed);
     if (!closed) {
       requestAnimationFrame(() => {
         const container = drawer.querySelector<HTMLElement>('.sidebar-scroll, .note-list-scroll, .article-toc-scroll');
-        if (container && drawer.dataset.collapsed !== 'true') revealCurrent(container);
+        if (container && !drawer.inert) revealCurrent(container);
       });
     }
   });
@@ -108,7 +106,6 @@ document.addEventListener('click', async event => {
   state.timer = setTimeout(() => {
     button.innerHTML = state.content; button.title = state.title;
     if (announcement === copyAnnouncement) { copyStatus.textContent = ''; copyStatus.hidden = true; }
-    createIcons({ icons });
     reveal(button.querySelector('svg'), 'content');
     button.style.removeProperty('min-inline-size');
   }, 1800);

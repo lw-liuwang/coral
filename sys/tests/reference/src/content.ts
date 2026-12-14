@@ -41,13 +41,6 @@ export function resourceUri(vaultId: string, relative = ''): string {
   return `coral://vault/${vaultId}/${relative.split('/').map(encodeURIComponent).join('/')}`;
 }
 
-export function decodedPathCandidates(path: string): string[] {
-  try {
-    const decoded = decodeURIComponent(path);
-    return decoded === path ? [path] : [path, decoded];
-  } catch { return [path]; }
-}
-
 export function parseUri(uri: string): { vaultId: string; relative: string } {
   const match = /^coral:\/\/vault\/([a-zA-Z0-9_-]+)\/(.+)$/.exec(uri);
   if (!match || /[?#]/.test(match[2])) throw new AppError('需要 coral://vault/<知识库ID>/<文档> 资源 URI');

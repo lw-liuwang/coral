@@ -1,15 +1,17 @@
 # Offline installation and data retention
 
-Coral 3.3.0 provides a DEB and a portable archive for Linux x86_64 servers. Both packages include the native Rust program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Rust, Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
+Coral 3.4.0 provides a Windows x64 installer. It also provides a DEB and a portable archive for Linux x86_64 servers. All packages include the native Rust program, editor, math rendering, Mermaid diagrams, fonts, and web resources. No runtime Rust, Go, Node.js, npm, or extra C runtime is required. Download the package and `SHA256SUMS` from the same release on a connected computer, then copy them to the offline environment.
 
-Git is optional and provides commit history within vaults. Without Git, saves, search, version-conflict checks, local backups, and trash still work. Coral itself needs no public-internet access. External images, links, and services referenced by notes retain their own connectivity requirements.
+The GitHub release downloads use `manifest-linux-amd64.json` and `manifest-windows-amd64.json` to keep platform build records separate. One `SHA256SUMS` covers all packages and both manifests. Local packaging commands still write `manifest.json` in each platform output directory.
+
+Coral does not run Git for note operations. It preserves existing Git data. Search, version-conflict checks, local backups, and trash work without Git. Coral itself needs no public-internet access. External images, links, and services referenced by notes retain their own connectivity requirements.
 
 ## Ubuntu / Debian server installation
 
-Use `coral_3.3.0_amd64.deb` on systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS or Debian 12 / 13 servers with amd64 / x86_64 processors. The system must already have the base components `systemd-sysv`, `adduser`, and `init-system-helpers`; the package does not download missing components. Minimal containers and systems without systemd are outside this DEB's support scope. Use the portable program with your own process management on those systems.
+Use `coral_3.4.0_amd64.deb` on systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS or Debian 12 / 13 servers with amd64 / x86_64 processors. The system must already have the base components `systemd-sysv`, `adduser`, and `init-system-helpers`; the package does not download missing components. Minimal containers and systems without systemd are outside this DEB's support scope. Use the portable program with your own process management on those systems.
 
 ```bash
-sudo dpkg -i coral_3.3.0_amd64.deb
+sudo dpkg -i coral_3.4.0_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -67,9 +69,61 @@ sudo dpkg -P coral
 
 Purging removes package configuration under Debian's rules, but retains the data directory and the `coral` service account and UID. Deleting retained data requires a separate, explicit administrator action. Back it up and verify the target path first.
 
+## Windows desktop installation
+
+Run `coral-3.4.0-windows-amd64-setup.exe` from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.4.0). The installer runs without administrator access. It needs an existing browser. The program includes its web resources and does not need runtime Rust, Go, Node.js, npm, or WebView2.
+
+Setup adds desktop and Start menu shortcuts. Coral runs in the notification area. Its menu opens the browser, the data folder, or the log file. Select **Quit Coral** to stop the service and HTTP MCP. Opening the shortcut again uses the existing instance. A busy port produces an error; Coral does not select another port.
+
+| Item | Default location |
+| --- | --- |
+| Program | `%LOCALAPPDATA%\Programs\Coral` |
+| Notes, tasks, history, and recovery files | `Coral` in the Windows Documents folder |
+| Configuration, desktop profile, and logs | `%LOCALAPPDATA%\Coral` |
+
+Coral uses the Documents location selected by Windows. This can be on another drive or in OneDrive. Setup can instead select an existing data folder or `config.yaml`. It keeps a selected configuration file at its original path. Relative external vault paths still use that file's directory. Setup uses existing data in place; it does not copy or move notes.
+
+Upgrades keep the desktop profile and request a normal exit before replacing program files. Uninstall removes the program and shortcuts. It retains configuration and data. Startup at sign-in is optional and off by default. Enable it in setup if required. A startup launch leaves the browser closed.
+
+To move data, stop Coral first. Copy `obsdian/`, `todolists/`, and `.coral/` to the new data root. Keep vault histories, trash, and backups. Keep the original files until the copy has been checked. Set `data_dir` in the active configuration to the new absolute path, then start Coral. Keep the same browser hostname and port to retain drafts and reading state.
+
+### Build and verify the installer
+
+The build requires Rust 1.89+, Node.js 22.13+, npm, and an existing Inno Setup compiler. The default Rust target is `x86_64-pc-windows-msvc`. This target also needs Visual Studio Build Tools with C++ tools and the Windows SDK. Set `CARGO_BUILD_TARGET` to `x86_64-pc-windows-gnu` to use a configured GNU toolchain instead. In `sys/`, run:
+
+```powershell
+npm.cmd ci
+$env:CORAL_INNO_COMPILER = 'C:\path\to\ISCC.exe'
+npm.cmd run package:windows
+```
+
+The Windows icon comes from `static/coral.svg`. After you change this file, run the following command in `sys/` before building the package. It updates `packaging/windows/coral.ico`. This step needs Playwright Chromium or an existing Chrome executable selected by `CORAL_BROWSER_EXECUTABLE`. See the [development instructions](../../../README.md).
+
+```powershell
+node scripts/build-windows-icon.mjs
+```
+
+The output directory contains `coral-3.4.0-windows-amd64-setup.exe`, `manifest.json`, and `SHA256SUMS`. The manifest records the source, build tools, installer compiler, target, and package hash. Dirty source produces a preview package. Rebuild from the final source commit before publishing it.
+
+For an installation test, build a separate package with a test AppId. The test uses a separate profile, data folder, and random port. It checks startup, repeated launch, normal exit, reinstallation, and data retention after uninstall. The work directory must use a local NTFS drive. Shared folders are not supported for this test. Reports can use the workspace file system.
+
+```powershell
+$env:CORAL_INSTALLER_APP_ID = '22D78A10-24BA-48B7-9004-152FA4984BE5'
+npm.cmd run package:windows -- --output '..\output\windows-install-test'
+$testId = [Guid]::NewGuid().ToString('N')
+$workDirectory = Join-Path $env:LOCALAPPDATA ('Coral-install-verification\' + $testId)
+$reportDirectory = Join-Path '..\..\tmp' ('coral-windows-install-check-' + $testId)
+.\scripts\test-install-windows.ps1 -Installer '..\output\windows-install-test\coral-3.4.0-windows-amd64-setup.exe' -WorkDirectory $workDirectory -ReportDirectory $reportDirectory -AppId $env:CORAL_INSTALLER_APP_ID
+Remove-Item Env:CORAL_INSTALLER_APP_ID
+```
+
+Use a new test directory for each run. Clear the test AppId before building the normal package.
+
+`coral.exe` retains the console and stdio MCP interfaces. Use `coral-desktop.exe` for the tray application. The active configuration path is recorded in `%LOCALAPPDATA%\Coral\desktop.json`. Pass that path with `--config` when running stdio MCP.
+
 ## Portable version and browser compatibility
 
-`coral-3.3.0-linux-amd64.tar.gz` is the Linux x86_64 portable archive. It preserves existing CLI arguments and the stdio MCP interface. Extract it into a writable directory and run `./coral`. Open `http://127.0.0.1:8300` in an existing browser, and press `Ctrl+C` to stop the program. HTTP MCP is available at `http://127.0.0.1:8300/mcp`; use `./coral --stdio` for stdio MCP.
+`coral-3.4.0-linux-amd64.tar.gz` is the Linux x86_64 portable archive. It preserves existing CLI arguments and the stdio MCP interface. Extract it into a writable directory and run `./coral`. Open `http://127.0.0.1:8300` in an existing browser, and press `Ctrl+C` to stop the program. HTTP MCP is available at `http://127.0.0.1:8300/mcp`; use `./coral --stdio` for stdio MCP.
 
 The portable version stores data beside the executable by default and creates the initial vault at `obsdian/default/`. No configuration is needed by default. The optional `config.example.yaml` uses `data_dir: "."`. When upgrading, retain `obsdian/`, `.coral/`, configuration, and each vault's history, trash, and backups; replace only the program and instructions.
 
@@ -90,7 +144,7 @@ docker build -f tests/install/Dockerfile.linux --build-arg BASE=debian:12 -t cor
 Image preparation and the harness's Node.js dependencies belong to the maintainer's test environment and can be obtained online beforehand. Actual installation checks run in isolated containers with `--network=none` and systemd as PID 1. They do not download dependencies:
 
 ```bash
-npm run test:install:linux -- --package /path/coral_3.3.0_amd64.deb --baseline-archive /path/coral-3.2.1-linux-amd64.tar.gz --platform debian12 --output /path/results
+npm run test:install:linux -- --package /path/coral_3.4.0_amd64.deb --baseline-archive /path/coral-3.2.1-linux-amd64.tar.gz --platform debian12 --output /path/results
 ```
 
 Prepare the image for each platform before running the harness:
@@ -105,6 +159,6 @@ Prepare the image for each platform before running the harness:
 
 Use the corresponding base image and test tag in the `docker build` command. Replace the path placeholders with the actual DEB, 3.2.1 Linux x86_64 portable archive, and results directory.
 
-The harness checks offline installation, the non-root service account, Web and both MCP transports, version conflicts, recovery, configuration and service-state preservation during upgrades, container restart, removal, purging, and reinstallation. For this 3.3.0 example, it repackages the released 3.2.1 portable binary with the current maintainer scripts as an upgrade fixture. This tests binary replacement and data retention; it does not install the exact published 3.2.1 DEB. Earlier installation checks used the 3.1.0 portable binary in the same way; **a 3.1.0 DEB was never published.**
+The harness checks offline installation, the non-root service account, Web and both MCP transports, version conflicts, recovery, configuration and service-state preservation during upgrades, container restart, removal, purging, and reinstallation. For this 3.4.0 example, it repackages the released 3.2.1 portable binary with the current maintainer scripts as an upgrade fixture. This tests binary replacement and data retention; it does not install the exact published 3.2.1 DEB. Earlier installation checks used the 3.1.0 portable binary in the same way; **a 3.1.0 DEB was never published.**
 
 The systemd containers for these five distribution userlands share the host kernel. A container restart checks service startup inside the container; it is not a full physical-machine or VM kernel reboot. Each run writes its reports to the selected output directory.

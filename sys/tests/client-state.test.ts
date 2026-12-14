@@ -35,6 +35,69 @@ async function mount(page: Page, editing: boolean) {
   }, editing);
 }
 
+test('directory reading refreshes change only markers whose visibility changes', { skip: !available, timeout: 30000 }, async () => {
+  const context = await browser.newContext();
+  const failures: string[] = [];
+  try {
+    for (const count of [0, 1, 25, 200]) {
+      const page = await context.newPage();
+      const directory = 'coral://vault/default/docs';
+      const uris = Array.from({ length: count }, (_, index) => directory + '/' + index + '.md');
+      await page.route('http://coral.test/**', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>
+        <ul data-reading-list="${directory}">${uris.map((uri, index) => `<li data-document-uri="${uri}"><a class="page-link" href="/document?uri=${encodeURIComponent(uri)}">Note ${index}</a><span class="reading-marker" hidden>Last read</span></li>`).join('')}</ul>
+        <section data-reading-resume hidden><a data-resume-title></a><a data-resume-open></a><a data-resume-next></a></section></body>` }));
+      await page.goto('http://coral.test/');
+      await page.evaluate(() => {
+        let count = 0;
+        const observer = new MutationObserver(records => { count += records.length; });
+        observer.observe(document.querySelector('[data-reading-list]')!, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+        (window as unknown as { markerMutations(): number }).markerMutations = () => {
+          const total = count + observer.takeRecords().length;
+          count = 0;
+          return total;
+        };
+      });
+      await mount(page, false);
+      let previous: number | null = null;
+      for (const [step, index] of [null, 0, 0, count - 1, count - 1, null, null].entries()) {
+        const selected = index !== null && index >= 0 && index < count ? index : null;
+        if (step > 0) {
+          await page.evaluate(({ directory, uri }) => {
+            localStorage.setItem('coral:reading:' + directory, uri);
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          }, { directory, uri: selected === null ? directory + '/missing.md' : uris[selected] });
+        }
+        const observed = await page.evaluate(() => {
+          const list = document.querySelector('[data-reading-list]')!;
+          const resume = document.querySelector<HTMLElement>('[data-reading-resume]')!;
+          const next = resume.querySelector<HTMLAnchorElement>('[data-resume-next]')!;
+          return {
+            mutations: (window as unknown as { markerMutations(): number }).markerMutations(),
+            selected: Array.from(list.querySelectorAll<HTMLElement>('.is-last-read')).map(row => row.dataset.documentUri),
+            visible: Array.from(list.querySelectorAll<HTMLElement>('.reading-marker')).filter(marker => !marker.hidden).map(marker => marker.parentElement!.dataset.documentUri),
+            href: resume.hidden ? null : resume.querySelector<HTMLAnchorElement>('[data-resume-open]')!.getAttribute('href'),
+            title: resume.hidden ? null : resume.querySelector('[data-resume-title]')!.textContent,
+            next: resume.hidden || next.hidden ? null : next.href,
+          };
+        });
+        const changes = previous === selected ? 0 : Number(previous !== null) + Number(selected !== null);
+        if (observed.mutations !== changes) failures.push(`${count}/${index}: ${observed.mutations} mutations, expected ${changes}`);
+        const expected = selected === null ? [] : [uris[selected]];
+        assert.deepEqual(observed.selected, expected);
+        assert.deepEqual(observed.visible, expected);
+        assert.equal(observed.title, selected === null ? null : 'Note ' + selected);
+        assert.equal(observed.href === null ? null : new URL(observed.href, page.url()).searchParams.get('uri'), selected === null ? null : uris[selected]);
+        const next = selected !== null && selected + 1 < count ? uris[selected + 1] : null;
+        assert.equal(observed.next === null ? null : new URL(observed.next).searchParams.get('uri'), next);
+        if (observed.next) assert.equal(new URL(observed.next).searchParams.get('reading'), 'start');
+        previous = selected;
+      }
+      await page.close();
+    }
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+});
+
 test('new notes keep independent editor IDs and auto-recover a migrated draft while preserving its legacy copy', { skip: !available, timeout: 30000 }, async () => {
   const context = await browser.newContext();
   try {
@@ -175,6 +238,151 @@ test('reading preserves position and selection until an explicit update, honors 
     assert.ok(await page.evaluate(() => window.scrollY < 100));
   } finally { await context.close(); }
 });
+
+const readingVersions = {
+  unchanged: { status: 200, json: { version: 'v1', note_version: 'n1' }, update: false, error: false },
+  file: { status: 200, json: { version: 'v2', note_version: 'n1' }, update: true, error: false },
+  note: { status: 200, json: { version: 'v1', note_version: 'n2' }, update: true, error: false },
+  error: { status: 503, json: { error: 'Version check unavailable.' }, update: false, error: true },
+} as const;
+type ReadingVersionResponse = keyof typeof readingVersions;
+const readingVersionTraces: ReadonlyArray<ReadonlyArray<ReadingVersionResponse>> = [
+  ['unchanged', 'file', 'unchanged', 'note', 'file'],
+  ['note', 'unchanged', 'error', 'file', 'file'],
+  ['file', 'note', 'file', 'error', 'file'],
+  ['error', 'note', 'error', 'unchanged', 'file'],
+];
+const readingVersionEvents = ['focus', 'pageshow', 'visibilitychange'] as const;
+
+function readingVersionFixture(updated: boolean) {
+  let html = fixture(false)
+    .replace('data-document-update-error hidden', 'data-document-update-error hidden style="position:fixed;bottom:12px;left:12px"')
+    .replace('data-reading-version="v1"', `data-reading-version="${updated ? 'v2' : 'v1'}" data-reading-note-version="n1"`)
+    .replace('>Second</h2>', '>Second 中文😀 chapter</h2>');
+  if (updated) html = html.replace('<h2 id="second">', '<div style="height:400px">Updated after explicit load.</div><h2 id="second">');
+  return html;
+}
+
+async function settleReadingVersion(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+async function readingVersionCheckpoint(page: Page) {
+  return page.evaluate(() => {
+    const article = document.querySelector<HTMLElement>('article')!;
+    const selected = getSelection()!;
+    return {
+      body: article.innerHTML,
+      version: article.dataset.readingVersion,
+      noteVersion: article.dataset.readingNoteVersion,
+      selection: {
+        text: selected.toString(),
+        anchor: { parent: selected.anchorNode?.parentElement?.id, text: selected.anchorNode?.textContent, offset: selected.anchorOffset },
+        focus: { parent: selected.focusNode?.parentElement?.id, text: selected.focusNode?.textContent, offset: selected.focusOffset },
+        ranges: Array.from({ length: selected.rangeCount }, (_, index) => {
+          const range = selected.getRangeAt(index);
+          return {
+            start: { parent: range.startContainer.parentElement?.id, text: range.startContainer.textContent, offset: range.startOffset },
+            end: { parent: range.endContainer.parentElement?.id, text: range.endContainer.textContent, offset: range.endOffset },
+          };
+        }),
+      },
+      y: scrollY,
+      headingTop: document.querySelector('#second')!.getBoundingClientRect().top,
+    };
+  });
+}
+
+for (const [traceIndex, trace] of readingVersionTraces.entries()) for (let eventOffset = 0; eventOffset < readingVersionEvents.length; eventOffset++) {
+  const caseId = `${traceIndex + 1}-${readingVersionEvents[eventOffset]}`;
+  test('generated reading version checks preserve the reader until explicit load ' + caseId, { skip: !available, timeout: 30000 }, async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    try {
+      let result: ReadingVersionResponse = 'unchanged';
+      let updated = false;
+      let documentLoads = 0;
+      let checks = 0;
+      await context.route('http://coral.test/**', async route => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (path === '/api/document') {
+          checks++;
+          const response = readingVersions[result];
+          await route.fulfill({ status: response.status, json: response.json });
+        } else if (path === '/document' && request.isNavigationRequest()) {
+          documentLoads++;
+          await route.fulfill({ contentType: 'text/html', body: readingVersionFixture(updated) });
+        } else await route.fulfill({ status: 404, body: '' });
+      });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto('http://coral.test/document');
+      await mount(page, false);
+      await settleReadingVersion(page);
+      assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
+      await page.evaluate(() => {
+        scrollTo(0, 2200);
+        const text = document.querySelector('#second')!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, 7);
+        range.setEnd(text, 11);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      });
+      await settleReadingVersion(page);
+      await page.waitForFunction(() => localStorage.getItem('coral:reading-position:coral://vault/default/note.md') !== null);
+      const before = await readingVersionCheckpoint(page);
+      assert.equal(before.selection.text, '中文😀');
+      assert.ok(before.y > 2000);
+      let navigations = 0;
+      page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+      for (const [step, outcome] of trace.entries()) {
+        result = outcome;
+        const event = readingVersionEvents[(step + eventOffset) % readingVersionEvents.length];
+        const expected = readingVersions[outcome];
+        const checksBefore = checks;
+        const received = page.waitForResponse(response => new URL(response.url()).pathname === '/api/document');
+        await page.evaluate(name => {
+          if (name === 'visibilitychange') document.dispatchEvent(new Event(name));
+          else if (name === 'pageshow') window.dispatchEvent(new PageTransitionEvent(name, { persisted: true }));
+          else window.dispatchEvent(new Event(name));
+        }, event);
+        const response = await received;
+        assert.equal(response.status(), expected.status, `${caseId}: ${step} ${outcome} status`);
+        await response.finished();
+        await settleReadingVersion(page);
+        await page.waitForFunction(({ update, error }) =>
+          document.querySelector<HTMLElement>('[data-reading-update]')!.hidden === !update
+          && document.querySelector<HTMLElement>('[data-document-update-error]')!.hidden === !error,
+        { update: expected.update, error: expected.error });
+        assert.equal(checks, checksBefore + 1, `${caseId}: ${step} ${event} request`);
+        assert.deepEqual(await readingVersionCheckpoint(page), before, `${caseId}: ${step} ${event} ${outcome} preserves reading`);
+        assert.equal(navigations, 0, `${caseId}: ${step} must not reload`);
+        assert.equal(documentLoads, 1, `${caseId}: ${step} must not request a new document`);
+        if (outcome === 'error') assert.equal(await page.locator('[data-document-update-error]').textContent(), 'Version check unavailable.');
+        assert.deepEqual(errors, []);
+      }
+      updated = true;
+      const loaded = page.waitForEvent('domcontentloaded');
+      await page.locator('[data-load-update]').click();
+      await loaded;
+      await mount(page, false);
+      await settleReadingVersion(page);
+      await page.waitForFunction(y => Math.abs(scrollY - (y + 400)) < 3, before.y);
+      const after = await readingVersionCheckpoint(page);
+      assert.equal(after.version, 'v2');
+      assert.equal(after.noteVersion, 'n1');
+      assert.ok(after.body.includes('Updated after explicit load.'));
+      assert.ok(Math.abs(after.headingTop - before.headingTop) < 3);
+      assert.equal(navigations, 1);
+      assert.equal(documentLoads, 2);
+      assert.equal(await page.locator('[data-reading-update]').isHidden(), true);
+      assert.equal(await page.locator('[data-document-update-error]').isHidden(), true);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
 
 const tocFixture = () => `<!doctype html><html><head><meta charset="utf-8"><style>
   body{margin:0}.topbar{height:40px;position:sticky;top:0;background:white}

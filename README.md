@@ -4,25 +4,26 @@ Coral is a self-hosted knowledge base that reads and writes Markdown files direc
 
 The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its CodeMirror editor provides syntax highlighting, live preview, undo/redo, and local browser drafts. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
-The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.3.0 release notes](sys/docs/releases/3.3.0.md) for the scoped performance improvements, recovery changes, verification evidence, and remaining limits.
+The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.0 release notes](sys/docs/releases/3.4.0.md) for cache behavior, Windows installation, backend changes, and verification limits.
 
 ## Install and start
 
-Coral has a native Rust backend. The executable includes the editor, formula and diagram renderers, fonts, and other web assets. The Linux x86_64 release packages run offline without runtime Rust, Go, Node.js, npm, or an additional C runtime. Git is optional: it adds commit history, while saves, search, version checks, backups, and trash work without it.
+Coral has a native Rust backend. The executable includes the editor, formula and diagram renderers, fonts, and other web assets. The Linux x86_64 release packages run offline without runtime Rust, Go, Node.js, npm, or an additional C runtime. Coral does not run Git for note operations. It preserves existing Git data.
 
 ### Downloads
 
-Download 3.3.0 from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.3.0). You can download on a connected computer and copy the files to an offline server. Source and tags are also mirrored on [Gitee](https://gitee.com/lw-liuwang/coral).
+Download 3.4.0 packages from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.4.0). You can download on a connected computer and copy the files to an offline computer. Source and tags are also mirrored on [Gitee](https://gitee.com/lw-liuwang/coral).
 
 | Deployment | Package |
 | --- | --- |
-| Ubuntu / Debian x86_64 server | `coral_3.3.0_amd64.deb` |
-| Linux x86_64 portable program | `coral-3.3.0-linux-amd64.tar.gz` |
+| Windows x64 desktop | `coral-3.4.0-windows-amd64-setup.exe` |
+| Ubuntu / Debian x86_64 server | `coral_3.4.0_amd64.deb` |
+| Linux x86_64 portable program | `coral-3.4.0-linux-amd64.tar.gz` |
 
 The DEB targets systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13 on amd64. On the server, run:
 
 ```bash
-sudo dpkg -i coral_3.3.0_amd64.deb
+sudo dpkg -i coral_3.4.0_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -33,13 +34,21 @@ The first installation enables and starts `coral.service`. `--print-urls` lists 
 
 The DEB uses existing OS components: `systemd-sysv`, `adduser`, and `init-system-helpers`. Installation does not fetch dependencies or invoke `apt`, npm, or an online installation script. The client computer needs an existing browser. External images, links, and services referenced by notes retain their own connectivity requirements.
 
-See [offline installation and data retention](sys/docs/design/installation.md) for migration, service management, upgrades, and removal. Verify downloads against the release's `SHA256SUMS`. Each package includes `BUILD.json` with its version, source commit, and build settings.
+See [offline installation and data retention](sys/docs/design/installation.md) for migration, service management, upgrades, and removal. Verify downloads against the release's `SHA256SUMS`. The release has separate `manifest-linux-amd64.json` and `manifest-windows-amd64.json` files. Each package includes `BUILD.json` with its version, source commit, and build settings.
 
 ### Portable Linux package
 
 Extract the Linux x86_64 archive into a writable directory and run `./coral`. Open [http://127.0.0.1:8300](http://127.0.0.1:8300); press `Ctrl+C` to stop. The portable version listens on loopback by default. Use the DEB for a system service with the intranet defaults described above.
 
 The first run creates `obsdian/default/` beside the program. When upgrading, retain `obsdian/`, `todolists/`, `.coral/`, and your existing `config.yaml`; replace only the program and instructions. Existing Markdown and language associations need no conversion. Use `--data-dir` to select an existing data location. The bundled `config.example.yaml` uses the current directory as its data root; copy it to `config.yaml` to customize it.
+
+### Windows desktop installer
+
+The Windows installer adds desktop and Start menu shortcuts. Open Coral to start the service in the notification area and open your browser. Closing the browser keeps Coral running. Use the tray menu to open Coral, open the data folder, view logs, or quit.
+
+Program files use `%LOCALAPPDATA%\Programs\Coral`. Notes use `Coral` in your Windows Documents folder. Configuration and logs use `%LOCALAPPDATA%\Coral`. Setup can use an existing data folder or configuration file. Updates and uninstall keep your notes and configuration. Startup at sign-in is optional and off by default.
+
+Download the Windows installer from the GitHub Releases link above. See [Windows packaging](sys/docs/design/installation.md#windows-desktop-installation) for build and test commands.
 
 ### Run from source
 
@@ -75,7 +84,9 @@ Web creation asks for a display name, which can contain Chinese or other Unicode
 
 MCP's `create_vault.name` selects the ASCII directory name and ID. It starts with a letter and permits letters, digits, hyphens, and underscores, up to 64 characters; the service converts it to lowercase. Use `display_name` for a separate human-readable name. Existing calls remain compatible.
 
-If `obsdian/` does not exist at startup, Coral creates `obsdian/default/`. If it already exists, Coral does not recreate a default vault you manually removed. After adding, deleting, or renaming vault directories on disk, use the refresh action at the top-right of the vault list. Manually removed managed vaults disappear from the list without entering Coral's trash.
+If `obsdian/` does not exist at startup, Coral creates `obsdian/default/`. If it already exists, Coral does not recreate a default vault you manually removed. After adding, deleting, or renaming vault directories on disk, reload the browser page to see the changes immediately. Manually removed managed vaults disappear from the list without entering Coral's trash.
+
+Read requests share cached results until browser reload, MCP `refresh_vaults`, or a Coral write clears the cache. The cache does not expire with time. To read external changes immediately, reload the browser page or call MCP `refresh_vaults`. There is no extra refresh button or automatic page reload. After a write operation returns, Coral clears the read cache on both success and error.
 
 An external vault registered in configuration remains listed as unavailable when its path cannot be accessed. Restore the path or remove its registration through the web interface.
 
@@ -91,7 +102,7 @@ A reading page has folder navigation, notes in the current folder, article headi
 
 Headings follow the current document's hierarchy. Clicking one jumps to that section; scrolling highlights the current section. The three navigation columns start open, even for notes with no headings. Header buttons toggle folders, notes, and headings independently, giving their space back to the article. Each column scrolls independently, and the browser remembers its open/closed state.
 
-The browser remembers the last note opened in each directory and the heading/scroll position of each note. Reloading or reopening restores that position; an explicit heading link takes precedence. Previous/next navigation starts at the beginning of the neighboring note. When a reading page or window becomes active, Coral checks the disk version and offers to load an update. It loads only after that action, preserving reading position and drawer preferences; an editor keeps its current draft. Reading history is local to the browser and does not mean a note was finished.
+The browser remembers the last note opened in each directory and the heading/scroll position of each note. Reloading or reopening restores that position; an explicit heading link takes precedence. Previous/next navigation starts at the beginning of the neighboring note. When a reading page or window becomes active, Coral checks for an updated version and offers to load it. Choosing the load action preserves the reading position and drawer preferences. An editor keeps its current draft. Version checks share the read cache. External edits become available after a browser reload or MCP refresh. Reading history is local to the browser and does not mean a note was finished.
 
 ### Search
 
@@ -190,13 +201,13 @@ Markdown files have a 16 MiB limit. Text reads require UTF-8; downloads preserve
 
 ## Saves, backups, and trash
 
-When Git is installed, Web and MCP writes record history in each vault's own `.git/`, committing only paths involved in that operation. Without Git, saves, version checks, local backups, and trash remain available. Before an update, Coral checks the document version and retains the previous file in `.coral-backups/`. Backups are excluded from search and are not automatically pruned.
+Coral does not run Git when you create, save, move, rename, delete, or restore notes. It does not create a Git repository or change existing Git history or staged files. Before an update, Coral checks the document version and retains the previous file in `.coral-backups/`. Backups are excluded from search and are not automatically pruned.
 
 Deleting a file or folder through Coral moves it into the vault's `.trash/`; deleting a managed vault moves it into `.coral/vault-trash/`. The web trash supports restoration, permanent deletion, and emptying. Restoration refuses to overwrite existing content.
 
 For external vaults, deletion recycles only the registration and leaves the source directory in place. Permanently deleting an external registration retains its configured ID; update configuration before reusing that ID. File trash manages only valid Coral entries with `.coral-trash.json`; unrecognized contents are preserved.
 
-Keep `.coral/`, which stores vault trash state. The repository's `.gitignore` excludes vault data, runtime state, and local configuration; each vault manages its own history.
+Keep `.coral/`, which stores vault trash state. The repository's `.gitignore` excludes vault data, runtime state, and local configuration. Existing vault Git history is retained.
 
 Detected failures during moves, renames, and recovery report affected URIs, conflicts, and retained recovery paths. A failed language-version creation can withdraw the incomplete translation into a backup. Inspect those results before retrying. External programs can still replace files concurrently, and filesystems differ in their crash and durability behavior. See [invariants and verification](sys/docs/design/invariants.md) for the tested guarantees, recovery rules, and remaining limits.
 
@@ -275,6 +286,7 @@ Parameters before the semicolon are required; those after it are optional.
 | --- | --- | --- |
 | `get_writing_guide` | Optional `topic`, default `all` | Authoring, review, language, calling, rendering, and sandbox guidance |
 | `list_vaults` | None | Vault names, descriptions, URIs, status, versions, and document counts |
+| `refresh_vaults` | None | Clear cached read results and return the current vault list |
 | `list_documents` | `vault_id`; `directory/cursor/limit` | One entry per note, language versions, paths, titles, versions, and pagination |
 | `search_documents` | `query`; `vault_id/cursor/limit` | Relevant snippets, line numbers, URIs, and versions; grouped notes use Chinese content |
 | `read_document` | `uri`; `offset/max_chars/heading/version` | Current-language Markdown chunks, language URIs, note version, outline, and pagination |
@@ -379,9 +391,9 @@ npm run test:browser -- --workers=1
 npm run test:properties -- --cases=100
 ```
 
-`npm test` builds the current source. It runs Rust tests, browser-state tests, Web/MCP comparisons, and the frozen TypeScript tests in `tests/reference/`. Browser tests use the Rust program with temporary vaults. They do not use a running user service or real notes. The frozen Go backend is in `tests/go-reference/`. Its optional checks require Go and run with `npm run test:reference:go`. Neither reference is included in the program.
+`npm test` builds the current source. It runs Rust tests, browser-state tests, Web/MCP comparisons, and the remaining TypeScript tests in `tests/reference/`. Browser tests use the Rust program with temporary vaults. They do not use a running user service or real notes. The Go reference and its optional check command have been removed. No Go toolchain is required. The TypeScript reference is test-only and is not included in the program.
 
-Install Chromium with `npx playwright install chromium`, or set `CORAL_BROWSER_EXECUTABLE` to an existing Chrome executable. The property runner adds generated and native fuzz checks; the [invariants guide](sys/docs/design/invariants.md) explains commands, optional SMT checks, model assumptions, and remaining coverage gaps. Passing tests and bounded proofs do not establish correctness for every input, filesystem, or crash schedule.
+Install Chromium with `npx playwright install chromium`, or set `CORAL_BROWSER_EXECUTABLE` to an existing Chrome executable. The property runner runs Rust tests and generated TypeScript checks; the [invariants guide](sys/docs/design/invariants.md) explains commands, optional SMT checks, model assumptions, and remaining coverage gaps. Passing tests and bounded proofs do not establish correctness for every input, filesystem, or crash schedule.
 
 ### Measure interface transitions
 
@@ -401,9 +413,9 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-The script checks versions and types, rebuilds web assets, and compiles for `x86_64-unknown-linux-musl`. The build machine needs Rust, that Rust target, Node.js, npm, and prepared dependencies. The release workflow uses Rust 1.100.1. The script creates archives and DEBs without system packaging tools. Outputs go to `output/coral-3.3.0/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
+The script checks versions and types, rebuilds web assets, and compiles for `x86_64-unknown-linux-musl`. The build machine needs Rust, that Rust target, Node.js, npm, and prepared dependencies. The release workflow uses Rust 1.100.1. The script creates archives and DEBs without system packaging tools. Outputs go to `output/coral-3.4.0/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
 
-`--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.3.0 release notes](sys/docs/releases/3.3.0.md) for changes and upgrade details.
+`--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.4.0 release notes](sys/docs/releases/3.4.0.md) for changes and upgrade details.
 
 The [installation verification guide](sys/docs/design/installation.md#installation-verification) provides reproducible installation, upgrade, removal, and retention checks. Images fetch dependencies during preparation; installation checks run in systemd containers with networking disabled. A container restart does not exercise a physical or virtual machine's kernel reboot.
 

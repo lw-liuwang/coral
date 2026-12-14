@@ -1,0 +1,105 @@
+name: Build Windows offline installer
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'sys/**'
+      - '.gitattributes'
+      - 'LICENSE'
+      - '.github/workflows/build-windows-installer.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coral-windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Preserve source line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.18.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - name: Prepare the fixed installer compiler
+        shell: pwsh
+        run: |
+          $compiler = $null
+          foreach ($candidate in @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            if (Test-Path -LiteralPath $candidate) {
+              $candidateInfo = (& $candidate '/O-' 'sys\packaging\windows\toolchain.iss' 2>&1 | Out-String)
+              if ($LASTEXITCODE -eq 0 -and $candidateInfo -match 'Compiler engine version: Inno Setup 6\.7\.1(?:\s|$)') { $compiler = $candidate; break }
+            }
+          }
+          if (-not $compiler) {
+            $temporary = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'tmp'
+            New-Item -ItemType Directory -Force -Path $temporary | Out-Null
+            $installer = Join-Path $temporary 'innosetup-6.7.1.exe'
+            Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe' -OutFile $installer
+            if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') { throw 'The Inno Setup download has a different checksum.' }
+            $destination = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6'
+            $install = Start-Process -FilePath $installer -ArgumentList @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/TASKS=""', "/DIR=`"$destination`"") -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw 'Cannot install the fixed Inno Setup compiler.' }
+            $compiler = Join-Path $destination 'ISCC.exe'
+          }
+          $compilerInfo = (& $compiler '/O-' 'sys\packaging\windows\toolchain.iss' 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'The compiler failed its build check.' }
+          Write-Output $compilerInfo
+          if ($compilerInfo -notmatch 'Compiler engine version: Inno Setup 6\.7\.1(?:\s|$)') { throw 'Expected Inno Setup 6.7.1. Check the hosted compiler before updating.' }
+          "CORAL_INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
+      - name: Install locked build dependencies
+        working-directory: sys
+        run: npm ci
+      - name: Verify Rust and client tests
+        working-directory: sys
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --all-targets --features windows-desktop --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build an isolated installer for installation checks
+        working-directory: sys
+        env:
+          CORAL_INSTALLER_APP_ID: 22D78A10-24BA-48B7-9004-152FA4984BE5
+        run: npm run package:windows -- --commit HEAD --output ..\output\windows-install-test
+      - name: Verify installation, startup, upgrade, and removal
+        working-directory: sys
+        run: |
+          $installer = @(Get-ChildItem -LiteralPath '..\output\windows-install-test' -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one isolated installer.' }
+          $workDirectory = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'tmp\coral-windows-install-check'
+          .\scripts\test-install-windows.ps1 -Installer $installer[0].FullName -WorkDirectory $workDirectory -AppId '22D78A10-24BA-48B7-9004-152FA4984BE5'
+      - name: Build the installer from the current commit
+        working-directory: sys
+        run: npm run package:windows -- --commit HEAD
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: coral-windows-install-check
+          path: |
+            ../tmp/coral-windows-install-check/report.json
+            ../tmp/coral-windows-install-check/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coral-windows-installer
+          path: output/coral-*/windows/*
+          if-no-files-found: error
+          retention-days: 14

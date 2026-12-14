@@ -74,7 +74,7 @@ try {
     'Extract into a writable directory, run ./coral, and open http://127.0.0.1:8300. Press Ctrl+C to stop. HTTP MCP is available at http://127.0.0.1:8300/mcp; use ./coral --stdio for stdio MCP.\n\n' +
     'The first run creates obsdian/default/ beside the program. When upgrading, retain obsdian/, todolists/, .coral/, config.yaml, and each vault\'s history, trash, and backups; replace only the program and instructions. The optional config.example.yaml uses data_dir: ".". No configuration is needed by default.\n\n' +
     'The portable version listens on loopback by default. For an Ubuntu/Debian systemd service with trusted-intranet HTTP access, use the DEB from the same release. The server needs no browser; the client computer needs an existing browser.\n\n' +
-    'Git is optional for commit history. Without Git, saves, search, version-conflict protection, local backups, and trash still work. External images, websites, and services retain their own connectivity requirements.\n\n' +
+    'Coral does not run Git for note operations. It preserves existing Git data. Search, version-conflict checks, local backups, and trash work without Git. External images, websites, and services retain their own connectivity requirements.\n\n' +
     'BUILD.json records build provenance. THIRD_PARTY_NOTICES.txt contains third-party license notices. Verify downloads using SHA256SUMS from the same release.\n';
   const config = 'server:\n  host: "127.0.0.1"\n  port: 8300\ndata_dir: "."\nsearch:\n  results_per_page: 20\nvaults: {}\n';
   const entries = [

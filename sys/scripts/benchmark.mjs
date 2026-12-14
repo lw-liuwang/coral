@@ -7,10 +7,20 @@ import { performance } from 'node:perf_hooks';
 // A repeatable workload, isolated from the configured vaults and running server.
 const args = process.argv.slice(2);
 const fence = String.fromCharCode(96).repeat(3);
-if (args.includes('--output') && !args[args.indexOf('--output') + 1]) throw new Error('--output requires a filename');
-const output = args.includes('--output') ? resolve(args[args.indexOf('--output') + 1]) : undefined;
+const argument = name => {
+  if (!args.includes(name)) return undefined;
+  const value = args[args.indexOf(name) + 1];
+  if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`);
+  return value;
+};
+const output = argument('--output') ? resolve(argument('--output')) : undefined;
+const binary = resolve(argument('--binary') ?? join('dist', process.platform === 'win32' ? 'coral.exe' : 'coral'));
+const noteCount = Number(argument('--notes') ?? 500);
+if (!Number.isSafeInteger(noteCount) || noteCount < 10 || noteCount > 10000) throw new Error('--notes must be between 10 and 10000');
+const groupSize = Math.ceil(noteCount / 10);
 const directory = await mkdtemp(join(tmpdir(), 'coral-performance-'));
 let child, browser;
+let translations = 0;
 try {
   const vault = join(directory, 'obsdian/bench');
   await mkdir(vault, { recursive: true });
@@ -18,20 +28,32 @@ try {
   for (let group = 0; group < 10; group++) {
     const folder = join(vault, `group-${String(group).padStart(2, '0')}`);
     await mkdir(join(folder, 'assets'), { recursive: true });
-    for (let i = 0; i < 50; i++) {
-      const id = `00000000-0000-0000-0000-${String(group * 50 + i + 1).padStart(12, '0')}`;
+    for (let i = 0; i < groupSize && group * groupSize + i < noteCount; i++) {
+      const id = `00000000-0000-0000-0000-${String(group * groupSize + i + 1).padStart(12, '0')}`;
       const body = `# Note ${group}-${i}\n\n` + Array.from({ length: 15 }, (_, j) =>
         `## Section ${j}\n\n  KV bandwidth cache measurements. ${'A paragraph with **important** content and [link](00.md). '.repeat(4)}\n\n[[00]]\n\n${fence}go\nfunc sample${j}() string { return "example" }\n${fence}\n\n`).join('');
       const metadata = `---\ntitle: Note ${group}-${i}\ncoral_note_id: ${id}\ncoral_language: zh\ncoral_primary: true\n---\n`;
       const name = String(i).padStart(2, '0');
       await writeFile(join(folder, name + '.md'), metadata + body);
-      if (i % 10 === 0) await writeFile(join(folder, name + '.en.md'), metadata.replace('language: zh', 'language: en').replace('primary: true', 'primary: false') + body);
+      if (i % 10 === 0) {
+        await writeFile(join(folder, name + '.en.md'), metadata.replace('language: zh', 'language: en').replace('primary: true', 'primary: false') + body);
+        translations++;
+      }
     }
     await writeFile(join(folder, 'assets/image.bin'), Buffer.alloc(1024 * 1024, 'x'));
   }
+  if (args.includes('--browser')) {
+    const ui = join(directory, 'obsdian/ui');
+    await mkdir(ui); await writeFile(join(ui, '.coral-vault.json'), '{"id":"ui"}');
+    const plain = Array.from({ length: 150 }, (_, i) => `## Section ${i}\n\n  A long article for measuring scrolling. ${'A paragraph of readable content. '.repeat(20)}\n\n`).join('');
+    const math = Array.from({ length: 150 }, (_, i) => `## Section ${i}\n\n  Inline $x_i = y_i + z_i$ and a displayed equation:\n\n$$\n\\operatorname{softmax}(x)_i = \\frac{e^{x_i}}{\\sum_j e^{x_j}}\n$$\n\n`).join('');
+    for (const [name, body] of [['plain', plain], ['math', math]]) {
+      await writeFile(join(ui, name + '.md'), `---\ntitle: ${name}\n---\n# ${name}\n\n` + body);
+    }
+  }
   const config = join(directory, 'config.json');
   await writeFile(config, JSON.stringify({ data_dir: directory }));
-  child = spawn(resolve('dist', process.platform === 'win32' ? 'coral.exe' : 'coral'), ['--config', config, '--listen', '127.0.0.1:0'],
+  child = spawn(binary, ['--config', config, '--listen', '127.0.0.1:0'],
     { windowsHide: true, env: { ...process.env, CORAL_DATA_DIR: directory }, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise(resolve => child.once('exit', resolve));
   const base = await new Promise((resolve, reject) => {
@@ -48,6 +70,7 @@ try {
   const uri = 'coral://vault/bench/group-00/00.md';
   const paths = {
     catalog: '/', directory: '/?vault=bench&directory=group-00',
+    root_directory: '/?vault=bench',
     document: '/document?' + new URLSearchParams({ uri }),
     version_check: '/api/document?' + new URLSearchParams({ uri, max_chars: '1' }),
     search: '/api/search?vault=bench&q=KV%20bandwidth',
@@ -59,7 +82,7 @@ try {
     if (!response.ok) throw new Error(`${path}: ${response.status}`);
     return { ms: Math.round((performance.now() - start) * 10) / 10, bytes };
   };
-  const results = { fixture: { notes: 500, translations: 50, attachment_bytes: 10 * 1024 * 1024 }, requests: {} };
+  const results = { fixture: { notes: noteCount, translations, attachment_bytes: 10 * 1024 * 1024 }, requests: {} };
   for (const [name, path] of Object.entries(paths)) {
     const first = await request(path);
     const warm = [];
@@ -70,10 +93,6 @@ try {
   results.concurrent_document_version_search_ms = await Promise.all([paths.document, paths.version_check, paths.search].map(async path => (await request(path)).ms));
   if (args.includes('--browser')) {
     const { chromium } = await import('@playwright/test');
-    const ui = join(directory, 'obsdian/ui');
-    await mkdir(ui); await writeFile(join(ui, '.coral-vault.json'), '{"id":"ui"}');
-    const plain = Array.from({ length: 150 }, (_, i) => `## Section ${i}\n\n  A long article for measuring scrolling. ${'A paragraph of readable content. '.repeat(20)}\n\n`).join('');
-    const math = Array.from({ length: 150 }, (_, i) => `## Section ${i}\n\n  Inline $x_i = y_i + z_i$ and a displayed equation:\n\n$$\n\\operatorname{softmax}(x)_i = \\frac{e^{x_i}}{\\sum_j e^{x_j}}\n$$\n\n`).join('');
     browser = await chromium.launch({ headless: true, ...(process.env.CORAL_BROWSER_EXECUTABLE ? { executablePath: process.env.CORAL_BROWSER_EXECUTABLE } : {}) });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     await page.addInitScript(() => {
@@ -82,8 +101,7 @@ try {
       new PerformanceObserver(list => { for (const task of list.getEntries()) window.__longTasks.push({ start: Math.round(task.startTime), ms: Math.round(task.duration) }); }).observe({ type: 'longtask', buffered: true });
     });
     results.browser = {};
-    for (const [name, body] of [['plain', plain], ['math', math]]) {
-      await writeFile(join(ui, name + '.md'), `---\ntitle: ${name}\n---\n# ${name}\n\n` + body);
+    for (const name of ['plain', 'math']) {
       await page.goto(base + '/document?' + new URLSearchParams({ uri: `coral://vault/ui/${name}.md` }), { waitUntil: 'networkidle' });
       if (name === 'math') await page.waitForFunction(() => document.querySelectorAll('[data-math-rendered]').length === 300);
       results.browser[name] = await page.evaluate(async () => {

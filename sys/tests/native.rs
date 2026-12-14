@@ -1,3 +1,7 @@
+#[path = "support/registry.rs"]
+mod registry_fixture;
+use registry_fixture::fixture;
+
 use coral::{config::Config, content::*, document_ci, markdown, mcp, vault::*, web::App};
 use serde_json::{Value, json};
 use std::fs;
@@ -138,15 +142,6 @@ fn search_and_scan_refresh_after_same_size_external_replacement() {
     assert_eq!(r.search("Bravo", "default", 20, 0).unwrap()["total"], 1);
     assert_ne!(r.document(&d.uri).unwrap().version, d.version);
 }
-fn fixture() -> (tempfile::TempDir, Registry) {
-    let directory = tempfile::tempdir().unwrap();
-    let registry = Registry::new(Config {
-        data_dir: directory.path().into(),
-        ..Config::default()
-    })
-    .unwrap();
-    (directory, registry)
-}
 fn review(content: &str) -> Value {
     let checks=document_ci::CHECK_NAMES.into_iter().map(|name|(name.into(),json!({"status":"pass","reason":"The synthetic fixture defines the source, action, and expected text."}))).collect::<serde_json::Map<_,_>>();
     json!({"content_sha256":digest(content.as_bytes()),"checks":checks})
@@ -189,7 +184,7 @@ fn updates_keep_metadata_backups_and_reject_stale_versions() {
         .unwrap();
     let updated = r.update(&d.uri, "New text.", &d.version).unwrap();
     assert_eq!(updated.metadata["owner"], "writer");
-    assert_eq!(updated.body, "New text.");
+    assert_eq!(updated.body.as_ref(), "New text.");
     assert!(r.update(&d.uri, "Stale.", &d.version).is_err());
     let vault = r.vault("default").unwrap();
     assert!(
@@ -198,9 +193,108 @@ fn updates_keep_metadata_backups_and_reject_stale_versions() {
             .any(
                 |entry| fs::read_to_string(entry.unwrap().path().join("Original.md"))
                     .ok()
-                    .is_some_and(|raw| raw == d.raw)
+                    .is_some_and(|raw| raw == d.raw.as_ref())
             )
     );
+}
+#[test]
+fn saving_notes_does_not_create_or_change_git_history() {
+    for existing_repository in [false, true] {
+        let (_directory, r) = fixture();
+        let vault = r.vault("default").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Coral test",
+                    "-c",
+                    "user.email=coral-test@local",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&vault.root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        };
+        let before = existing_repository.then(|| {
+            fs::write(vault.root.join("user.md"), "Committed user text.").unwrap();
+            git(&["init", "-q"]);
+            git(&["add", "--", "user.md"]);
+            git(&["commit", "-q", "-m", "Initial fixture"]);
+            fs::write(vault.root.join("user.md"), "User staged text.").unwrap();
+            git(&["add", "--", "user.md"]);
+            (
+                git(&["rev-parse", "HEAD"]),
+                fs::read(vault.root.join(".git/index")).unwrap(),
+            )
+        });
+        let assert_git_unchanged = |operation: &str| {
+            if let Some((head, index)) = &before {
+                assert_eq!(
+                    &git(&["rev-parse", "HEAD"]),
+                    head,
+                    "{operation} changed HEAD"
+                );
+                assert_eq!(
+                    &fs::read(vault.root.join(".git/index")).unwrap(),
+                    index,
+                    "{operation} changed the Git index"
+                );
+            } else {
+                assert!(
+                    !vault.root.join(".git").exists(),
+                    "{operation} created a Git repository"
+                );
+            }
+        };
+        let source = r
+            .create("default", "Saved", "Created text.", Metadata::new(), "", "")
+            .unwrap();
+        let source_path = vault.root.join(&source.relative);
+        assert!(
+            fs::read_to_string(&source_path)
+                .unwrap()
+                .ends_with("Created text.")
+        );
+        assert_git_unchanged("create");
+        let updated = r
+            .update(&source.uri, "Edited text.", &source.version)
+            .unwrap();
+        assert!(
+            fs::read_to_string(&source_path)
+                .unwrap()
+                .ends_with("Edited text.")
+        );
+        assert_git_unchanged("update");
+        let translated = r
+            .create_language(
+                &source.uri,
+                "en",
+                "English text.",
+                &updated.version,
+                "zh",
+                "English",
+            )
+            .unwrap();
+        assert!(
+            fs::read_to_string(vault.root.join(&translated.relative))
+                .unwrap()
+                .ends_with("English text.")
+        );
+        assert!(
+            fs::read_to_string(&source_path)
+                .unwrap()
+                .ends_with("Edited text.")
+        );
+        assert_git_unchanged("create language");
+    }
 }
 #[test]
 fn ci_requires_contextual_review_and_rescans_changed_drafts() {

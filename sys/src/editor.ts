@@ -12,6 +12,7 @@ import { renderMath } from './math-client.js';
 import { classHighlighter } from '@lezer/highlight';
 import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
+import { changedCharacterCount } from './editor-count.js';
 
 export function mountEditor() {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -54,9 +55,12 @@ export function mountEditor() {
   const initial: Draft = { ...snapshot(), content: fallbackTextarea.defaultValue,
     title: title?.defaultValue ?? '', directory: defaultLanguage(directory) ?? '',
     language: defaultLanguage(language), sourceLanguage: defaultLanguage(sourceLanguage) };
-  let baseline = fingerprint(initial);
+  const baseline = fingerprint(initial);
   let savedBaseline = initial;
-  const dirty = () => fingerprint(snapshot()) !== baseline;
+  let characterCount = Array.from(textarea.value).length;
+  const dirty = () => textarea.value !== savedBaseline.content || (title?.value ?? '') !== savedBaseline.title
+    || (directory?.value ?? '') !== savedBaseline.directory || (language?.value ?? '') !== (savedBaseline.language ?? '')
+    || (sourceLanguage?.value ?? '') !== (savedBaseline.sourceLanguage ?? '');
   let store: DraftStore | undefined;
   let pending: DraftRecord[] = [];
   let consumed = new Set<string>();
@@ -164,14 +168,15 @@ export function mountEditor() {
     }
     const saveLocation = form.querySelector<HTMLElement>('[data-save-location]');
     if (saveLocation) saveLocation.textContent = directory?.value || '知识库根目录';
-    count.textContent = `${Array.from(textarea!.value).length.toLocaleString()} 字符 · ${textarea!.value.split('\n').length} 行`;
+    count.textContent = `${characterCount.toLocaleString()} 字符 · ${view.state.doc.lines} 行`;
     clearTimeout(previewTimer);
     // Abort immediately so an older response cannot replace the latest preview.
     controller?.abort();
     previewTimer = setTimeout(() => void render(), 250);
     clearTimeout(draftTimer);
-    status.textContent = saving ? '正在保存…' : dirty() ? '未保存' : '未修改';
-    if (dirty()) {
+    const modified = dirty();
+    status.textContent = saving ? '正在保存…' : modified ? '未保存' : '未修改';
+    if (modified) {
       draftTimer = setTimeout(persist, 400);
     } else {
       try { store?.clearOwn(); } catch { /* Optional storage. */ }
@@ -262,7 +267,10 @@ export function mountEditor() {
       ...markdownKeymap, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
     ]),
     EditorView.updateListener.of(update => {
-      if (update.docChanged) { textarea!.value = update.state.doc.toString(); changed(); }
+      if (update.docChanged) {
+        characterCount = changedCharacterCount(characterCount, update.changes, update.startState.doc, update.state.doc);
+        textarea!.value = update.state.doc.toString(); changed();
+      }
       if (update.docChanged || update.selectionSet) updateFormatState();
     }),
   ] }) });
@@ -395,7 +403,6 @@ export function mountEditor() {
     status.textContent = '正在保存…';
     clearTimeout(draftTimer);
     const submittedSnapshot = snapshot();
-    const submitted = fingerprint(submittedSnapshot);
     try {
       const payload = new URLSearchParams();
       new FormData(form).forEach((value, key) => { if (typeof value === 'string') payload.set(key, value); });
@@ -404,7 +411,6 @@ export function mountEditor() {
       if (response.status === 409) show(conflictActions, true);
       if (!response.ok) throw new Error(data.error ?? '保存失败，请重试');
       saving = false;
-      baseline = submitted;
       savedBaseline = { ...submittedSnapshot, version: data.version };
       if (version) version.value = data.version;
       try { store?.markSaved(submittedSnapshot); } catch { /* Preserved snapshots remain recoverable if marking fails. */ }

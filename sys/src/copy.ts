@@ -17,14 +17,14 @@ function rememberSelection(): SelectionState {
 
 function restoreSelection(state: SelectionState) {
   if (state.focus?.isConnected) state.focus.focus({ preventScroll: true });
-  if (state.input?.element.isConnected) {
-    const { element, start, end, direction } = state.input;
-    element.setSelectionRange(start, end, direction);
-  }
   const selection = getSelection();
   if (selection) {
     selection.removeAllRanges();
     for (const range of state.ranges) if (range.commonAncestorContainer.isConnected) selection.addRange(range);
+  }
+  if (state.input?.element.isConnected) {
+    const { element, start, end, direction } = state.input;
+    element.setSelectionRange(start, end, direction);
   }
 }
 

@@ -43,10 +43,10 @@ fn language_options(selected: &str) -> String {
 }
 impl Registry {
     pub fn directory_picker(&self, id: &str, selected: &str, label: &str) -> Result<String> {
-        let directories = self.scan(id)?.directories;
+        let scan = self.scan(id)?;
         let mut found = false;
         let mut out = format!("<label>{}<select name=\"directory\">", escape(label));
-        for directory in directories {
+        for directory in &scan.directories {
             let chosen = if directory == selected {
                 found = true;
                 " selected"
@@ -55,11 +55,11 @@ impl Registry {
             };
             out += &format!(
                 r#"<option value="{}"{chosen}>{}</option>"#,
-                escape(&directory),
+                escape(directory),
                 escape(if directory.is_empty() {
                     "知识库根目录"
                 } else {
-                    &directory
+                    directory
                 })
             );
         }
@@ -140,7 +140,7 @@ impl Registry {
                 label = "Markdown 正文";
                 action = "/edit";
                 if !fields.contains_key("content") {
-                    content = d.raw;
+                    content = d.raw.to_string();
                 }
                 preview += &format!(
                     r#"<input type="hidden" id="preview-uri" value="{}">"#,
@@ -486,10 +486,11 @@ impl Registry {
                 "{skipped} 项回收内容无法读取，未被清空；原文件仍保留在磁盘。"
             ));
         }
-        let back = if id.is_empty() {
-            "/".into()
-        } else {
+        let available = !id.is_empty() && self.vault(id).is_ok();
+        let back = if available {
             directory_url(id, "")
+        } else {
+            "/".into()
         };
         let mut header = format!(
             r#"<div class="page-head"><h1>回收站 <span class="muted">{} 项</span></h1><div class="btns">{}"#,
@@ -515,7 +516,7 @@ impl Registry {
             &content,
             nonce,
             PageOptions {
-                vault_id: id.into(),
+                vault_id: if available { id.into() } else { String::new() },
                 header,
                 ..Default::default()
             },
@@ -527,16 +528,16 @@ impl Registry {
         let (mut inbound, mut outbound) = (HashSet::new(), HashSet::new());
         let mut broken = vec![];
         for d in &scan.documents {
-            for target in markdown::wiki_targets(&d.body) {
+            for target in d.wiki_targets().iter() {
                 outbound.insert(d.uri.clone());
-                if let Some(other) = links.resolve(&target, Some(d), false) {
-                    inbound.insert(other.uri);
+                if let Some(other) = links.resolve(target, Some(d), false) {
+                    inbound.insert(other.uri.clone());
                 } else {
                     broken.push(format!(
                         r#"<li><a href="{}">{}</a>：{}</li>"#,
                         escape(&view_url(&d.uri)),
                         escape(&d.title),
-                        escape(&target)
+                        escape(target)
                     ));
                 }
             }

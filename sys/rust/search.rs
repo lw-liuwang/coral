@@ -143,6 +143,7 @@ fn snippet(document: &Document, hits: &[Hit]) -> (String, usize) {
 impl Registry {
     pub fn search(&self, query: &str, id: &str, limit: usize, cursor: usize) -> Result<Value> {
         let query = query.trim();
+        let id = id.trim();
         if query.is_empty() || query.encode_utf16().count() > 500 || !(1..=100).contains(&limit) {
             return Err(Error::new(400, "搜索参数无效"));
         }

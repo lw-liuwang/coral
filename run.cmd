@@ -39,9 +39,6 @@ if errorlevel 1 (
 node -e "const [major, minor] = process.versions.node.split('.').map(Number); if (major < 22 || (major === 22 && minor < 13)) { console.error('[coral] Node.js 22.13+ is required. Install Node.js 24 LTS from https://nodejs.org/'); process.exit(1); }"
 if errorlevel 1 exit /b %errorlevel%
 
-where git >nul 2>&1
-if errorlevel 1 echo [coral] Git was not found. Install Git for Windows to enable version history.
-
 if not exist "node_modules\" (
   echo [coral] Installing dependencies...
   call npm.cmd ci

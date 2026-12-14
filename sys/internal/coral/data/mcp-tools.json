@@ -37,6 +37,25 @@
     }
   },
   {
+    "name": "refresh_vaults",
+    "description": "Read external knowledge-base changes now. Ordinary reads reuse cached results until refresh or a Coral write. The cache does not expire with time. Coral writes update reads immediately. This tool clears the read cache and returns the current knowledge bases and document counts. It does not change files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "list_vaults",
     "description": "List available Obsidian knowledge bases and document counts.",
     "inputSchema": {
@@ -828,7 +847,7 @@
   },
   {
     "name": "update_document",
-    "description": "Replace the current language file with complete Markdown using the latest version from read_document. Other language versions are preserved and are not automatically synchronized. Keep coral_note_id, coral_language and coral_primary unchanged; the service preserves these grouping fields when omitted and rejects attempts to change them. Consult get_writing_guide; read every chunk without a heading filter before editing, preserve unrelated content, and reread/reconcile on version conflicts. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Use attractive layout and optional interaction with self-contained HTML/CSS/JS (no CDN/network). Fenced mermaid is also supported; html source displays code. Includes YAML frontmatter when supplied; omitting frontmatter preserves existing properties. Keeps a backup and records Git history when available. Returns the updated URI and version.",
+    "description": "Replace the current language file with complete Markdown using the latest version from read_document. Other language versions are preserved and are not automatically synchronized. Keep coral_note_id, coral_language and coral_primary unchanged; the service preserves these grouping fields when omitted and rejects attempts to change them. Consult get_writing_guide; read every chunk without a heading filter before editing, preserve unrelated content, and reread/reconcile on version conflicts. Submit first without ci_review to get server CI feedback; no content is saved. Review and repair the draft as described by get_writing_guide(topic=ci). Resubmit complete content with ci_review for the final text. The server reruns fixed checks and saves only when both stages pass. Keep review reports out of content. Omit disclaimers and repetitive liability notices from authored prose; do not restate user responsibility. Prefer fenced html for diagram creation and revision, converting existing diagrams in the requested editing scope to HTML where practical while preserving their meaning. Use attractive layout and optional interaction with self-contained HTML/CSS/JS (no CDN/network). Fenced mermaid is also supported; html source displays code. Includes YAML frontmatter when supplied; omitting frontmatter preserves existing properties. Keeps a backup without running Git. Returns the updated URI and version.",
     "inputSchema": {
       "type": "object",
       "properties": {

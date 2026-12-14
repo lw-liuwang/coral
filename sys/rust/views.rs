@@ -1,7 +1,7 @@
 use crate::{
     Result,
     content::*,
-    markdown::{self, Links, RenderedHeading, edit_url, escape, strip_extension, view_url},
+    markdown::{Links, RenderedHeading, edit_url, escape, strip_extension, view_url},
     search::{query_hits, tokens},
     string,
     vault::*,
@@ -401,17 +401,17 @@ impl Registry {
             "topbar"
         };
         Ok(format!(
-            r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="editor-style-nonce" content="{}"><title>{} · coral</title><script src="/static/drawers.js"></script><link rel="stylesheet" href="/static/coral.css"><link rel="stylesheet" href="/static/highlight.css"><link rel="stylesheet" href="/static/katex/katex.min.css"></head><body class="{class}">{sidebar}{note_list}{outline}<main class="workspace"><header class="{top_class}">{header}</header><div class="page-content">{content}</div></main><script type="module" src="/static/client.js"></script></body></html>"#,
+            r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="editor-style-nonce" content="{}"><title>{} · coral</title><link rel="icon" type="image/svg+xml" href="/static/coral.svg"><script src="/static/drawers.js"></script><link rel="stylesheet" href="/static/coral.css"><link rel="stylesheet" href="/static/highlight.css"><link rel="stylesheet" href="/static/katex/katex.min.css"></head><body class="{class}">{sidebar}{note_list}{outline}<main class="workspace"><header class="{top_class}">{header}</header><div class="page-content">{content}</div></main><script type="module" src="/static/client.js"></script></body></html>"#,
             escape(nonce),
             escape(title)
         ))
     }
     pub fn folder_tree(&self, id: &str, dir: &str) -> Result<String> {
-        let directories = self.scan(id)?.directories;
-        let mut children: HashMap<String, Vec<String>> = HashMap::new();
-        for d in directories {
+        let scan = self.scan(id)?;
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for d in &scan.directories {
             if !d.is_empty() {
-                children.entry(parent(&d).into()).or_default().push(d);
+                children.entry(parent(d)).or_default().push(d);
             }
         }
         fn link(id: &str, path: &str, label: &str, dir: &str) -> String {
@@ -434,45 +434,48 @@ impl Registry {
             id: &str,
             path: &str,
             dir: &str,
-            children: &HashMap<String, Vec<String>>,
-        ) -> String {
-            let mut entry = link(id, path, filename(path), dir);
+            children: &HashMap<&str, Vec<&str>>,
+            html: &mut String,
+        ) {
+            html.push_str("<li>");
             if let Some(nodes) = children.get(path) {
-                entry = format!(
-                    r#"<details{}><summary aria-label="展开或收起文件夹：{}">{entry}</summary><ul>{}</ul></details>"#,
+                html.push_str(&format!(
+                    r#"<details{}><summary aria-label="展开或收起文件夹：{}">{}</summary><ul>"#,
                     if path == dir || dir.starts_with(&format!("{path}/")) {
                         " open"
                     } else {
                         ""
                     },
                     escape(path),
-                    nodes
-                        .iter()
-                        .map(|n| branch(id, n, dir, children))
-                        .collect::<String>()
-                );
+                    link(id, path, filename(path), dir)
+                ));
+                for node in nodes {
+                    branch(id, node, dir, children, html);
+                }
+                html.push_str("</ul></details>");
+            } else {
+                html.push_str(&link(id, path, filename(path), dir));
             }
-            format!("<li>{entry}</li>")
+            html.push_str("</li>");
         }
-        Ok(format!(
-            r#"<nav class="folder-tree" aria-label="目录树">{}<ul>{}</ul></nav>"#,
-            link(id, "", "根目录", dir),
-            children
-                .get("")
-                .map(|nodes| nodes
-                    .iter()
-                    .map(|p| branch(id, p, dir, &children))
-                    .collect::<String>())
-                .unwrap_or_default()
-        ))
+        let mut html = format!(
+            r#"<nav class="folder-tree" aria-label="目录树">{}<ul>"#,
+            link(id, "", "根目录", dir)
+        );
+        if let Some(nodes) = children.get("") {
+            for node in nodes {
+                branch(id, node, dir, &children, &mut html);
+            }
+        }
+        html.push_str("</ul></nav>");
+        Ok(html)
     }
     pub fn catalog(&self, nonce: &str, trashed: bool, result: &str) -> Result<String> {
         let listing = self.list_vaults()?;
         let vaults = listing["vaults"].as_array().unwrap();
         let header = format!(
-            r#"<div class="page-head"><h1>知识库 <span class="muted">{} 个</span></h1><div class="btns">{}{}</div></div>"#,
+            r#"<div class="page-head"><h1>知识库 <span class="muted">{} 个</span></h1><div class="btns">{}</div></div>"#,
             vaults.len(),
-            button("/", "刷新知识库", "refresh-cw", false),
             button("/vaults/new", "创建知识库", "folder-plus", true)
         );
         let mut content = self.web_result_notice(result);
@@ -756,22 +759,19 @@ impl Registry {
     }
     pub fn document_page(
         &self,
-        mut d: Document,
+        uri: &str,
         nonce: &str,
         return_to: &str,
         op: &str,
     ) -> Result<String> {
-        let family = self.family(&d.uri)?;
-        d = family
-            .versions
-            .iter()
-            .find(|v| v.uri == d.uri)
-            .unwrap()
-            .clone();
+        let (id, relative) = parse_uri(uri)?;
+        let uri = resource_uri(&id, &relative);
+        let family = self.family(&uri)?;
+        let d = family.versions.iter().find(|v| v.uri == uri).unwrap();
         let dir = parent(&family.primary.relative);
         let scan = self.scan(&d.vault_id)?;
-        let notes = scan.notes();
-        let mut rendered = markdown::render(&d.body, &scan.documents, Some(&d), &d.metadata);
+        let links = Links::new(&scan.documents);
+        let mut rendered = self.render_document(&scan, d, &links);
         let mut title_anchor = String::new();
         if rendered.html.starts_with("<h1 ")
             && let Some(end) = rendered.html.find("</h1>")
@@ -872,9 +872,10 @@ impl Registry {
                 escape(&resource_uri(&d.vault_id, dir)),
                 rendered.html
             );
-        let siblings: Vec<_> = notes
-            .into_iter()
+        let siblings: Vec<_> = scan
+            .primary_documents()
             .filter(|n| parent(&n.relative) == dir)
+            .map(|n| scan.groups[&n.uri].describe(n.clone()))
             .collect();
         if let Some(index) = siblings.iter().position(|n| n.uri == family.primary.uri) {
             let neighbor = |at: Option<usize>, next: bool| {
@@ -905,12 +906,16 @@ impl Registry {
                 neighbor(Some(index + 1), true)
             );
         }
-        let links = Links::new(&scan.documents);
         let targets: HashSet<_> = family.versions.iter().map(|d| d.uri.clone()).collect();
         let mut backlinks = vec![];
         let mut seen = HashSet::new();
         for other in &scan.documents {
-            if markdown::wiki_targets(&other.body).iter().any(|t| {
+            let mut previous = None;
+            if other.wiki_targets().iter().any(|t| {
+                if previous == Some(t) {
+                    return false;
+                }
+                previous = Some(t);
                 links
                     .resolve(t, Some(other), false)
                     .is_some_and(|d| targets.contains(&d.uri))
@@ -974,6 +979,7 @@ impl Registry {
         )
     }
     pub fn search_page(&self, id: &str, q: &str, cursor: usize, nonce: &str) -> Result<String> {
+        let id = id.trim();
         let found = if q.trim().is_empty() {
             json!({"results":[],"total":0,"next_cursor":null,"unavailable_vaults":[],"skipped_documents":0})
         } else {
@@ -986,12 +992,19 @@ impl Registry {
                 query(&[("q", q), ("vault", id), ("cursor", &offset.to_string())])
             )
         };
+        let vaults = self.vaults()?;
         let mut content = String::new();
-        if found["unavailable_vaults"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty())
-        {
-            content += &alert("部分知识库暂不可用，未包含在搜索结果中。");
+        let unavailable = found["unavailable_vaults"].as_array().unwrap();
+        if !unavailable.is_empty() {
+            let unavailable_names: Vec<_> = vaults
+                .iter()
+                .filter(|vault| unavailable.contains(&json!(resource_uri(&vault.id, ""))))
+                .map(|vault| vault.name.as_str())
+                .collect();
+            content += &alert(&format!(
+                "部分知识库暂不可用，未包含在搜索结果中：{}。",
+                unavailable_names.join("、")
+            ));
         }
         let skipped = found["skipped_documents"].as_u64().unwrap_or(0);
         if skipped > 0 {
@@ -999,7 +1012,7 @@ impl Registry {
                 "{skipped} 个文档无法读取或超过大小限制，未包含在搜索结果中。"
             ));
         }
-        let names: HashMap<_, _> = self.vaults()?.into_iter().map(|v| (v.id, v.name)).collect();
+        let names: HashMap<_, _> = vaults.into_iter().map(|v| (v.id, v.name)).collect();
         for item in results {
             let uri = string(&item["uri"]);
             let note = if string(&item["note_uri"]).is_empty() {

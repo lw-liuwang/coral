@@ -24,17 +24,40 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use include_dir::{Dir, include_dir};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
-    sync::{Arc, RwLock},
+    path::Path,
+    sync::{Arc, LazyLock, Mutex, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/internal/assets/web");
+static ASSET_TAGS: LazyLock<HashMap<&'static Path, OnceLock<String>>> = LazyLock::new(|| {
+    fn add_directory(
+        directory: &'static Dir<'static>,
+        tags: &mut HashMap<&'static Path, OnceLock<String>>,
+    ) {
+        tags.extend(directory.files().map(|file| (file.path(), OnceLock::new())));
+        for child in directory.dirs() {
+            add_directory(child, tags);
+        }
+    }
+    let mut tags = HashMap::new();
+    add_directory(&ASSETS, &mut tags);
+    tags
+});
+#[cfg(test)]
+#[path = "web_cache_tests.rs"]
+mod cache_tests;
+#[cfg(test)]
+#[path = "web_error_tests.rs"]
+mod error_tests;
 pub struct App {
     pub registry: Registry,
     pub nonce: String,
     gate: RwLock<()>,
+    reads: Mutex<Registry>,
 }
 struct Upload {
     name: String,
@@ -49,10 +72,13 @@ impl App {
                 "web assets missing: run npm run build:assets before cargo build",
             ));
         }
+        let registry = Registry::new(config)?;
+        let reads = Mutex::new(registry.cached_reads());
         Ok(Arc::new(Self {
-            registry: Registry::new(config)?,
+            registry,
             nonce: STANDARD.encode(uuid::Uuid::new_v4().as_bytes()),
             gate: RwLock::new(()),
+            reads,
         }))
     }
     pub fn router(self: Arc<Self>) -> Router {
@@ -70,12 +96,24 @@ impl App {
     ) -> Result<T> {
         if write {
             let _guard = self.gate.write().unwrap();
-            let _file = self.write_lock()?;
-            operation(&self.registry.scoped(false))
+            let _file = self.write_lock().inspect_err(|_| self.reset_reads())?;
+            let result = operation(&self.registry.scoped(false));
+            self.reset_reads();
+            result
         } else {
             let _guard = self.gate.read().unwrap();
-            operation(&self.registry.scoped(true))
+            operation(&self.read_scope())
         }
+    }
+    fn read_scope(&self) -> Registry {
+        self.reads.lock().unwrap().scoped(true)
+    }
+    fn reset_reads(&self) {
+        *self.reads.lock().unwrap() = self.registry.cached_reads();
+    }
+    pub fn refresh(&self) {
+        let _guard = self.gate.write().unwrap();
+        self.reset_reads();
     }
     fn write_lock(&self) -> Result<fs::File> {
         let root = &self.registry.config.data_dir;
@@ -106,6 +144,9 @@ impl App {
         }
     }
     pub fn mcp(&self, request: &Value) -> Option<Value> {
+        if request["method"] == "tools/call" && request["params"]["name"] == "refresh_vaults" {
+            self.refresh();
+        }
         let write = request["method"] == "tools/call"
             && !mcp::tool_is_read_only(string(&request["params"]["name"]));
         match self.execute(write, |registry| Ok(mcp::rpc(registry, request))) {
@@ -197,7 +238,7 @@ impl App {
                     r.write_page("language", id, uri, &self.nonce, q, None)?
                 }
                 "/document" => r.document_page(
-                    r.document(uri)?,
+                    uri,
                     &self.nonce,
                     &search_return(s("return_to")),
                     s("operation"),
@@ -549,49 +590,68 @@ impl App {
             }
             _ => Err(Error::new(404, "页面不存在")),
         })();
-        if !json_response && let Err(error) = &result {
-            let page = match path {
-                "/new" | "/edit" | "/languages/new" => r.write_page(
-                    if path == "/new" {
-                        "new"
-                    } else if path == "/edit" {
-                        "edit"
-                    } else {
-                        "language"
-                    },
-                    id,
-                    uri,
-                    &self.nonce,
-                    &fields,
-                    Some(error),
-                ),
-                "/rename" | "/move" => r.organize_page(
-                    path.trim_start_matches('/'),
-                    uri,
-                    &self.nonce,
-                    &fields,
-                    &error.message,
-                    &error.details,
-                ),
-                "/vaults/new" | "/directories/new" => r.simple_form(
-                    if path == "/vaults/new" {
-                        "vault"
-                    } else {
-                        "directory"
-                    },
-                    id,
-                    s("directory"),
-                    &self.nonce,
-                    &fields,
-                    &error.message,
-                ),
-                _ => return result,
-            };
-            if let Ok(html) = page {
-                return Ok(response_html(error.status, html));
-            }
+        Ok(result.unwrap_or_else(|error| {
+            self.form_error(r, path, header(headers, "accept"), &fields, error)
+        }))
+    }
+    fn form_error(
+        &self,
+        r: &Registry,
+        path: &str,
+        accept: &str,
+        fields: &Fields,
+        error: Error,
+    ) -> Response {
+        if accept == "application/json" || error.details["recovery"]["partial"] == true {
+            return self.error(path, accept, error);
         }
-        result
+        let id = if field(fields, "vault").is_empty() {
+            "default"
+        } else {
+            field(fields, "vault")
+        };
+        let uri = field(fields, "uri");
+        let page = match path {
+            "/new" | "/edit" | "/languages/new" => r.write_page(
+                if path == "/new" {
+                    "new"
+                } else if path == "/edit" {
+                    "edit"
+                } else {
+                    "language"
+                },
+                id,
+                uri,
+                &self.nonce,
+                fields,
+                Some(&error),
+            ),
+            "/rename" | "/move" => r.organize_page(
+                path.trim_start_matches('/'),
+                uri,
+                &self.nonce,
+                fields,
+                &error.message,
+                &error.details,
+            ),
+            "/vaults/new" | "/directories/new" => r.simple_form(
+                if path == "/vaults/new" {
+                    "vault"
+                } else {
+                    "directory"
+                },
+                id,
+                field(fields, "directory"),
+                &self.nonce,
+                fields,
+                &error.message,
+            ),
+            _ => return self.error(path, accept, error),
+        };
+        match page {
+            Ok(html) => response_html(error.status, html),
+            Err(_) => self.error(path, accept, error),
+        }
     }
     fn finish_web_result(&self, r: &Registry, result: Value, target: &str) -> Result<Response> {
         match r.save_web_result(result.clone()) {
@@ -702,6 +762,25 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .get(name)
         .and_then(|s| s.to_str().ok())
         .unwrap_or("")
+}
+fn browser_refresh(headers: &HeaderMap) -> bool {
+    if header(headers, "sec-fetch-mode") != "navigate" {
+        return false;
+    }
+    headers.get_all("cache-control").iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').any(|directive| {
+                let directive = directive.trim();
+                directive.eq_ignore_ascii_case("no-cache")
+                    || directive.split_once('=').is_some_and(|(key, value)| {
+                        key.trim().eq_ignore_ascii_case("max-age")
+                            && value.trim().trim_matches('"') == "0"
+                    })
+            })
+        })
+    }) || header(headers, "pragma")
+        .split(',')
+        .any(|directive| directive.trim().eq_ignore_ascii_case("no-cache"))
 }
 fn set_header(response: &mut Response, name: &'static str, value: &str) {
     if let Ok(value) = value.parse() {
@@ -820,6 +899,11 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
                             None => response(202, "application/json", String::new()),
                         };
                     }
+                    if [Method::GET, Method::HEAD].contains(&method_copy)
+                        && browser_refresh(&headers_copy)
+                    {
+                        application.refresh();
+                    }
                     let read_only = method_copy != Method::POST || path_copy == "/api/preview";
                     let result = query_fields(&query_string).and_then(|query| application.execute(!read_only, |r| {
                         if path_copy == "/upload" && method_copy == Method::POST {
@@ -846,9 +930,6 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
                 app.nonce
             ),
         );
-    }
-    if method == Method::HEAD {
-        *result.body_mut() = Body::empty();
     }
     result
 }
@@ -926,32 +1007,34 @@ async fn prepare_request(request: Request, path: &str) -> Result<(Vec<u8>, Field
     Ok((body, fields, vec![]))
 }
 fn static_response(path: &str, headers: &HeaderMap, method: &Method) -> Response {
+    static HIGHLIGHT_TAG: OnceLock<String> = OnceLock::new();
     let relative = &path["/static/".len()..];
     if relative.split('/').any(|p| p == ".." || p == ".") {
         return response(404, "text/plain", "Not found");
     }
-    let (css, mime) = (
-        markdown::syntax_css(),
-        mime_guess::from_path(relative)
-            .first_or_octet_stream()
-            .to_string(),
-    );
-    let bytes = if relative == "highlight.css" {
-        Some(css.as_bytes())
+    let mime = mime_guess::from_path(relative)
+        .first_or_octet_stream()
+        .to_string();
+    let (bytes, tag_slot) = if relative == "highlight.css" {
+        (markdown::syntax_css().as_bytes(), &HIGHLIGHT_TAG)
     } else {
-        ASSETS.get_file(relative).map(|file| file.contents())
+        let Some(file) = ASSETS.get_file(relative) else {
+            return response(404, "text/plain", "Not found");
+        };
+        (file.contents(), &ASSET_TAGS[file.path()])
     };
-    let Some(bytes) = bytes else {
-        return response(404, "text/plain", "Not found");
-    };
-    let tag = format!("\"{}\"", digest(bytes));
+    let tag = tag_slot
+        .get_or_init(|| format!("\"{}\"", digest(bytes)))
+        .as_str();
     let unchanged = [Method::GET, Method::HEAD].contains(method)
         && header(headers, "if-none-match")
             .split(',')
             .map(str::trim)
             .any(|value| value == "*" || value.trim_start_matches("W/") == tag);
     let mut response = if unchanged {
-        response(304, &mime, Body::empty())
+        let mut response = response(304, &mime, Body::empty());
+        set_header(&mut response, "content-length", &bytes.len().to_string());
+        response
     } else {
         response(
             200,
@@ -960,10 +1043,10 @@ fn static_response(path: &str, headers: &HeaderMap, method: &Method) -> Response
             } else {
                 &mime
             },
-            bytes.to_vec(),
+            bytes,
         )
     };
-    set_header(&mut response, "etag", &tag);
+    set_header(&mut response, "etag", tag);
     set_header(
         &mut response,
         "cache-control",

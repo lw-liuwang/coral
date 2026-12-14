@@ -82,8 +82,8 @@ async fn run() -> Result<()> {
         }
         return Ok(());
     }
-    let app = App::new(config)?;
     if stdio {
+        let app = App::new(config)?;
         let mut input = BufReader::new(tokio::io::stdin()).lines();
         let mut output = tokio::io::stdout();
         while let Some(line) = input.next_line().await? {
@@ -105,6 +105,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     let listener = tokio::net::TcpListener::bind(&address).await?;
+    let app = App::new(config)?;
     let actual = listener.local_addr()?;
     println!("coral: http://{actual}\nMCP: http://{actual}/mcp");
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -155,25 +156,40 @@ fn usable_urls(address: &str) -> Result<Vec<String>> {
         ));
     }
     let ip = host.parse::<std::net::IpAddr>().ok();
-    let format_url = |host: &str| {
-        format!(
-            "http://{}:{number}",
-            if host.contains(':') {
-                format!("[{host}]")
-            } else {
-                host.into()
-            }
-        )
-    };
     if !host.is_empty() && ip.is_none_or(|ip| !ip.is_unspecified()) {
-        return Ok(vec![format_url(host)]);
+        return Ok(vec![http_url(host, number)]);
     }
+    Ok(wildcard_urls(
+        host,
+        number,
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|interface| interface.ip()),
+    ))
+}
+fn http_url(host: &str, port: u16) -> String {
+    format!(
+        "http://{}:{port}",
+        if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.into()
+        }
+    )
+}
+fn wildcard_urls(
+    host: &str,
+    port: u16,
+    addresses: impl IntoIterator<Item = std::net::IpAddr>,
+) -> Vec<String> {
     let all = host.is_empty() || host == "::";
-    let ipv4 = ip.is_some_and(|ip| ip.is_ipv4());
+    let ipv4 = host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_ipv4());
     let mut urls = vec![];
-    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
-        let ip = interface.ip();
-        if interface.is_loopback()
+    for ip in addresses {
+        if ip.is_loopback()
             || ip.is_unspecified()
             || ip.is_multicast()
             || !all && ip.is_ipv4() != ipv4
@@ -185,13 +201,118 @@ fn usable_urls(address: &str) -> Result<Vec<String>> {
             std::net::IpAddr::V6(v) => v.is_unicast_link_local(),
         };
         if !link_local {
-            urls.push(format_url(&ip.to_string()));
+            urls.push(http_url(&ip.to_string(), port));
         }
     }
     if urls.is_empty() {
-        urls.push(format_url(if host == "::" { "::1" } else { "127.0.0.1" }));
+        urls.push(http_url(
+            if host == "::" { "::1" } else { "127.0.0.1" },
+            port,
+        ));
     }
     urls.sort();
     urls.dedup();
-    Ok(urls)
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    #[test]
+    fn generated_empty_discovery_keeps_matching_fallback_urls() {
+        for (host, fallback) in [
+            ("", "127.0.0.1"),
+            ("0.0.0.0", "127.0.0.1"),
+            ("::", "[::1]"),
+            ("0:0:0:0:0:0:0:0", "127.0.0.1"),
+        ] {
+            for port in [1, 2, 80, 8300, 8301, 9345, 9456, 65535] {
+                assert_eq!(
+                    wildcard_urls(host, port, []),
+                    [format!("http://{fallback}:{port}")],
+                    "{host}:{port}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generated_wildcard_url_sets_keep_fixed_addresses_across_discovery_orders() {
+        let catalog = [
+            ("192.168.1.23", "192.168.1.23"),
+            ("192.0.2.23", "192.0.2.23"),
+            ("fd12::23", "[fd12::23]"),
+            ("2001:db8::23", "[2001:db8::23]"),
+            ("255.255.255.255", "255.255.255.255"),
+            ("::ffff:127.0.0.1", "[::ffff:127.0.0.1]"),
+            ("::ffff:169.254.1.2", "[::ffff:169.254.1.2]"),
+            ("::ffff:224.0.0.1", "[::ffff:224.0.0.1]"),
+        ];
+        let rejected = [
+            "127.0.0.1",
+            "127.42.0.1",
+            "::1",
+            "0.0.0.0",
+            "::",
+            "169.254.1.2",
+            "fe80::1",
+            "febf::1",
+            "224.0.0.1",
+            "239.255.255.255",
+            "ff02::1",
+        ]
+        .map(|text| text.parse::<IpAddr>().unwrap());
+        for selected in 0..=255_u16 {
+            let mut addresses = catalog
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| selected & (1 << index) != 0)
+                .map(|(_, (text, _))| text.parse::<IpAddr>().unwrap())
+                .chain(rejected)
+                .collect::<Vec<_>>();
+            for (host, allowed, fallback) in [
+                ("", 255_u16, "127.0.0.1"),
+                ("0.0.0.0", 19, "127.0.0.1"),
+                ("::", 255, "[::1]"),
+                ("0:0:0:0:0:0:0:0", 236, "127.0.0.1"),
+            ] {
+                for port in [1, 2, 80, 8300, 8301, 9345, 9456, 65535] {
+                    let mut expected = catalog
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| selected & allowed & (1 << index) != 0)
+                        .map(|(_, (_, address))| format!("http://{address}:{port}"))
+                        .collect::<Vec<_>>();
+                    if expected.is_empty() {
+                        expected.push(format!("http://{fallback}:{port}"));
+                    }
+                    expected.sort();
+                    assert_eq!(
+                        wildcard_urls(host, port, addresses.iter().copied()),
+                        expected,
+                        "{host}:{port}, selected={selected}"
+                    );
+                    addresses.reverse();
+                    assert_eq!(
+                        wildcard_urls(host, port, addresses.iter().copied()),
+                        expected,
+                        "{host}:{port}, reversed selected={selected}"
+                    );
+                    addresses.rotate_left(1);
+                    assert_eq!(
+                        wildcard_urls(host, port, addresses.iter().copied()),
+                        expected,
+                        "{host}:{port}, rotated selected={selected}"
+                    );
+                    assert_eq!(
+                        wildcard_urls(host, port, addresses.iter().chain(&addresses).copied()),
+                        expected,
+                        "{host}:{port}, duplicated selected={selected}"
+                    );
+                }
+            }
+        }
+    }
 }

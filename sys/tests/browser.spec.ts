@@ -23,9 +23,9 @@ const test = base.extend<{ applicationDirectory: string; applicationUrl: string 
     let output = '';
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
     const base = await new Promise<string>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Go server startup timed out: ' + output)), 15000);
+      const timeout = setTimeout(() => reject(new Error('Rust server startup timed out: ' + output)), 15000);
       child.once('error', error => { clearTimeout(timeout); reject(error); });
-      child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Go server exited ${code}: ${output}`)); });
+      child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Rust server exited ${code}: ${output}`)); });
       child.stderr.on('data', data => { output += data.toString(); });
       child.stdout.on('data', data => {
         output += data.toString();
@@ -35,8 +35,8 @@ const test = base.extend<{ applicationDirectory: string; applicationUrl: string 
     });
     try {
       for (const [title, content] of [['项目设计', '# 数据模型\n\nMarkdown 是知识库的唯一内容真源。\n\n## 查询接口\n\n参见 [[开发记录]]。\n\n```typescript\nconst uri = "coral://vault/project/docs/design.md";\n```'], ['开发记录', '# 迭代记录\n\n完成知识库查询与文件下载。']]) {
-        const response = await fetch(base + '/new', { method: 'POST', body: new URLSearchParams({ vault: 'default', title, content }) });
-        if (!response.ok) throw new Error('Cannot seed Go test vault: ' + await response.text());
+        const response = await fetch(base + '/new', { method: 'POST', body: new URLSearchParams({ vault: 'default', title, content }), redirect: 'manual' });
+        if (response.status !== 303) throw new Error('Cannot seed Rust test vault: ' + await response.text());
       }
       mkdirSync(join(directory, 'obsdian/default/assets'));
       writeFileSync(join(directory, 'obsdian/default/assets/pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9S8AAAAASUVORK5CYII=', 'base64'));
@@ -185,6 +185,168 @@ test('formula batches keep navigation responsive, restore reading position and f
   await expect(page.locator('#preview [data-math-rendered]')).toHaveCount(1);
   await expect(page.locator('#preview')).not.toContainText('Section 60');
   expect(await page.locator('#preview [data-tex]').getAttribute('data-tex')).toBe('z^2');
+});
+
+interface DelayedMathInput { name: string; event: string; key?: string; press?: string }
+interface DelayedMathTrace {
+  inputs: Array<{ type: string; key: string | null; trusted: boolean; completed: number }>;
+  ready: Array<{ root: string; inputs: number }>;
+}
+
+const delayedMathInputs: DelayedMathInput[] = [
+  { name: 'wheel', event: 'wheel' },
+  { name: 'touch', event: 'touchstart' },
+  { name: 'pointer', event: 'pointerdown' },
+  ...['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].map(key => ({ name: key, event: 'keydown', key, press: key })),
+  { name: 'Space', event: 'keydown', key: ' ', press: 'Space' },
+];
+const delayedMathCases: Array<{ name: string; phase: 'before' | 'after' | 'preview'; input?: DelayedMathInput }> = [
+  { name: 'no input', phase: 'before' },
+  { name: 'ordinary key', phase: 'before', input: { name: 'letter', event: 'keydown', key: 'a', press: 'a' } },
+  ...delayedMathInputs.flatMap(input => (['before', 'after'] as const).map(phase => ({ name: input.name + ' ' + phase, phase, input }))),
+  { name: 'preview root', phase: 'preview' },
+];
+
+async function delayedMathCheckpoint(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  return page.evaluate(() => ({
+    y: scrollY,
+    savedTop: document.querySelector('#saved-chapter')!.getBoundingClientRect().top,
+    formulaHeight: document.querySelector<HTMLElement>('[data-tex]')!.getBoundingClientRect().height,
+    uri: document.querySelector<HTMLElement>('article')!.dataset.readingDocument,
+    timeOrigin: performance.timeOrigin,
+    trace: structuredClone((window as unknown as { delayedMathTrace: DelayedMathTrace }).delayedMathTrace),
+  }));
+}
+
+async function enterDelayedMathInput(page: Page, input: DelayedMathInput) {
+  const point = await page.evaluate(() => {
+    const article = document.querySelector('article')!;
+    const bounds = article.getBoundingClientRect();
+    const x = bounds.left + bounds.width / 2;
+    const y = document.querySelector('.topbar')!.getBoundingClientRect().bottom + 160;
+    return { x, y, inArticle: article.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(point.inArticle).toBe(true);
+  if (input.name === 'wheel') {
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel(0, 480);
+  } else if (input.name === 'touch') await page.touchscreen.tap(point.x, point.y);
+  else if (input.name === 'pointer') await page.mouse.click(point.x, point.y);
+  else await page.keyboard.press(input.press!);
+  let previous = Number.NaN, stable = 0;
+  await expect.poll(async () => {
+    const current = await page.evaluate(() => scrollY);
+    stable = current === previous ? stable + 1 : 0;
+    previous = current;
+    return stable;
+  }).toBeGreaterThanOrEqual(2);
+  const checkpoint = await delayedMathCheckpoint(page);
+  expect(checkpoint.trace.inputs.some(event => event.type === input.event && event.key === (input.key ?? null) && event.trusted)).toBe(true);
+  return checkpoint;
+}
+
+test.describe('generated delayed math reading ownership', () => {
+  test.use({ viewport: { width: 1440, height: 900 }, hasTouch: true, reducedMotion: 'reduce' });
+  for (const sample of delayedMathCases) test(sample.name, async ({ page, applicationUrl, applicationDirectory }, testInfo) => {
+    const paragraphs = Array.from({ length: 36 }, (_, index) => `Paragraph ${index}. ${'Keep this reading location and its text. '.repeat(8)}`).join('\n\n');
+    const source = '---\ntitle: Delayed math reading\n---\n# Delayed math reading\n\n' + paragraphs
+      + '\n\n## Saved chapter\n\n' + paragraphs + '\n\n## Later chapter\n\n' + paragraphs
+      + '\n\n$$\n\\frac{1}{1+x^2}\n$$\n\n' + paragraphs;
+    const path = join(applicationDirectory, 'obsdian/default/delayed-math.md');
+    writeFileSync(path, source);
+    const uri = 'coral://vault/default/delayed-math.md';
+    await page.addInitScript(uri => {
+      localStorage.setItem('coral:reading-position:' + uri, JSON.stringify({ heading: 'saved-chapter', offset: -96, y: 0 }));
+      const trace: DelayedMathTrace = { inputs: [], ready: [] };
+      (window as unknown as { delayedMathTrace: DelayedMathTrace }).delayedMathTrace = trace;
+      for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) window.addEventListener(type, event => {
+        trace.inputs.push({ type, key: event instanceof KeyboardEvent ? event.key : null, trusted: event.isTrusted,
+          completed: trace.ready.filter(entry => entry.root === 'document').length });
+      }, { capture: true, passive: true });
+      document.addEventListener('coral:math-ready', event => {
+        const root = (event as CustomEvent<{ root: ParentNode }>).detail.root;
+        trace.ready.push({ root: root === document ? 'document' : root instanceof Element && root.id === 'delayed-math-preview' ? 'preview' : 'other', inputs: trace.inputs.length });
+      });
+    }, uri);
+    let release!: () => void, requested!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const katexRequested = new Promise<void>(resolve => { requested = resolve; });
+    await page.route('**/static/chunks/katex-*.js', async route => { requested(); await pending; await route.continue(); });
+    const errors: string[] = [];
+    const record: Record<string, unknown> = { sample };
+    page.on('pageerror', error => errors.push(error.message));
+    try {
+      await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }), { waitUntil: 'domcontentloaded' });
+      await katexRequested;
+      await page.evaluate(() => document.fonts.ready);
+      await expect.poll(() => page.locator('#saved-chapter').evaluate(element => Math.abs(element.getBoundingClientRect().top - 96))).toBeLessThan(1);
+      await expect(page.locator('[data-math-rendered]')).toHaveCount(0);
+      await page.evaluate(() => {
+        document.documentElement.style.overflowAnchor = 'none';
+        const formula = document.querySelector<HTMLElement>('[data-tex]')!;
+        formula.style.height = '96px'; formula.style.overflow = 'hidden'; formula.style.display = 'block'; formula.style.boxSizing = 'border-box';
+      });
+      const initial = await delayedMathCheckpoint(page);
+      record.initial = initial;
+      expect(initial.trace.ready).toEqual([]);
+      expect(initial.trace.inputs).toEqual([]);
+      expect(initial.formulaHeight).toBe(96);
+      expect(initial.y).toBeGreaterThan(500);
+      let navigations = 0;
+      page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+      await page.evaluate(() => {
+        const preceding = document.querySelector<HTMLElement>('#saved-chapter')!.previousElementSibling as HTMLElement;
+        if (getComputedStyle(preceding).paddingBottom !== '0px') throw new Error('The reading fixture requires zero initial paragraph padding');
+        preceding.style.paddingBottom = '320px';
+      });
+      const shifted = await delayedMathCheckpoint(page);
+      record.shifted = shifted;
+      expect(shifted.y).toBe(initial.y);
+      expect(Math.abs(shifted.savedTop - 416)).toBeLessThan(1);
+      let beforeCompletion = shifted;
+      if (sample.phase === 'before' && sample.input) {
+        beforeCompletion = await enterDelayedMathInput(page, sample.input);
+        expect(beforeCompletion.trace.inputs.every(event => event.completed === 0)).toBe(true);
+      } else if (sample.phase === 'preview') {
+        await page.evaluate(() => {
+          const preview = document.createElement('section'); preview.id = 'delayed-math-preview'; preview.hidden = true; document.body.append(preview);
+          document.dispatchEvent(new CustomEvent('coral:math-ready', { detail: { root: preview } }));
+        });
+        beforeCompletion = await delayedMathCheckpoint(page);
+        record.preview = beforeCompletion;
+        expect(beforeCompletion.trace.ready).toEqual([{ root: 'preview', inputs: 0 }]);
+        expect(beforeCompletion.y, 'Preview math completion must not move the document viewport').toBe(shifted.y);
+      }
+      record.beforeCompletion = beforeCompletion;
+      expect(beforeCompletion.trace.ready.some(event => event.root === 'document')).toBe(false);
+      release();
+      await expect(page.locator('[data-math-rendered]')).toHaveCount(1);
+      await page.waitForFunction(() => (window as unknown as { delayedMathTrace: DelayedMathTrace }).delayedMathTrace.ready.some(event => event.root === 'document'));
+      const completed = await delayedMathCheckpoint(page);
+      record.completed = completed;
+      expect(completed.formulaHeight).toBe(96);
+      expect(completed.trace.ready.filter(event => event.root === 'document')).toEqual([{ root: 'document', inputs: beforeCompletion.trace.inputs.length }]);
+      if (sample.phase === 'before' && sample.input && sample.input.name !== 'letter') {
+        expect(completed.y, 'Late document math completion must keep the viewport owned by earlier input').toBe(beforeCompletion.y);
+      } else expect(Math.abs(completed.savedTop - 96), 'Document math completion must restore the saved heading without earlier navigation input').toBeLessThan(1);
+      if (sample.phase === 'after' && sample.input) {
+        const afterInput = await enterDelayedMathInput(page, sample.input);
+        record.afterInput = afterInput;
+        expect(afterInput.trace.inputs.every(event => event.completed === 1)).toBe(true);
+      }
+      const final = await delayedMathCheckpoint(page);
+      record.final = final;
+      expect(final.uri).toBe(uri);
+      expect(final.timeOrigin).toBe(initial.timeOrigin);
+      expect(navigations).toBe(0);
+      expect(errors).toEqual([]);
+      expect(readFileSync(path, 'utf8')).toBe(source);
+    } finally {
+      release();
+      await testInfo.attach('delayed-math-checkpoints', { body: JSON.stringify({ ...record, errors }, null, 2), contentType: 'application/json' });
+    }
+  });
 });
 
 test('editor toolbar waits for its script before accepting interaction', async ({ page, applicationUrl }) => {
@@ -635,6 +797,83 @@ test('outline jumps keep headings below a wrapped page header', async ({ page, a
   }
 });
 
+const headingResizeTitles = [
+  { name: 'short control', title: 'Reading', requiresResize: false },
+  { name: 'long ASCII title', title: 'Reading the current chapter after the page header grows and shrinks while the same document stays open and its navigation links remain available', requiresResize: true },
+] as const;
+const headingResizeRows = [
+  { level: 2, marker: '##', targets: [{ text: 'Current section', id: 'current-section' }, { text: 'Next section', id: 'next-section' }] },
+  { level: 3, marker: '###', targets: [{ text: '当前章节', id: '当前章节' }, { text: '下一个章节', id: '下一个章节' }] },
+] as const;
+const headingResizeSchedules = [[1280, 1024, 1280], [1024, 1280, 1024]] as const;
+const headingResizeParagraphs = (marker: string, count: number) => Array.from({ length: count }, (_, index) => `${marker} ${index + 1}. This fixed paragraph keeps the selected heading away from either end of the document.`).join('\n\n');
+
+for (const [titleIndex, title] of headingResizeTitles.entries()) {
+  for (const [scheduleIndex, widths] of headingResizeSchedules.entries()) {
+    for (const row of headingResizeRows) {
+      test(`generated heading jumps preserve the target after header resize for ${title.name}, H${row.level}, and ${widths.join(' to ')}`, async ({ page, applicationUrl, applicationDirectory }) => {
+        const filename = `heading-resize-${titleIndex}-${scheduleIndex}-${row.level}.md`;
+        const sourcePath = join(applicationDirectory, 'obsdian/default', filename);
+        const uri = 'coral://vault/default/' + filename;
+        const source = Buffer.from([
+          `---\ntitle: ${title.title}\n---`,
+          headingResizeParagraphs('Before marker', 24),
+          `${row.marker} ${row.targets[0].text}`,
+          headingResizeParagraphs('Between marker', 36),
+          `${row.marker} ${row.targets[1].text}`,
+          headingResizeParagraphs('After marker', 36),
+        ].join('\n\n') + '\n');
+        writeFileSync(sourcePath, source);
+        await page.setViewportSize({ width: widths[0], height: 900 });
+        await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+        const article = page.locator('article[data-reading-document]');
+        await expect(article).toBeVisible();
+        await expect(page.locator('.page-head h1')).toHaveText(title.title);
+        const originalArticle = await article.elementHandle();
+        const originalBody = await article.innerHTML();
+        const originalTimeOrigin = await page.evaluate(() => performance.timeOrigin);
+        const documentUrl = page.url().split('#')[0];
+        const header = page.locator('.topbar');
+        const heights: number[] = [];
+        for (const [phase, width] of widths.entries()) {
+          if (phase) await page.setViewportSize({ width, height: 900 });
+          await expect.poll(() => header.evaluate(async element => {
+            await document.fonts.ready;
+            const heights = [element.getBoundingClientRect().height];
+            for (let frame = 0; frame < 3; frame++) {
+              await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+              heights.push(element.getBoundingClientRect().height);
+            }
+            return Math.max(...heights) - Math.min(...heights);
+          }), { message: `The real header must settle at ${width}px before the anchor jump` }).toBeLessThan(0.1);
+          const target = row.targets[phase % 2 === 0 ? 1 : 0];
+          const heading = article.getByRole('heading', { name: target.text, exact: true, level: row.level });
+          await expect(heading).toHaveAttribute('id', target.id);
+          await page.getByRole('navigation', { name: '文章目录', exact: true }).getByRole('link', { name: target.text, exact: true }).click();
+          await expect.poll(() => new URL(page.url()).hash).toBe('#' + encodeURIComponent(target.id));
+          await expect.poll(() => heading.evaluate(element => {
+            const heading = element.getBoundingClientRect();
+            const header = document.querySelector('.topbar')!.getBoundingClientRect();
+            return heading.top >= header.bottom && heading.top < header.bottom + 35
+              && heading.width > 0 && heading.height > 0 && heading.top >= 0 && heading.bottom <= innerHeight;
+          }), { message: `The selected heading must stay visible below the real header at ${width}px` }).toBe(true);
+          heights.push((await header.boundingBox())!.height);
+          expect(await page.evaluate(() => scrollY)).toBeLessThan(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - 1));
+          await expect(article).toHaveAttribute('data-reading-document', uri);
+          expect(await article.innerHTML()).toBe(originalBody);
+          expect(await originalArticle!.evaluate(element => element.isConnected && element === document.querySelector('article[data-reading-document]'))).toBe(true);
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalTimeOrigin);
+          expect(page.url().split('#')[0]).toBe(documentUrl);
+          expect(readFileSync(sourcePath)).toEqual(source);
+        }
+        if (title.requiresResize) {
+          expect(Math.max(...heights) - Math.min(...heights), 'The long ASCII title must cause a real header resize').toBeGreaterThan(0.5);
+        }
+      });
+    }
+  }
+}
+
 test('secondary actions stay discoverable and menus support keyboard dismissal', async ({ page, applicationUrl }, testInfo) => {
   await page.goto(applicationUrl + '/?vault=default');
   const first = page.getByLabel('文档操作：开发记录', { exact: true });
@@ -948,34 +1187,124 @@ test('reading navigation works when browser storage is disabled', async ({ page,
   expect(errors).toEqual([]);
 });
 
+async function expectNoRefreshControls(page: Page) {
+  await expect(page.getByRole('link', { name: /刷新/, includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /刷新/, includeHidden: true })).toHaveCount(0);
+}
+
+async function waitForReadingVersion(page: Page, uri: string): Promise<string> {
+  const response = await page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/document' && url.searchParams.get('uri') === uri && url.searchParams.get('max_chars') === '1';
+  });
+  expect(response.ok()).toBe(true);
+  expect(response.request().isNavigationRequest()).toBe(false);
+  return (await response.json() as { version: string }).version;
+}
+
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
-  test(`refresh catalog after manual Vault changes at ${viewport.width}px`, async ({ page, applicationUrl, applicationDirectory }, testInfo) => {
+  test(`browser reload discovers manual Vault changes at ${viewport.width}px`, async ({ page, applicationUrl, applicationDirectory }, testInfo) => {
     await page.setViewportSize(viewport);
     const created = await page.request.post(applicationUrl + '/vaults/new', { form: { name: 'manual' }, maxRedirects: 0 });
     expect(created.status()).toBe(303);
     await page.goto(applicationUrl);
-    const refresh = page.getByRole('link', { name: '刷新知识库', exact: true });
-    await expect(refresh.locator('svg.lucide-refresh-cw')).toBeVisible();
+    await expectNoRefreshControls(page);
     await expect(page.getByRole('link', { name: 'default', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'manual', exact: true })).toBeVisible();
 
     rmSync(join(applicationDirectory, 'obsdian', 'default'), { recursive: true });
     rmSync(join(applicationDirectory, 'obsdian', 'manual'), { recursive: true });
-    await refresh.click();
+    await page.reload();
     await expect(page.getByRole('heading', { level: 1 })).toContainText('0 个');
     await expect(page.locator('.vault-list li')).toHaveCount(0);
     await expect(page.getByText('暂不可用', { exact: true })).toHaveCount(0);
+    await expectNoRefreshControls(page);
 
     const restored = join(applicationDirectory, 'obsdian', 'restored');
     mkdirSync(restored);
     writeFileSync(join(restored, 'note.md'), '# Restored');
-    await refresh.click();
+    await page.reload();
     await expect(page.getByRole('link', { name: 'restored', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { level: 1 })).toContainText('1 个');
+    await expectNoRefreshControls(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath('refreshed-catalog.png'), fullPage: true });
   });
 }
+
+test('browser reload refreshes an external note edit while ordinary links keep the cached body after ten seconds', async ({ page, applicationUrl, applicationDirectory }) => {
+  const uri = 'coral://vault/default/external-note.md';
+  const filename = join(applicationDirectory, 'obsdian/default/external-note.md');
+  const prefix = '---\ntitle: External note\n---\n# External note\n\n';
+  writeFileSync(filename, prefix + 'Original external body.');
+  const initialVersionCheck = waitForReadingVersion(page, uri);
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  const cachedVersion = await initialVersionCheck;
+  await expect(page.locator('article')).toContainText('Original external body.');
+  await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'default', exact: true }).click();
+  await page.reload();
+  await expect(page.locator('.file-list').getByRole('link', { name: 'External note', exact: true })).toBeVisible();
+
+  writeFileSync(filename, prefix + 'Changed external body.');
+  const idleStarted = performance.now();
+  await new Promise(resolve => setTimeout(resolve, 10_100));
+  expect(performance.now() - idleStarted).toBeGreaterThanOrEqual(10_000);
+  const versionCheck = waitForReadingVersion(page, uri);
+  await page.locator('.file-list').getByRole('link', { name: 'External note', exact: true }).click();
+  expect(await versionCheck).toBe(cachedVersion);
+  await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'default', exact: true }).click();
+  await page.locator('.file-list').getByRole('link', { name: 'External note', exact: true }).click();
+  await expect(page.locator('article')).toContainText('Original external body.');
+  await expect(page.locator('article')).not.toContainText('Changed external body.');
+  await expectNoRefreshControls(page);
+
+  await page.reload();
+  await expect(page.locator('article')).toContainText('Changed external body.');
+  await expect(page.locator('article')).not.toContainText('Original external body.');
+  await expectNoRefreshControls(page);
+});
+
+test('browser reload discovers external notes and child folders while ordinary links keep the cached directory after ten seconds', async ({ page, applicationUrl, applicationDirectory }) => {
+  const uri = 'coral://vault/default/external-tree/anchor.md';
+  const root = join(applicationDirectory, 'obsdian/default/external-tree');
+  mkdirSync(root);
+  writeFileSync(join(root, 'anchor.md'), '---\ntitle: Existing note\n---\n# Existing note\n\nOriginal folder body.');
+  const initialVersionCheck = waitForReadingVersion(page, uri);
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  const cachedVersion = await initialVersionCheck;
+  await expect(page.locator('article')).toContainText('Original folder body.');
+  await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'external-tree', exact: true }).click();
+  await page.reload();
+  const primedVersionCheck = waitForReadingVersion(page, uri);
+  await page.locator('.file-list').getByRole('link', { name: 'Existing note', exact: true }).click();
+  expect(await primedVersionCheck).toBe(cachedVersion);
+
+  writeFileSync(join(root, 'new-note.md'), '---\ntitle: External root note\n---\n# External root note\n\nExternal root body.');
+  mkdirSync(join(root, 'new-child'));
+  writeFileSync(join(root, 'new-child/child.md'), '---\ntitle: External child note\n---\n# External child note\n\nExternal child body.');
+  const idleStarted = performance.now();
+  await new Promise(resolve => setTimeout(resolve, 10_100));
+  expect(performance.now() - idleStarted).toBeGreaterThanOrEqual(10_000);
+  await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'external-tree', exact: true }).click();
+  const versionCheck = waitForReadingVersion(page, uri);
+  await page.locator('.file-list').getByRole('link', { name: 'Existing note', exact: true }).click();
+  expect(await versionCheck).toBe(cachedVersion);
+  await page.getByRole('navigation', { name: '当前位置', exact: true }).getByRole('link', { name: 'external-tree', exact: true }).click();
+  await expect(page.locator('.file-list').getByRole('link', { name: 'Existing note', exact: true })).toBeVisible();
+  await expect(page.locator('.file-list').getByRole('link', { name: 'External root note', exact: true })).toHaveCount(0);
+  await expect(page.locator('.file-list').getByRole('link', { name: 'new-child', exact: true })).toHaveCount(0);
+  await expectNoRefreshControls(page);
+
+  await page.reload();
+  await expect(page.locator('.file-list').getByRole('link', { name: 'External root note', exact: true })).toBeVisible();
+  await expect(page.locator('.file-list').getByRole('link', { name: 'new-child', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '目录树', exact: true }).getByRole('link', { name: '打开文件夹：external-tree/new-child', exact: true })).toBeVisible();
+  await expectNoRefreshControls(page);
+  await page.locator('.file-list').getByRole('link', { name: 'new-child', exact: true }).click();
+  await page.locator('.file-list').getByRole('link', { name: 'External child note', exact: true }).click();
+  await expect(page.locator('article')).toContainText('External child body.');
+  await expectNoRefreshControls(page);
+});
 
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
   test(`copy folder URIs, rename entries and navigate full paths at ${viewport.width}px`, async ({ page, applicationUrl }, testInfo) => {
@@ -1188,6 +1517,15 @@ test('LaTeX math renders locally with CSP in documents and previews', async ({ p
     (window as any).mathCspViolations = [];
     document.addEventListener('securitypolicyviolation', event => (window as any).mathCspViolations.push(event.violatedDirective));
   });
+  const assertMathStyles = async () => {
+    const styles = await page.locator('style').evaluateAll(nodes => nodes.map(node => ({ nonce: node.nonce, rules: Array.from(node.sheet?.cssRules ?? [], rule => rule.cssText).join('\n') })));
+    const mathStyles = styles.filter(style => style.rules.includes('[data-math-style='));
+    expect(mathStyles.length).toBeGreaterThan(0);
+    const nonce = await page.locator('meta[name="editor-style-nonce"]').getAttribute('content');
+    expect(nonce).toBeTruthy();
+    for (const style of mathStyles) expect(style.nonce).toBe(nonce);
+    expect(styles.map(style => style.rules).join('\n')).not.toMatch(/background\s*:\s*url\s*\(/i);
+  };
   const source = String.raw`# LayerNorm 与 RMSNorm
 
 行内均值 $\mu$ 和括号公式 \(x_i\)。
@@ -1214,14 +1552,27 @@ ${'`$literal$`'}
 
 $$
 \frac{
-$$`;
+$$
+
+正文仍然可读。
+
+$\href{javascript:alert(1)}{click}$
+
+$\htmlStyle{background:url(https://example.com)}{x}$
+
+$\includegraphics{https://example.com/a.png}$`;
   const created = await page.request.post(applicationUrl + '/new', { form: { vault: 'default', title: '数学公式', content: source }, headers: { Accept: 'application/json' } });
   expect(created.ok()).toBeTruthy();
   await page.goto(applicationUrl + (await created.json()).url);
-  await expect(page.locator('article .katex')).toHaveCount(5);
+  await expect(page.locator('article .katex')).toHaveCount(8);
+  await expect(page.locator('article math')).toHaveCount(8);
+  await expect(page.locator('article mfrac').first()).toBeAttached();
   await expect(page.locator('article .katex-display')).toHaveCount(3);
   await expect(page.locator('article .katex-error')).toHaveCount(1);
   await expect(page.locator('article code')).toHaveText('$literal$');
+  await expect(page.locator('article')).toContainText('正文仍然可读。');
+  await expect(page.locator('article a, article img, article script, article [style]')).toHaveCount(0);
+  await assertMathStyles();
   await expect(page.locator('article .frac-line').first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.fonts.check('16px KaTeX_Main'))).toBeTruthy();
@@ -1233,6 +1584,12 @@ $$`;
   await page.getByRole('link', { name: '编辑', exact: true }).click();
   await page.getByRole('button', { name: '预览', exact: true }).click();
   await expect(page.locator('#preview .katex-display')).toHaveCount(3);
+  await expect(page.locator('#preview .katex')).toHaveCount(8);
+  await expect(page.locator('#preview math')).toHaveCount(8);
+  await expect(page.locator('#preview mfrac').first()).toBeAttached();
+  await expect(page.locator('#preview')).toContainText('正文仍然可读。');
+  await expect(page.locator('#preview a, #preview img, #preview script, #preview [style]')).toHaveCount(0);
+  await assertMathStyles();
   await page.getByRole('button', { name: '书写', exact: true }).click();
   await page.getByRole('textbox', { name: 'Markdown 正文' }).fill('$$\n\\frac{a}{\\sqrt{b}}\n$$');
   await page.getByRole('button', { name: '预览', exact: true }).click();
@@ -1573,6 +1930,321 @@ test('saved reading position survives an image loading above the current section
   await expect.poll(() => current.evaluate((element, previousTop) => Math.abs(element.getBoundingClientRect().top - previousTop), top)).toBeLessThan(30);
 });
 
+interface StoredDraftRecord {
+  id: string;
+  writer: string;
+  resource: string;
+  content: string;
+  version: string;
+  state: 'active' | 'discarded';
+}
+
+interface StoredDraftEntry {
+  key: string;
+  raw: string;
+  record: StoredDraftRecord;
+  resolved: boolean;
+}
+
+interface DraftStorageEvent {
+  key: string | null;
+  newValue: string | null;
+}
+
+interface DraftOwnerVisibility {
+  epoch: number;
+  state: DocumentVisibilityState;
+  processedState: DocumentVisibilityState;
+}
+
+interface DraftOwnerCheckpoint {
+  entry: StoredDraftEntry;
+  visibility: DraftOwnerVisibility;
+}
+
+async function storedDraftEntries(page: Page, resource: string): Promise<StoredDraftEntry[]> {
+  return page.evaluate(resource => Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:')).map(key => {
+    const raw = localStorage.getItem(key)!;
+    const record = JSON.parse(raw) as StoredDraftRecord;
+    return { key, raw, record, resolved: localStorage.getItem('coral:draft-resolved:' + record.id) === '1' };
+  }).filter(entry => entry.record.resource === resource), resource);
+}
+
+async function waitForDraft(page: Page, resource: string, content: string, previousKeys: string[] = []): Promise<StoredDraftEntry> {
+  const matches = (entry: StoredDraftEntry) => entry.record.state === 'active' && entry.record.content === content && !previousKeys.includes(entry.key);
+  await expect.poll(async () => (await storedDraftEntries(page, resource)).some(matches)).toBe(true);
+  const entry = (await storedDraftEntries(page, resource)).find(matches)!;
+  expect(entry.resolved).toBe(false);
+  return entry;
+}
+
+async function draftOwnerVisibility(page: Page): Promise<DraftOwnerVisibility> {
+  return page.evaluate(() => {
+    const owner = (window as unknown as Window & { generatedDraftOwner: { epoch: number; processedState: DocumentVisibilityState } }).generatedDraftOwner;
+    return { epoch: owner.epoch, state: document.visibilityState, processedState: owner.processedState };
+  });
+}
+
+async function showDraftObserver(observer: Page, owner: Page) {
+  await observer.bringToFront();
+  await expect.poll(() => observer.evaluate(() => document.visibilityState), { message: 'Harness requires the directory observer to stay visible' }).toBe('visible');
+  await expect.poll(async () => {
+    const visibility = await draftOwnerVisibility(owner);
+    return visibility.processedState === visibility.state;
+  }, { message: 'Harness requires the owner visibility event to finish' }).toBe(true);
+}
+
+async function checkpointDraftOwner(owner: Page, expected: StoredDraftEntry): Promise<DraftOwnerCheckpoint> {
+  const before = await draftOwnerVisibility(owner);
+  const entries = (await storedDraftEntries(owner, expected.record.resource)).filter(entry => entry.record.state === 'active'
+    && entry.record.writer === expected.record.writer && entry.record.content === expected.record.content
+    && entry.record.version === expected.record.version);
+  const after = await draftOwnerVisibility(owner);
+  expect(after, 'Harness quiescence failed while capturing the owner record').toEqual(before);
+  expect(after.processedState, 'Harness requires the owner visibility event to finish').toBe(after.state);
+  expect(entries, 'The owner must retain its exact unsaved content and version').toHaveLength(1);
+  expect(entries[0].resolved).toBe(false);
+  return { entry: entries[0], visibility: after };
+}
+
+async function expectQuiescentDraft(owner: Page, observer: Page, checkpoint: DraftOwnerCheckpoint): Promise<DraftOwnerCheckpoint> {
+  const before = await draftOwnerVisibility(owner);
+  const observed = await observer.evaluate(key => ({ state: document.visibilityState, raw: localStorage.getItem(key) }), checkpoint.entry.key);
+  const after = await draftOwnerVisibility(owner);
+  const stable = before.epoch === checkpoint.visibility.epoch && after.epoch === checkpoint.visibility.epoch
+    && before.state === checkpoint.visibility.state && after.state === checkpoint.visibility.state
+    && before.processedState === before.state && after.processedState === after.state && observed.state === 'visible';
+  expect.soft(stable, 'Harness quiescence failed: visibility changed; raw equality was not evaluated').toBe(true);
+  if (stable) {
+    expect(observed.raw).toBe(checkpoint.entry.raw);
+    return checkpoint;
+  }
+  return checkpointDraftOwner(owner, checkpoint.entry);
+}
+
+async function selectRecoveryEntry(page: Page, id: string) {
+  const choices = page.getByRole('combobox', { name: '选择本地草稿', exact: true, includeHidden: true });
+  await expect(choices.locator(`option[value="${id}"]`)).toHaveCount(1);
+  if (await choices.isVisible()) await choices.selectOption(id);
+  else {
+    await expect(choices.locator('option')).toHaveCount(1);
+    expect(await choices.inputValue()).toBe(id);
+  }
+}
+
+async function restoreStoredDraft(page: Page, resource: string, entry: StoredDraftEntry): Promise<StoredDraftEntry> {
+  const previousKeys = (await storedDraftEntries(page, resource)).map(entry => entry.key);
+  await selectRecoveryEntry(page, entry.record.id);
+  await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(entry.record.content);
+  return waitForDraft(page, resource, entry.record.content, previousKeys);
+}
+
+async function expectLiveDirectoryDraft(page: Page, entry: StoredDraftEntry) {
+  await expect.poll(() => page.evaluate(key => (window as unknown as Window & { generatedDraftStorageEvents: DraftStorageEvent[] })
+    .generatedDraftStorageEvents.some(event => event.key === key && event.newValue !== null), entry.key)).toBe(true);
+  await expect(page.locator(`[data-directory-drafts] a[href*="recover=${encodeURIComponent(entry.record.id)}"]`)).toBeVisible();
+}
+
+const generatedDraftBodies = [
+  { submitted: '# Submitted\n\nSaved body.  \n', saver: '# Saver pending\n\nKeep this exact text.  \n',
+    peerBefore: '# Peer before\n\nEarlier peer text.  \n', peer: '# Peer pending\n\nKeep the other text.  \n' },
+  { submitted: '# 已提交\n\n已保存正文。😀  \n', saver: '# 保存页待处理\n\n保留这一段。😀  \n',
+    peerBefore: '# 另一页原稿\n\n原有正文。中文  \n', peer: '# 另一页待处理\n\n保留另一段。😀中文  \n' },
+] as const;
+
+for (const copied of [false, true]) for (const saverIndex of [0, 1]) {
+  for (const beforeAcknowledgement of [false, true]) for (const action of ['edit', 'reload', 'discard'] as const) {
+    const caseId = `${copied ? 'copied' : 'independent'}-save-${saverIndex + 1}-${beforeAcknowledgement ? 'before' : 'after'}-${action}`;
+    const bodies = generatedDraftBodies[(Number(copied) + saverIndex + Number(beforeAcknowledgement)) % generatedDraftBodies.length];
+    test('generated two-tab draft ownership ' + caseId, async ({ page, context, applicationUrl }) => {
+      const second = await context.newPage();
+      const observer = await context.newPage();
+      const saver = saverIndex === 0 ? page : second;
+      const peer = saverIndex === 0 ? second : page;
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const pageErrors: string[] = [];
+      for (const current of [page, second, observer]) current.on('pageerror', error => pageErrors.push(error.message));
+      try {
+        for (const writer of [page, second]) await writer.addInitScript(() => {
+          const owner = { epoch: 0, processedState: document.visibilityState };
+          Object.defineProperty(window, 'generatedDraftOwner', { value: owner });
+          document.addEventListener('visibilitychange', () => { owner.epoch++; owner.processedState = document.visibilityState; });
+        });
+        const createdResponse = await page.request.post(applicationUrl + '/new', { form: {
+          vault: 'default', title: 'draft-property-' + caseId, content: '# Initial content\n',
+        }, headers: { Accept: 'application/json' } });
+        expect(createdResponse.ok()).toBe(true);
+        const created = await createdResponse.json() as { uri: string };
+        const target = applicationUrl + '/edit?' + new URLSearchParams({ uri: created.uri });
+        await page.goto(target);
+        await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+        await expect(page).toHaveURL(/[?&]draft=[A-Za-z0-9_-]{8,100}(?:&|$)/);
+        await second.goto(copied ? page.url() : target);
+        await expect(second.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+        await expect(second).toHaveURL(/[?&]draft=[A-Za-z0-9_-]{8,100}(?:&|$)/);
+        const firstEditorId = new URL(page.url()).searchParams.get('draft');
+        const secondEditorId = new URL(second.url()).searchParams.get('draft');
+        expect(firstEditorId).toBeTruthy();
+        expect(secondEditorId).toBeTruthy();
+        expect(firstEditorId === secondEditorId).toBe(copied);
+        const savingEditor = saver.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+        const peerEditor = peer.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+        await savingEditor.fill(bodies.submitted);
+        const submittedDraft = await waitForDraft(saver, created.uri, bodies.submitted);
+        await peerEditor.fill(bodies.peerBefore);
+        const initialPeer = await waitForDraft(peer, created.uri, bodies.peerBefore);
+        expect(initialPeer.record.id).not.toBe(submittedDraft.record.id);
+        expect(initialPeer.record.writer).not.toBe(submittedDraft.record.writer);
+        await waitForDraft(peer, created.uri, bodies.submitted);
+        await observer.addInitScript(() => {
+          const events: DraftStorageEvent[] = [];
+          Object.defineProperty(window, 'generatedDraftStorageEvents', { value: events });
+          window.addEventListener('storage', event => events.push({ key: event.key, newValue: event.newValue }));
+        });
+        await observer.goto(applicationUrl + '/?vault=default');
+        let committed!: (data: { version: string }) => void;
+        let rejectCommit!: (reason: unknown) => void;
+        const serverCommitted = new Promise<{ version: string }>((resolve, reject) => { committed = resolve; rejectCommit = reject; });
+        await saver.route('**/edit', async route => {
+          if (route.request().method() !== 'POST') { await route.continue(); return; }
+          try {
+            const response = await route.fetch();
+            expect(response.ok()).toBe(true);
+            committed(await response.json() as { version: string });
+            await hold;
+            await route.fulfill({ response });
+          } catch (error) { rejectCommit(error); throw error; }
+        });
+        await saver.getByRole('button', { name: '保存', exact: true }).click();
+        const acknowledged = await serverCommitted;
+        await expect(saver.locator('#save-status')).toHaveText('正在保存…');
+        await savingEditor.fill(bodies.saver);
+        let saverDraft = await waitForDraft(saver, created.uri, bodies.saver);
+        expect(saverDraft.record.writer).toBe(submittedDraft.record.writer);
+        await expectLiveDirectoryDraft(observer, saverDraft);
+        const downloadUrl = applicationUrl + '/download?' + new URLSearchParams({ uri: created.uri });
+        const savedDownload = await page.request.get(downloadUrl);
+        expect(savedDownload.ok()).toBe(true);
+        const savedBytes = await savedDownload.body();
+        expect(savedBytes.toString('utf8').endsWith(bodies.submitted)).toBe(true);
+        const readUrl = applicationUrl + '/api/document?' + new URLSearchParams({ uri: created.uri, max_chars: '64000' });
+        const savedReadResponse = await page.request.get(readUrl);
+        expect(savedReadResponse.ok()).toBe(true);
+        const savedRead = await savedReadResponse.json() as { content: string; version: string; next_offset: number | null };
+        expect(savedRead.next_offset).toBeNull();
+        expect(savedRead.version).toBe(acknowledged.version);
+        expect(savedRead.content.endsWith(bodies.submitted)).toBe(true);
+        expect(savedRead.content).not.toContain(bodies.saver);
+        expect(savedRead.content).not.toContain(bodies.peer);
+        if (!beforeAcknowledgement) {
+          release();
+          await expect(saver.locator('#save-status')).toHaveText('草稿已存于本机');
+          await expect(saver.locator('[name="version"]')).toHaveValue(acknowledged.version);
+          saverDraft = await waitForDraft(saver, created.uri, bodies.saver, [saverDraft.key]);
+          expect(saverDraft.record.version).toBe(acknowledged.version);
+        }
+        await showDraftObserver(observer, saver);
+        let ownerCheckpoint = await checkpointDraftOwner(saver, saverDraft);
+        saverDraft = ownerCheckpoint.entry;
+        await peerEditor.fill(bodies.peer);
+        let peerDraft = await waitForDraft(peer, created.uri, bodies.peer);
+        await expectLiveDirectoryDraft(observer, peerDraft);
+        ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+        const peerVersion = peerDraft.record.version;
+        if (action !== 'edit') {
+          peer.once('dialog', dialog => dialog.accept());
+          await peer.reload();
+          await expect(peer.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+          ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+          peerDraft = (await checkpointDraftOwner(peer, peerDraft)).entry;
+          if (action === 'discard') {
+            await selectRecoveryEntry(peer, peerDraft.record.id);
+            const editorBeforeDiscard = await peer.locator('#editor').inputValue();
+            await peer.getByRole('button', { name: '丢弃草稿', exact: true }).click();
+            await expect(peer.locator('#editor')).toHaveValue(editorBeforeDiscard);
+            await expect.poll(async () => (await storedDraftEntries(peer, created.uri))
+              .some(entry => entry.record.state === 'discarded' && entry.record.content === bodies.peer)).toBe(true);
+            ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+            const keysBeforeUndo = (await storedDraftEntries(peer, created.uri)).map(entry => entry.key);
+            await peer.getByRole('button', { name: '撤销丢弃', exact: true }).click();
+            await expect(peer.locator('#editor')).toHaveValue(editorBeforeDiscard);
+            peerDraft = await waitForDraft(peer, created.uri, bodies.peer, keysBeforeUndo);
+            ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+          }
+          peerDraft = await restoreStoredDraft(peer, created.uri, peerDraft);
+          ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+        }
+        await expect(peer.locator('#editor')).toHaveValue(bodies.peer);
+        await expect(peer.locator('[name="version"]')).toHaveValue(peerVersion);
+        if (beforeAcknowledgement) {
+          release();
+          await expect(saver.locator('#save-status')).toHaveText('草稿已存于本机');
+          await expect(saver.locator('[name="version"]')).toHaveValue(acknowledged.version);
+          saverDraft = await waitForDraft(saver, created.uri, bodies.saver, [ownerCheckpoint.entry.key]);
+          expect(saverDraft.record.version).toBe(acknowledged.version);
+          ownerCheckpoint = await checkpointDraftOwner(saver, saverDraft);
+        }
+        await expect(saver.locator('#editor')).toHaveValue(bodies.saver);
+        ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+        const beforeConflictKeys = (await storedDraftEntries(peer, created.uri)).map(entry => entry.key);
+        const conflictResponse = peer.waitForResponse(response => new URL(response.url()).pathname === '/edit'
+          && response.request().method() === 'POST');
+        await peer.getByRole('button', { name: '保存', exact: true }).click();
+        expect((await conflictResponse).status()).toBe(409);
+        await expect(peer.locator('#save-error')).toContainText('文档已被修改');
+        await expect(peer.locator('#editor')).toHaveValue(bodies.peer);
+        peerDraft = await waitForDraft(peer, created.uri, bodies.peer, beforeConflictKeys);
+        ownerCheckpoint = await expectQuiescentDraft(saver, observer, ownerCheckpoint);
+        saverDraft = ownerCheckpoint.entry;
+        const afterDownload = await page.request.get(downloadUrl);
+        expect(afterDownload.ok()).toBe(true);
+        expect(await afterDownload.body()).toEqual(savedBytes);
+        const afterReadResponse = await page.request.get(readUrl);
+        expect(afterReadResponse.ok()).toBe(true);
+        const afterRead = await afterReadResponse.json() as { content: string; version: string };
+        expect(afterRead.content).toBe(savedRead.content);
+        expect(afterRead.version).toBe(savedRead.version);
+        const keysBeforeRecovery = (await storedDraftEntries(peer, created.uri)).map(entry => entry.key);
+        const peerRecoveryWriter = peerDraft.record.writer;
+        await showDraftObserver(observer, peer);
+        await showDraftObserver(observer, saver);
+        saverDraft = (await checkpointDraftOwner(saver, saverDraft)).entry;
+        const retainedPeer = (await storedDraftEntries(peer, created.uri)).find(entry => entry.key === peerDraft.key);
+        peerDraft = retainedPeer ?? await waitForDraft(peer, created.uri, bodies.peer, keysBeforeRecovery);
+        expect(peerDraft.record.content).toBe(bodies.peer);
+        expect(peerDraft.record.version).toBe(peerVersion);
+        expect(peerDraft.record.writer).toBe(peerRecoveryWriter);
+        await expectLiveDirectoryDraft(observer, saverDraft);
+        await expectLiveDirectoryDraft(observer, peerDraft);
+        const saverRecovery = observer.locator(`[data-directory-drafts] a[href*="recover=${encodeURIComponent(saverDraft.record.id)}"]`);
+        await saverRecovery.click();
+        if (await observer.locator('#editor').inputValue() !== bodies.saver) await restoreStoredDraft(observer, created.uri, saverDraft);
+        await expect(observer.locator('#editor')).toHaveValue(bodies.saver);
+        observer.once('dialog', dialog => dialog.accept());
+        await observer.goto(applicationUrl + '/?vault=default');
+        await observer.locator(`[data-directory-drafts] a[href*="recover=${encodeURIComponent(peerDraft.record.id)}"]`).click();
+        if (await observer.locator('#editor').inputValue() !== bodies.peer) await restoreStoredDraft(observer, created.uri, peerDraft);
+        await expect(observer.locator('#editor')).toHaveValue(bodies.peer);
+        await expect(saver.locator('#editor')).toHaveValue(bodies.saver);
+        await expect(peer.locator('#editor')).toHaveValue(bodies.peer);
+        const recoveredDownload = await page.request.get(downloadUrl);
+        expect(recoveredDownload.ok()).toBe(true);
+        expect(await recoveredDownload.body()).toEqual(savedBytes);
+        expect(pageErrors).toEqual([]);
+      } finally {
+        release();
+        try { await saver.unrouteAll({ behavior: 'wait' }); }
+        finally {
+          await second.close({ runBeforeUnload: false });
+          await observer.close({ runBeforeUnload: false });
+        }
+      }
+    });
+  }
+}
+
 test('typing during a delayed save leaves an accurate pending draft status', async ({ page, applicationUrl }) => {
   await page.goto(applicationUrl + '/?vault=default');
   await page.getByRole('link', { name: '项目设计', exact: true }).click();
@@ -1878,52 +2550,82 @@ test('moving and renaming through Web maintains inbound notes, images and a read
   expect(readFileSync(join(root, 'index.md'), 'utf8')).toContain(encodeURIComponent('归档资料') + '/');
 });
 
-test('mouse selection is visible on the active editor line and supports copy and replace', async ({ page, applicationUrl }, testInfo) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: applicationUrl });
-  await page.goto(applicationUrl + '/?vault=default');
-  await page.getByRole('link', { name: '项目设计', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
-  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-  const original = '鼠标拖选这段文字，应该能看到清晰的选区。';
-  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
-  await editor.click();
-  await editor.press('ControlOrMeta+a');
-  await page.keyboard.insertText(original);
-  await expect(editor).toHaveText(original);
-  await editor.press('Home');
-  const before = await page.screenshot();
-  const line = (await editor.locator('.cm-line').first().boundingBox())!;
-  await page.mouse.move(line.x + 18, line.y + line.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(line.x + 160, line.y + line.height / 2, { steps: 15 });
-  await page.mouse.up();
-  const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
-  expect(selected.length).toBeGreaterThan(3);
-  const highlight = page.locator('.cm-selectionBackground').first();
-  await expect(highlight).toBeVisible();
-  const box = (await highlight.boundingBox())!;
-  const point = { x: Math.floor(box.x + box.width / 2), y: Math.ceil(box.y) + 1 };
-  const after = await page.screenshot({ path: testInfo.outputPath('editor-mouse-selection.png') });
-  const pixels = await page.evaluate(async ({ screenshots, point }) => {
-    return Promise.all(screenshots.map(async data => {
-      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))], { type: 'image/png' }));
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width; canvas.height = bitmap.height;
-      const context = canvas.getContext('2d')!;
-      context.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      return Array.from(context.getImageData(point.x, point.y, 1, 1).data).slice(0, 3);
-    }));
-  }, { screenshots: [before.toString('base64'), after.toString('base64')], point });
-  // Check the painted background, since an opaque active line can hide a valid selection layer.
-  expect(pixels[0].reduce((difference, value, index) => difference + Math.abs(value - pixels[1][index]), 0)).toBeGreaterThan(30);
-  await editor.press('ControlOrMeta+c');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(selected);
-  await page.keyboard.insertText('替换');
-  await expect(editor).toHaveText(original.replace(selected, '替换'));
-  await editor.press('ControlOrMeta+z');
-  await expect(editor).toHaveText(original);
-});
+for (const sample of [
+  { name: 'ascii', source: 'left Select me right', selected: 'Select me', from: 5, to: 14, replaced: 'left 替换 right' },
+  { name: 'chinese', source: '鼠标拖选这段文字，应该能看到清晰的选区。', selected: '鼠标拖选这段文字', from: 0, to: 8, replaced: '替换，应该能看到清晰的选区。' },
+  { name: 'unicode', source: 'left 😀中文 right', selected: '😀中文', from: 5, to: 9, replaced: 'left 替换 right' },
+]) for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) for (const reverse of [false, true]) {
+  test(`generated mouse selection paint keeps copy and replace for ${sample.name} at ${width}px in ${colorScheme} ${reverse ? 'backward' : 'forward'}`, async ({ page, applicationUrl }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: applicationUrl });
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: 'coral://vault/default/项目设计.md' }));
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+    await editor.click();
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sample.source);
+    await expect(editor).toHaveText(sample.source);
+    await editor.press('Home');
+    const endpoints = await editor.locator('.cm-line').first().evaluate((line, offsets) => offsets.map(offset => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const length = node.textContent!.length;
+        if (offset <= length) {
+          const range = document.createRange();
+          range.setStart(node, offset);
+          range.collapse(true);
+          const box = range.getBoundingClientRect();
+          return { x: box.x, y: box.y + box.height / 2 };
+        }
+        offset -= length;
+      }
+      throw new Error('Mouse selection endpoint is outside the editor text');
+    }), reverse ? [sample.to, sample.from] : [sample.from, sample.to]);
+    const before = await page.screenshot();
+    await page.mouse.move(endpoints[0].x, endpoints[0].y);
+    await page.mouse.down();
+    await page.mouse.move(endpoints[1].x, endpoints[1].y, { steps: 15 });
+    await page.mouse.up();
+    const selection = await page.evaluate(() => {
+      const selected = window.getSelection()!;
+      const content = document.querySelector('.cm-content')!;
+      const offsets = [[selected.anchorNode!, selected.anchorOffset], [selected.focusNode!, selected.focusOffset]] as const;
+      return { text: selected.toString(), offsets: offsets.map(([node, offset]) => {
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        range.setEnd(node, offset);
+        return range.toString().length;
+      }) };
+    });
+    expect(selection.text.length).toBeGreaterThan(3);
+    expect(selection).toEqual({ text: sample.selected, offsets: reverse ? [sample.to, sample.from] : [sample.from, sample.to] });
+    const highlight = page.locator('.cm-selectionBackground').first();
+    await expect(highlight).toBeVisible();
+    const box = (await highlight.boundingBox())!;
+    const point = { x: Math.floor(box.x + box.width / 2), y: Math.ceil(box.y) + 1 };
+    const after = await page.screenshot({ path: testInfo.outputPath('editor-mouse-selection.png') });
+    const pixels = await page.evaluate(async ({ screenshots, point }) => {
+      return Promise.all(screenshots.map(async data => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))], { type: 'image/png' }));
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width; canvas.height = bitmap.height;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return Array.from(context.getImageData(point.x, point.y, 1, 1).data).slice(0, 3);
+      }));
+    }, { screenshots: [before.toString('base64'), after.toString('base64')], point });
+    // Check the painted background, since an opaque active line can hide a valid selection layer.
+    expect(pixels[0].reduce((difference, value, index) => difference + Math.abs(value - pixels[1][index]), 0)).toBeGreaterThan(30);
+    await editor.press('ControlOrMeta+c');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sample.selected);
+    await page.keyboard.insertText('替换');
+    await expect(editor).toHaveText(sample.replaced);
+    await editor.press('ControlOrMeta+z');
+    await expect(editor).toHaveText(sample.source);
+  });
+}
 
 test('create a knowledge base then create and upload Markdown documents', async ({ page, applicationUrl }, testInfo) => {
   await page.goto(applicationUrl);

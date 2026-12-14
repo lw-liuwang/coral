@@ -182,36 +182,50 @@ pub fn json_digest(value: &impl Serialize) -> String {
 }
 
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let aa: Vec<_> = a.chars().collect();
-    let bb: Vec<_> = b.chars().collect();
-    let (mut i, mut j) = (0, 0);
-    while i < aa.len() && j < bb.len() {
-        if aa[i].is_ascii_digit() && bb[j].is_ascii_digit() {
-            let (ai, bj) = (i, j);
-            while i < aa.len() && aa[i].is_ascii_digit() {
-                i += 1;
-            }
-            while j < bb.len() && bb[j].is_ascii_digit() {
-                j += 1;
-            }
-            let av: String = aa[ai..i].iter().collect();
-            let bv: String = bb[bj..j].iter().collect();
-            let av = av.trim_start_matches('0');
-            let bv = bv.trim_start_matches('0');
+    fn number<'a>(chars: &mut std::str::Chars<'a>) -> &'a str {
+        let rest = chars.as_str();
+        while chars.clone().next().is_some_and(|c| c.is_ascii_digit()) {
+            chars.next();
+        }
+        rest[..rest.len() - chars.as_str().len()].trim_start_matches('0')
+    }
+    let mut aa = a.chars();
+    let mut bb = b.chars();
+    while let (Some(ac), Some(bc)) = (aa.clone().next(), bb.clone().next()) {
+        if ac.is_ascii_digit() && bc.is_ascii_digit() {
+            let av = number(&mut aa);
+            let bv = number(&mut bb);
             let cmp = av.len().cmp(&bv.len()).then_with(|| av.cmp(bv));
             if cmp != Ordering::Equal {
                 return cmp;
             }
         } else {
-            let cmp = simple_lower(aa[i]).cmp(&simple_lower(bb[j]));
+            let cmp = simple_lower(ac).cmp(&simple_lower(bc));
             if cmp != Ordering::Equal {
                 return cmp;
             }
-            i += 1;
-            j += 1;
+            aa.next();
+            bb.next();
         }
     }
-    (aa.len() - i).cmp(&(bb.len() - j)).then_with(|| a.cmp(b))
+    aa.as_str()
+        .len()
+        .cmp(&bb.as_str().len())
+        .then_with(|| a.cmp(b))
+}
+
+pub fn document_cmp(a: &str, b: &str) -> Ordering {
+    let mut aa = a.split('/').peekable();
+    let mut bb = b.split('/').peekable();
+    while let (Some(ac), Some(bc)) = (aa.next(), bb.next()) {
+        let a_index = aa.peek().is_none() && is_index(ac);
+        let b_index = bb.peek().is_none() && is_index(bc);
+        let order = b_index.cmp(&a_index).then_with(|| natural_cmp(ac, bc));
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 #[derive(Clone, Serialize, Deserialize)]

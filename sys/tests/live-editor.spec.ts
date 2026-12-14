@@ -58,6 +58,62 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 
 const inlineSource = '# Live heading\n\n**Bold 中文🙂** and *emphasis* with [link](https://example.com).\n\n- First item\n- Second item\n\n- [ ] Pending task\n- [x] Finished task\n\n> Quoted text\n\nEnd marker';
 
+for (const width of [1280, 390]) {
+  test(`document properties stay compact and can be edited without changing the body at ${width}px`, async ({ page, applicationUrl }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    const { uri, original } = await openEditor(page, applicationUrl, '---\ncustom: keep\n---\n\n# 正文标题\n\n正文 中文🙂');
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    const properties = page.getByRole('button', { name: '编辑文档属性', exact: true });
+    await expect(properties).toBeVisible();
+    await expect(editor).not.toContainText('custom: keep');
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await editor.focus();
+    await page.keyboard.insertText('正文开头\n\n');
+    const bodyStart = original.indexOf('\n---\n') + 5;
+    const typed = original.slice(0, bodyStart) + '正文开头\n\n' + original.slice(bodyStart);
+    await expect(page.locator('#editor')).toHaveValue(typed);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await properties.click();
+    const custom = page.locator('.cm-line').filter({ hasText: 'custom: keep' });
+    await expect(custom).toBeVisible();
+    await custom.click();
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    await page.keyboard.insertText('custom: changed');
+    const updated = original.replace('custom: keep', 'custom: changed');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await editor.press('ControlOrMeta+End');
+    await expect(properties).toBeVisible();
+    await expect(editor).not.toContainText('custom: changed');
+    await page.locator('button[data-mode="write"]').click();
+    await expect(editor).toContainText('custom: changed');
+    await page.locator('button[data-mode="live"]').click();
+    await expect(properties).toBeVisible();
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    await page.screenshot({ path: testInfo.outputPath(`live-properties-${width}.png`) });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  });
+}
+
+test('live writing continues lists and quotes through the real keyboard', async ({ page, applicationUrl }) => {
+  for (const sample of [
+    { source: '- First item', next: '- ' },
+    { source: '1. First item', next: '2. ' },
+    { source: '- [x] First task', next: '- [ ] ' },
+    { source: '> First quote', next: '> ' },
+  ]) {
+    const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\n' + sample.source);
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    await editor.press('ControlOrMeta+End');
+    await editor.press('Enter');
+    await page.keyboard.insertText('下一项 中文🙂');
+    const updated = original + '\n' + sample.next + '下一项 中文🙂';
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  }
+});
+
 for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) {
   test(`live writing keeps formatting, task edits and Markdown at ${width}px in ${colorScheme}`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });

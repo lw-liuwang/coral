@@ -165,5 +165,63 @@ test('live Markdown keeps one editable source, stable widgets and undo', { skip:
         assert.equal(await page.evaluate(() => window.liveClient.source()), source);
       } finally { await page.close(); }
     });
+
+    await t.test('document properties compact at the body boundary and remain editable from the keyboard', async () => {
+      const page = await browser.newPage();
+      try {
+        const properties = '---\nunknown: "中文😀"\n---\n';
+        const source = properties + '\nBody text';
+        await mount(page, source);
+        await page.evaluate(position => window.liveClient.view.dispatch({ selection: { anchor: position } }), properties.length);
+        const edit = page.getByRole('button', { name: '编辑文档属性', exact: true });
+        await expect(edit).toBeVisible();
+        await expect(page.locator('.cm-content')).not.toContainText('unknown:');
+        await edit.focus();
+        await page.keyboard.press('Enter');
+        await expect(edit).toHaveCount(0);
+        await expect(page.locator('.cm-content')).toContainText('unknown: "中文😀"');
+        await page.keyboard.press('Control+End');
+        await expect(edit).toBeVisible();
+        assert.equal(await page.evaluate(() => window.liveClient.source()), source);
+        await page.evaluate(() => window.liveClient.live(false));
+        await expect(edit).toHaveCount(0);
+        await expect(page.locator('.cm-content')).toContainText('unknown: "中文😀"');
+        await page.evaluate(() => window.liveClient.live(true));
+        await expect(edit).toBeVisible();
+        assert.equal(await page.evaluate(() => window.liveClient.source()), source);
+      } finally { await page.close(); }
+    });
+
+    await t.test('compacted properties keep the first body line formatting without a blank line', async () => {
+      const page = await browser.newPage();
+      try {
+        const properties = '---\ntitle: "中文😀"\n---\n';
+        const source = properties + '# 标题😀\n\nBody text';
+        await mount(page, source);
+        await page.evaluate(position => window.liveClient.view.dispatch({ selection: { anchor: position } }), properties.length);
+        await expect(page.getByRole('button', { name: '编辑文档属性', exact: true })).toBeVisible();
+        await expect(page.locator('.cm-live-heading.cm-live-h1')).toHaveText('# 标题😀');
+        await page.locator('.cm-content').focus();
+        await page.keyboard.insertText('正文开头\n\n');
+        assert.equal(await page.evaluate(() => window.liveClient.source()), properties + '正文开头\n\n# 标题😀\n\nBody text');
+        await page.keyboard.press('Control+z');
+        assert.equal(await page.evaluate(() => window.liveClient.source()), source);
+        await page.locator('.cm-content').press('Control+End');
+        await expect(page.locator('.cm-live-heading.cm-live-h1')).toHaveText('标题😀');
+        assert.equal(await page.evaluate(() => window.liveClient.source()), source);
+      } finally { await page.close(); }
+    });
+
+    await t.test('a note with only document properties keeps its source visible at the end', async () => {
+      const page = await browser.newPage();
+      try {
+        const source = '---\nunknown: "keep"\n---';
+        await mount(page, source);
+        await page.locator('.cm-content').press('Control+End');
+        await expect(page.getByRole('button', { name: '编辑文档属性', exact: true })).toHaveCount(0);
+        await expect(page.locator('.cm-line')).toHaveText(['---', 'unknown: "keep"', '---']);
+        assert.equal(await page.evaluate(() => window.liveClient.source()), source);
+      } finally { await page.close(); }
+    });
   } finally { await browser.close(); }
 });

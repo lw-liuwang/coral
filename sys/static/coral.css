@@ -558,6 +558,7 @@ button[aria-busy="true"]::before { content: ''; position: absolute; inset-block-
 .writing-surface[data-mode="live"] .cm-live-code { font-family: ui-monospace, Consolas, monospace; background: var(--pre-bg); border-radius: 3px; }
 .writing-surface[data-mode="live"] .cm-live-code-line { font-family: ui-monospace, Consolas, monospace; background: var(--pre-bg); }
 .writing-surface[data-mode="live"] .cm-live-quote { border-left: 3px solid var(--border); color: var(--muted); margin-inline: 28px; padding-inline: 16px; }
+.cm-live-properties { margin: 0 28px 12px; }
 .cm-live-list-marker { display: inline-block; min-width: 0.7em; color: var(--muted); }
 .cm-live-task { width: 1em; height: 1em; accent-color: var(--accent-dark); vertical-align: middle; cursor: pointer; }
 .cm-live-block { position: relative; margin: 8px 28px; padding-top: 1.5rem; }

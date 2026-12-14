@@ -1,6 +1,6 @@
 import { EditorState, EditorSelection } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting, indentOnInput, syntaxTree } from '@codemirror/language';
@@ -231,7 +231,8 @@ export function mountEditor() {
       && lastWrap.selection.from === from && lastWrap.selection.to === to) {
       const previous = lastWrap; lastWrap = undefined;
       view.dispatch({ changes: { from: previous.from, to: previous.to, insert: previous.original },
-        selection: EditorSelection.range(previous.previous.from, previous.previous.to), scrollIntoView: true });
+        selection: EditorSelection.range(previous.previous.from, previous.previous.to), scrollIntoView: true,
+        annotations: isolateHistory.of('full'), userEvent: 'input.format' });
       view.focus(); return;
     }
     // A selection cutting through Markdown delimiters expands to the complete construct.
@@ -259,7 +260,8 @@ export function mountEditor() {
     const original = view.state.sliceDoc(start, end);
     const insert = remove ? text : before + text + after;
     view.dispatch({ changes: { from: start, to: end, insert },
-      selection: EditorSelection.range(start + (remove ? 0 : before.length), start + (remove ? 0 : before.length) + text.length), scrollIntoView: true });
+      selection: EditorSelection.range(start + (remove ? 0 : before.length), start + (remove ? 0 : before.length) + text.length), scrollIntoView: true,
+      annotations: isolateHistory.of('full'), userEvent: 'input.format' });
     lastWrap = { command, doc: view.state.doc, from: start, to: start + insert.length, original,
       previous: previousSelection, selection: { from: view.state.selection.main.from, to: view.state.selection.main.to } };
     view.focus();
@@ -267,10 +269,23 @@ export function mountEditor() {
 
   function prefix(value: string) {
     const { from, to } = view.state.selection.main;
-    const first = view.state.doc.lineAt(from), last = view.state.doc.lineAt(to);
-    const lines = view.state.sliceDoc(first.from, last.to).split('\n');
-    const remove = lines.every(line => line.startsWith(value));
-    view.dispatch({ changes: { from: first.from, to: last.to, insert: lines.map(line => remove ? line.slice(value.length) : value + line).join('\n') }, scrollIntoView: true });
+    const doc = view.state.doc;
+    const first = doc.lineAt(from), last = doc.lineAt(to > from && to === doc.lineAt(to).from ? to - 1 : to);
+    const pattern = value === '## ' ? /^(#{1,6})(?:[ \t]+|$)/ : value === '> ' ? /^(> )/
+      : /^([-+*]|\d{1,9}[.)])(?:[ \t]+(\[[ xX]\])(?:[ \t]+|$)|[ \t]+|$)/;
+    const lines = Array.from({ length: last.number - first.number + 1 }, (_, offset) => {
+      const line = doc.line(first.number + offset);
+      const indent = line.text.match(/^[ \t]*/)![0];
+      const marker = line.text.slice(indent.length).match(pattern);
+      const active = value === '## ' ? marker?.[1] === '##' : value === '> ' ? Boolean(marker)
+        : value === '- [ ] ' ? Boolean(marker?.[2]) : Boolean(marker && marker[1].length === 1 && !marker[2]);
+      return { from: line.from + indent.length, marker: marker?.[0] ?? '', active };
+    });
+    const remove = lines.every(line => line.active);
+    const changes = view.state.changes(lines.map(line => ({ from: line.from,
+      to: line.from + (value === '> ' && !remove ? 0 : line.marker.length), insert: remove ? '' : value })));
+    view.dispatch({ changes, selection: view.state.selection.map(changes, 1), scrollIntoView: true,
+      annotations: isolateHistory.of('full'), userEvent: 'input.format' });
     view.focus();
   }
 
@@ -280,7 +295,7 @@ export function mountEditor() {
     link: () => wrap('link', '[', '](https://)', '链接文字'), code: () => wrap('code', '```\n', '\n```', '代码'),
     heading: () => prefix('## '), list: () => prefix('- '), task: () => prefix('- [ ] '), quote: () => prefix('> '),
   };
-  const view = new EditorView({ parent: host, state: EditorState.create({ doc: textarea.value, extensions: [
+  const state = EditorState.create({ doc: textarea.value, extensions: [
     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(),
     yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveMarkdown,
@@ -301,7 +316,11 @@ export function mountEditor() {
       }
       if (update.docChanged || update.selectionSet) updateFormatState();
     }),
-  ] }) });
+  ] });
+  const frontmatter = syntaxTree(state).topNode.firstChild;
+  const bodyStart = frontmatter?.name === 'Frontmatter' && frontmatter.lastChild?.name === 'DashLine'
+    && frontmatter.to < state.doc.length ? frontmatter.to : 0;
+  const view = new EditorView({ parent: host, state: state.update({ selection: EditorSelection.cursor(bodyStart) }).state });
   const submittedContent = document.createElement('input');
   submittedContent.type = 'hidden';
   submittedContent.id = 'editor';

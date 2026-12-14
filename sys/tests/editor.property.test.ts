@@ -18,13 +18,19 @@ interface FormattingCase {
   emphasis?: boolean;
 }
 
-const formattingCases: FormattingCase[] = [];
-for (const command of [
+interface PrefixCase extends FormattingCase {
+  again: string;
+  againSelection: [number, number];
+}
+
+const wrappingCommands = [
   { name: 'bold', before: '**', after: '**', fallback: '加粗文字' },
   { name: 'italic', before: '*', after: '*', fallback: '斜体文字' },
   { name: 'link', before: '[', after: '](https://)', fallback: '链接文字' },
   { name: 'code', before: '```\n', after: '\n```', fallback: '代码' },
-]) for (const [payloadIndex, payload] of ['', 'plain', '中文😀', 'e\u0301', 'first\nsecond'].entries()) {
+];
+const formattingCases: FormattingCase[] = [];
+for (const command of wrappingCommands) for (const [payloadIndex, payload] of ['', 'plain', '中文😀', 'e\u0301', 'first\nsecond'].entries()) {
   for (const [contextIndex, context] of [{ before: '', after: '' }, { before: '前😀\n\n', after: '\n\n後e\u0301' }].entries()) {
     const from = context.before.length, selected = payload || command.fallback;
     formattingCases.push({
@@ -49,14 +55,89 @@ for (const word of ['plain', '中文😀', 'e\u0301']) {
   );
 }
 
-test('generated editor changes and formatting keep counts, content and dirty state in sync', { skip: !existsSync(executablePath), timeout: 30000 }, async () => {
+const prefixCases: PrefixCase[] = [];
+for (const [markerIndex, marker] of [
+  { command: 'heading', before: '', after: '## ', again: '' },
+  { command: 'heading', before: '# ', after: '## ', again: '' },
+  { command: 'heading', before: '##\t', after: '', again: '## ' },
+  { command: 'heading', before: '###### ', after: '## ', again: '' },
+  { command: 'heading', before: '#', after: '## #', again: '#' },
+  { command: 'heading', before: '####### ', after: '## ####### ', again: '####### ' },
+  { command: 'list', before: '1. ', after: '- ', again: '' },
+  { command: 'list', before: '9) ', after: '- ', again: '' },
+  { command: 'list', before: '123456789. ', after: '- ', again: '' },
+  { command: 'list', before: '1234567890. ', after: '- 1234567890. ', again: '1234567890. ' },
+  { command: 'list', before: '1.', after: '- 1.', again: '1.' },
+  { command: 'list', before: '+ ', after: '', again: '- ' },
+  { command: 'list', before: '*\t', after: '', again: '- ' },
+  { command: 'list', before: '- [x] ', after: '- ', again: '' },
+  { command: 'task', before: '3. ', after: '- [ ] ', again: '' },
+  { command: 'task', before: '- ', after: '- [ ] ', again: '' },
+  { command: 'task', before: '- [ ] ', after: '', again: '- [ ] ' },
+  { command: 'task', before: '- [X] ', after: '', again: '- [ ] ' },
+  { command: 'task', before: '2) [x]\t', after: '', again: '- [ ] ' },
+  { command: 'task', before: '- [x]', after: '- [ ] [x]', again: '[x]' },
+  { command: 'quote', before: '- ', after: '> - ', again: '- ' },
+  { command: 'quote', before: '> # ', after: '# ', again: '> # ' },
+  { command: 'quote', before: '> > ', after: '> ', again: '' },
+  { command: 'quote', before: '>', after: '> >', again: '>' },
+].entries()) for (const [payloadIndex, payload] of ['plain', '中文😀', 'e\u0301'].entries()) {
+  for (const [indentIndex, indent] of ['', '  ', '\t'].entries()) {
+    const start = indent.length + marker.before.length;
+    const formattedStart = indent.length + marker.after.length;
+    const againStart = indent.length + marker.again.length;
+    prefixCases.push({ label: `prefix/${marker.command}/${markerIndex}/${payloadIndex}/${indentIndex}`,
+      command: marker.command, source: indent + marker.before + payload,
+      formatted: indent + marker.after + payload, again: indent + marker.again + payload,
+      selection: [start, start + payload.length],
+      formattedSelection: [formattedStart, formattedStart + payload.length],
+      againSelection: [againStart, againStart + payload.length] });
+  }
+}
+for (const scenario of [
+  { label: 'mixed-headings', command: 'heading', before: ['# first😀', '### second'], after: ['## first😀', '## second'], again: ['first😀', 'second'], starts: [2, 3, 0] },
+  { label: 'all-headings', command: 'heading', before: ['  ## first😀', '\t## second'], after: ['  first😀', '\tsecond'], again: ['  ## first😀', '\t## second'], starts: [5, 2, 5] },
+  { label: 'mixed-lists', command: 'list', before: ['+ first😀', '2) second', '- [x] third'], after: ['- first😀', '- second', '- third'], again: ['first😀', 'second', 'third'], starts: [2, 2, 0] },
+  { label: 'all-lists', command: 'list', before: ['* first😀', '\t+ second'], after: ['first😀', '\tsecond'], again: ['- first😀', '\t- second'], starts: [2, 0, 2] },
+  { label: 'mixed-tasks', command: 'task', before: ['- first😀', '3. second', '+ [x] third'], after: ['- [ ] first😀', '- [ ] second', '- [ ] third'], again: ['first😀', 'second', 'third'], starts: [2, 6, 0] },
+  { label: 'all-tasks', command: 'task', before: ['- [ ] first😀', '2) [x] second', '* [X] third'], after: ['first😀', 'second', 'third'], again: ['- [ ] first😀', '- [ ] second', '- [ ] third'], starts: [6, 0, 6] },
+  { label: 'mixed-quotes', command: 'quote', before: ['  > # first😀', '\tsecond'], after: ['  > > # first😀', '\t> second'], again: ['  > # first😀', '\tsecond'], starts: [6, 8, 6] },
+  { label: 'nested-quotes', command: 'quote', before: ['> > first😀', '> second'], after: ['> first😀', 'second'], again: ['> > first😀', '> second'], starts: [4, 2, 4] },
+]) for (const nextLineStart of [false, true]) {
+  const before = 'untouched before\n', after = '\n## untouched after';
+  const source = scenario.before.join('\n'), formatted = scenario.after.join('\n'), again = scenario.again.join('\n');
+  const endOffset = Number(nextLineStart);
+  prefixCases.push({ label: `prefix/${scenario.label}/${nextLineStart ? 'next-line-start' : 'body-end'}`,
+    command: scenario.command, source: before + source + after, formatted: before + formatted + after, again: before + again + after,
+    selection: [before.length + scenario.starts[0], before.length + source.length + endOffset],
+    formattedSelection: [before.length + scenario.starts[1], before.length + formatted.length + endOffset],
+    againSelection: [before.length + scenario.starts[2], before.length + again.length + endOffset] });
+}
+for (const [command, marker] of Object.entries({ heading: '## ', list: '- ', task: '- [ ] ', quote: '> ' })) {
+  for (const [source, cursor, indent] of [['before😀after', 0, 0], ['before😀after', 8, 0], ['  before😀after', 10, 2], [' \t', 2, 2]] as const) {
+    const formatted = source.slice(0, indent) + marker + source.slice(indent);
+    prefixCases.push({ label: `prefix/cursor/${command}/${cursor}/${source.length}`, command, source,
+      selection: [cursor, cursor], formatted, formattedSelection: [cursor + marker.length, cursor + marker.length],
+      again: source, againSelection: [cursor, cursor] });
+  }
+}
+prefixCases.push({ label: 'prefix/task/empty-checked', command: 'task', source: '- [X]', selection: [5, 5],
+  formatted: '', formattedSelection: [0, 0], again: '- [ ] ', againSelection: [6, 6] });
+
+const editorGroups = ['edits', 'wrapping', 'heading', 'list', 'task', 'quote', 'history'] as const;
+for (const group of editorGroups) test(`generated editor ${group}: counts, content and dirty state stay in sync`, { skip: !existsSync(executablePath), timeout: 30000 }, async () => {
   const built = await build({ stdin: {
     contents: 'export { mountEditor } from "./editor.ts"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands";',
     resolveDir: fileURLToPath(new URL('../src', import.meta.url)), loader: 'ts',
   }, bundle: true, write: false, format: 'iife', globalName: 'CoralClients', platform: 'browser' });
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
-    for (const length of [0, 1, 100, 100000]) {
+    const longProperties = '---\n' + 'custom: value\n'.repeat(1000) + '---\n';
+    const sources = group === 'edits'
+      ? [0, 1, 100, 100000].map(length => '中文😀\nordinary text\n'.repeat(Math.ceil(length / 20)).slice(0, length)) : [''];
+    if (group === 'edits') sources.push(longProperties + '\nBody');
+    for (const original of sources) {
+      const length = original.length;
       const context = await browser.newContext({ locale: 'en-US' });
       try {
         await context.route('http://coral.test/**', route => route.fulfill({ json: { html: 'Preview' } }));
@@ -67,13 +148,12 @@ test('generated editor changes and formatting keep counts, content and dirty sta
           <input name="title" value="Original"><input name="directory" value="notes"><input name="language" value="en"><input name="source_language" value="zh">
           <input name="uri" value="coral://vault/default/note.md"><input name="version" value="v1"><input id="preview-uri" value="coral://vault/default/note.md"><input id="preview-vault" value="default">
           <section class="writing-surface"><div class="draft-notice" hidden><span data-draft-message></span><button type="button" data-restore-draft>恢复草稿</button><button type="button" data-discard-draft>丢弃草稿</button></div>
-          <div>${['bold', 'italic', 'link', 'code', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
+          <div>${['bold', 'italic', 'link', 'code', 'heading', 'list', 'task', 'quote', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
           <textarea id="editor" name="content"></textarea><div id="markdown-editor"></div><div id="preview"></div><button type="button" data-focus-editor>专注模式</button>
           <div id="save-status"></div><div id="word-count"></div><div id="save-error" hidden></div></section></form></body></html>`);
-        const original = '中文😀\nordinary text\n'.repeat(Math.ceil(length / 20)).slice(0, length);
         await page.locator('textarea').evaluate((field: HTMLTextAreaElement, value) => { field.defaultValue = value; }, original);
         await page.addScriptTag({ content: built.outputFiles[0].text });
-        const result = await page.evaluate(({ original, length, formattingCases }) => {
+        const result = await page.evaluate(({ original, length, propertiesEnd, formattingCases, prefixCases, wrappingCommands, group }) => {
           const clients = (window as unknown as { CoralClients: {
             mountEditor(): void;
             isolateHistory: typeof import('@codemirror/commands').isolateHistory;
@@ -82,6 +162,7 @@ test('generated editor changes and formatting keep counts, content and dirty sta
           clients.mountEditor();
           const view = clients.EditorView.findFromDOM(document.querySelector('.cm-content')!);
           const failures: string[] = [];
+          if (view.state.selection.main.head !== 0 && view.state.selection.main.head !== propertiesEnd) failures.push('initial cursor inside document properties');
           let expected = original;
           const check = { run(label: string) {
             if (document.querySelector<HTMLInputElement>('#editor')!.value !== expected) failures.push(label + ': content');
@@ -91,30 +172,31 @@ test('generated editor changes and formatting keep counts, content and dirty sta
             if (document.querySelector('#save-status')!.textContent !== status) failures.push(label + ': status');
           } };
           check.run('initial');
-          const inserts = ['😀', '\ud83d', '\ude00', '\n', '', '中文'];
-          for (let step = 0; step < 36; step++) {
-            const from = (step * 17 + length) % (expected.length + 1);
-            const to = Math.min(expected.length, from + step % 4);
-            const insert = inserts[step % inserts.length];
-            expected = expected.slice(0, from) + insert + expected.slice(to);
-            view.dispatch({ changes: { from, to, insert } });
-            check.run('step ' + step);
-          }
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original } });
-          expected = original;
-          check.run('revert');
-          for (const name of ['title', 'directory', 'language', 'source_language']) {
-            const input = document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
-            input.value += '-changed';
-            input.dispatchEvent(new Event(name.endsWith('language') ? 'change' : 'input'));
-            if (document.querySelector('#save-status')!.textContent !== '未保存') failures.push(name + ': dirty');
-            input.value = input.defaultValue;
-            input.dispatchEvent(new Event(name.endsWith('language') ? 'change' : 'input'));
-            check.run(name + ': revert');
-          }
-          if (length === 0) {
+          if (group === 'edits') {
+            const inserts = ['😀', '\ud83d', '\ude00', '\n', '', '中文'];
+            for (let step = 0; step < 36; step++) {
+              const from = (step * 17 + length) % (expected.length + 1);
+              const to = Math.min(expected.length, from + step % 4);
+              const insert = inserts[step % inserts.length];
+              expected = expected.slice(0, from) + insert + expected.slice(to);
+              view.dispatch({ changes: { from, to, insert } });
+              check.run('step ' + step);
+            }
+            view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original } });
+            expected = original;
+            check.run('revert');
+            for (const name of ['title', 'directory', 'language', 'source_language']) {
+              const input = document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+              input.value += '-changed';
+              input.dispatchEvent(new Event(name.endsWith('language') ? 'change' : 'input'));
+              if (document.querySelector('#save-status')!.textContent !== '未保存') failures.push(name + ': dirty');
+              input.value = input.defaultValue;
+              input.dispatchEvent(new Event(name.endsWith('language') ? 'change' : 'input'));
+              check.run(name + ': revert');
+            }
+          } else {
             const formatting = {
-              setup(scenario: FormattingCase, reverse: boolean) {
+              setup(scenario: Pick<FormattingCase, 'source' | 'selection'>, reverse: boolean) {
                 const [from, to] = scenario.selection;
                 view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: scenario.source },
                   selection: { anchor: reverse ? to : from, head: reverse ? from : to },
@@ -123,12 +205,20 @@ test('generated editor changes and formatting keep counts, content and dirty sta
               command(name: string) {
                 document.querySelector<HTMLButtonElement>(`[data-editor-command="${name}"]`)!.click();
               },
-              check(label: string, content: string, range?: [number, number]) {
+              check(label: string, content: string, range?: [number, number], reverse?: boolean) {
                 expected = content;
                 check.run(label);
                 if (view.state.doc.toString() !== content) failures.push(label + ': editor document');
                 const selection = view.state.selection.main;
                 if (range && (selection.from !== range[0] || selection.to !== range[1])) failures.push(label + ': selection ' + JSON.stringify({ expected: range, actual: [selection.from, selection.to] }));
+                if (range && reverse !== undefined) {
+                  const anchor = reverse ? range[1] : range[0], head = reverse ? range[0] : range[1];
+                  if (selection.anchor !== anchor || selection.head !== head) failures.push(label + ': direction ' + JSON.stringify({ expected: [anchor, head], actual: [selection.anchor, selection.head] }));
+                }
+              },
+              type(insert: string) {
+                const { from, to } = view.state.selection.main;
+                view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' });
               },
             };
             for (const scenario of formattingCases) for (const reverse of [false, true]) {
@@ -153,9 +243,76 @@ test('generated editor changes and formatting keep counts, content and dirty sta
               formatting.command('redo');
               formatting.check(label + '/redo', scenario.formatted);
             }
+            for (const scenario of prefixCases) for (const reverse of [false, true]) {
+              const label = `${scenario.label}/${reverse ? 'reverse' : 'forward'}`;
+              formatting.setup(scenario, reverse);
+              formatting.check(label + '/initial', scenario.source, scenario.selection, reverse);
+              formatting.command(scenario.command);
+              formatting.check(label + '/first', scenario.formatted, scenario.formattedSelection, reverse);
+              formatting.command(scenario.command);
+              formatting.check(label + '/second', scenario.again, scenario.againSelection, reverse);
+              formatting.command('undo');
+              formatting.check(label + '/undo-second', scenario.formatted, scenario.formattedSelection, reverse);
+              formatting.command('undo');
+              formatting.check(label + '/undo-first', scenario.source, scenario.selection, reverse);
+              formatting.command('redo');
+              formatting.check(label + '/redo-first', scenario.formatted, scenario.formattedSelection, reverse);
+              formatting.command('redo');
+              formatting.check(label + '/redo-second', scenario.again, scenario.againSelection, reverse);
+            }
+            if (group === 'history') {
+              const originalNow = Date.now, now = Date.now();
+              Date.now = () => now;
+              try {
+                formatting.setup({ source: 'plain', selection: [5, 5] }, false);
+                formatting.type('\n');
+                formatting.check('history/heading/typed-first', 'plain\n');
+                formatting.command('heading');
+                formatting.check('history/heading/formatted', 'plain\n## ');
+                formatting.type('2');
+                formatting.check('history/heading/typed-second', 'plain\n## 2');
+                for (const [step, content] of ['plain\n## ', 'plain\n', 'plain'].entries()) {
+                  formatting.command('undo'); formatting.check(`history/heading/undo-${step}`, content);
+                }
+                for (const [step, content] of ['plain\n', 'plain\n## ', 'plain\n## 2'].entries()) {
+                  formatting.command('redo'); formatting.check(`history/heading/redo-${step}`, content);
+                }
+                for (const command of wrappingCommands) {
+                  const formatted = 'base1' + command.before + command.fallback + command.after;
+                  const typed = 'base1' + command.before + '2' + command.after;
+                  formatting.setup({ source: 'base', selection: [4, 4] }, false);
+                  formatting.type('1');
+                  formatting.check(`history/${command.name}/typed-first`, 'base1');
+                  formatting.command(command.name);
+                  formatting.check(`history/${command.name}/formatted`, formatted);
+                  formatting.type('2');
+                  formatting.check(`history/${command.name}/typed-second`, typed);
+                  for (const [step, content] of [formatted, 'base1', 'base'].entries()) {
+                    formatting.command('undo'); formatting.check(`history/${command.name}/undo-${step}`, content);
+                  }
+                  for (const [step, content] of ['base1', formatted, typed].entries()) {
+                    formatting.command('redo'); formatting.check(`history/${command.name}/redo-${step}`, content);
+                  }
+                  formatting.setup({ source: 'base', selection: [4, 4] }, false);
+                  formatting.type('1');
+                  formatting.command(command.name);
+                  formatting.command(command.name);
+                  formatting.check(`history/${command.name}/cancel`, 'base1', [5, 5]);
+                  formatting.type('2');
+                  formatting.check(`history/${command.name}/after-cancel`, 'base12');
+                  for (const [step, content] of ['base1', formatted, 'base1', 'base'].entries()) {
+                    formatting.command('undo'); formatting.check(`history/${command.name}/cancel-undo-${step}`, content);
+                  }
+                  for (const [step, content] of ['base1', formatted, 'base1', 'base12'].entries()) {
+                    formatting.command('redo'); formatting.check(`history/${command.name}/cancel-redo-${step}`, content);
+                  }
+                }
+              } finally { Date.now = originalNow; }
+            }
           }
           return failures;
-        }, { original, length, formattingCases });
+        }, { original, length, propertiesEnd: original.startsWith(longProperties) ? longProperties.length : 0,
+          formattingCases: group === 'wrapping' ? formattingCases : [], prefixCases: prefixCases.filter(scenario => scenario.command === group), wrappingCommands, group });
         assert.deepEqual(result, [], `length=${length}`);
       } finally { await context.close(); }
     }

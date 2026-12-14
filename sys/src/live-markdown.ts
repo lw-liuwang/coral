@@ -32,6 +32,25 @@ function selected(state: EditorState, from: number, to: number) {
   return state.selection.ranges.some(range => range.from <= to && range.to >= from);
 }
 
+class DocumentProperties extends WidgetType {
+  eq() { return true; }
+  toDOM(view: EditorView) {
+    const root = document.createElement('div');
+    root.className = 'cm-live-properties';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'btn small';
+    edit.textContent = '文档属性';
+    edit.setAttribute('aria-label', '编辑文档属性');
+    edit.addEventListener('click', () => {
+      view.dispatch({ selection: EditorSelection.cursor(view.posAtDOM(root) + 4), scrollIntoView: true });
+      view.focus();
+    });
+    root.append(edit);
+    return root;
+  }
+}
+
 class ListMarker extends WidgetType {
   constructor(readonly text: string) { super(); }
   eq(other: ListMarker) { return this.text === other.text; }
@@ -128,7 +147,12 @@ function syntaxPresentation(state: EditorState) {
   syntaxTree(state).iterate({ enter(node) {
     const { from, to, name } = node;
     const reveal = { from, to };
-    if (['Frontmatter', 'HTMLBlock', 'HTMLTag', 'CommentBlock', 'LinkReference'].includes(name)) return false;
+    if (name === 'Frontmatter') {
+      if (node.node.lastChild?.name === 'DashLine' && to < state.doc.length) items.push({ range: Decoration.replace({ block: true, inclusive: false, widget: new DocumentProperties() }).range(from, to),
+        reveal: { from, to: to - 1 } });
+      return false;
+    }
+    if (['HTMLBlock', 'HTMLTag', 'CommentBlock', 'LinkReference'].includes(name)) return false;
     if (name === 'FencedCode' || name === 'CodeBlock') {
       for (let position = state.doc.lineAt(from).from; position <= to;) {
         line(position, 'code-line');

@@ -1324,3 +1324,39 @@ composition before or after module loading. These are finite traces.
 The handoff does not transfer the native textarea's earlier undo history.
 These checks do not prove every browser input schedule. Records remain in workspace
 `tmp/editor-handoff-20261215/`.
+
+
+## Reuse of live presentation analysis
+
+The live editor can reuse analysis for an unchanged top-level syntax block.
+It requires the same underlying Tree in the current complete parse.
+The complete block and its boundary lines must also fit within one
+unchanged text gap. Old and new positions must have the same offset.
+These lines include the adjacent characters read by inline and table analysis.
+Each block is analyzed through its actual syntax node and parent links.
+A table still requires a direct Document parent.
+
+Frontmatter is always rebuilt because its compact view depends on the
+end of the document. Buffered nodes without a Tree are also rebuilt.
+When parsing is incomplete, analysis runs on the available tree without a cache.
+Composition clears the cache and retains mapped decorations until composition ends.
+Later parser progress still updates presentation without a text edit.
+Server preview data, selection visibility, table layout, drafts, history,
+and saving keep their existing paths.
+
+The [presentation properties](../../tests/live-presentation.property.test.ts)
+compare cached results with full analysis after finite generated edits.
+They compare inline ranges, reveal intervals, widgets, table data,
+static table layout, and all three displayed decoration sets.
+The cases include fences, list and quote context, frontmatter, Setext
+headings, duplicate blocks, indentation, link boundaries, table widths,
+rich tables, paragraph merges, references, and Unicode text.
+They also check disjoint changes, undo, redo, composition, parser progress,
+and mode changes. Separate checks require actual reuse and known DOM output.
+
+The existing interval and frontmatter formulas remain unchanged.
+Their source binding includes this runtime. They do not prove block
+partitioning, parser identity, text-gap correspondence, offset mapping,
+or cache invalidation. The new properties are finite browser checks.
+They do not prove arbitrary Markdown or native Windows input methods.
+Records remain in workspace `tmp/typing-latency-20261215/`.

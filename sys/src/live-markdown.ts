@@ -1,6 +1,6 @@
 import { EditorSelection, StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap } from '@codemirror/view';
-import { syntaxTree } from '@codemirror/language';
+import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { renderMath, stopMath } from './math-client.js';
 import { renderDiagrams } from './diagrams.js';
@@ -43,6 +43,18 @@ interface NativeTable {
 interface Presentation {
   range: Range<Decoration>;
   reveal?: { from: number; to: number };
+}
+
+type SyntaxNode = ReturnType<typeof syntaxTree>['topNode'];
+
+interface BlockPresentation {
+  tree: ReturnType<typeof syntaxTree> | null;
+  from: number;
+  to: number;
+  contextFrom: number;
+  contextTo: number;
+  items: Presentation[];
+  tables: NativeTable[];
 }
 
 interface SelectionInterval {
@@ -126,9 +138,9 @@ class EmptyTableCell extends WidgetType {
   ignoreEvent() { return false; }
 }
 
-function nativeTables(state: EditorState) {
+function nativeTables(state: EditorState, root = syntaxTree(state).topNode) {
   const tables: NativeTable[] = [];
-  syntaxTree(state).iterate({ enter(node) {
+  root.cursor().iterate(node => {
     if (node.name !== 'Table') return;
     if (node.node.parent?.name !== 'Document') return false;
     let supported = true;
@@ -180,7 +192,7 @@ function nativeTables(state: EditorState) {
     }));
     tables.push({ from: node.from, to: node.to, rows, separator, columns });
     return false;
-  } });
+  });
   return tables;
 }
 
@@ -267,7 +279,7 @@ class RenderedBlock extends WidgetType {
   }
 }
 
-function syntaxPresentation(state: EditorState) {
+function syntaxPresentation(state: EditorState, root = syntaxTree(state).topNode) {
   const items: Presentation[] = [];
   const mark = (from: number, to: number, name: string) => {
     if (from < to) items.push({ range: Decoration.mark({ class: 'cm-live-' + name }).range(from, to) });
@@ -276,7 +288,7 @@ function syntaxPresentation(state: EditorState) {
     if (from < to) items.push({ range: Decoration.replace({ widget }).range(from, to), reveal });
   };
   const line = (from: number, name: string) => items.push({ range: Decoration.line({ class: 'cm-live-' + name }).range(state.doc.lineAt(from).from) });
-  syntaxTree(state).iterate({ enter(node) {
+  root.cursor().iterate(node => {
     const { from, to, name } = node;
     const reveal = { from, to };
     if (name === 'Frontmatter') {
@@ -335,8 +347,62 @@ function syntaxPresentation(state: EditorState) {
       line(from, 'quote');
       hide(from, to + Number(state.sliceDoc(to, to + 1) === ' '), { from: current.from, to: current.to });
     }
-  } });
+  });
   return items.sort((a, b) => a.range.from - b.range.from);
+}
+
+function blockPresentation(state: EditorState, node: SyntaxNode) {
+  return { tree: node.tree, from: node.from, to: node.to,
+    contextFrom: Math.max(0, state.doc.lineAt(node.from).from - 1),
+    contextTo: Math.min(state.doc.length, state.doc.lineAt(node.to).to + 1),
+    items: syntaxPresentation(state, node), tables: nativeTables(state, node) };
+}
+
+function shiftBlock(block: BlockPresentation, offset: number): BlockPresentation {
+  if (!offset) return block;
+  const shift = (range: { from: number; to: number }) => ({ from: range.from + offset, to: range.to + offset });
+  return { ...block, ...shift(block), contextFrom: block.contextFrom + offset, contextTo: block.contextTo + offset,
+    items: block.items.map(item => ({ range: item.range.value.range(item.range.from + offset, item.range.to + offset),
+      reveal: item.reveal && shift(item.reveal) })),
+    tables: block.tables.map(table => ({ ...table, ...shift(table), separator: shift(table.separator),
+      rows: table.rows.map(row => ({ ...shift(row), pipes: row.pipes.map(shift),
+        cells: row.cells.map(cell => ({ ...shift(cell), contentFrom: cell.contentFrom + offset, contentTo: cell.contentTo + offset })) })) })),
+  };
+}
+
+function analyzePresentation(state: EditorState, changes = state.changes(), previous?: BlockPresentation[]) {
+  if (!syntaxTreeAvailable(state)) return { items: syntaxPresentation(state), tables: nativeTables(state), cache: undefined };
+  const cache: BlockPresentation[] = [];
+  const byTree = new Map<BlockPresentation['tree'], BlockPresentation[]>();
+  for (const block of previous ?? []) {
+    if (!block.tree) continue;
+    const occurrences = byTree.get(block.tree);
+    if (occurrences) occurrences.push(block);
+    else byTree.set(block.tree, [block]);
+  }
+  const gaps: { fromA: number; fromB: number; toB: number }[] = [];
+  changes.iterGaps((fromA, fromB, length) => gaps.push({ fromA, fromB, toB: fromB + length }));
+  let gapIndex = 0;
+  syntaxTree(state).iterate({ enter(ref) {
+    if (ref.name === 'Document' || ref.node.parent?.name !== 'Document') return;
+    const contextFrom = Math.max(0, state.doc.lineAt(ref.from).from - 1);
+    const contextTo = Math.min(state.doc.length, state.doc.lineAt(ref.to).to + 1);
+    while (gapIndex + 1 < gaps.length && gaps[gapIndex + 1].fromB <= contextFrom) gapIndex++;
+    const gap = gaps[gapIndex];
+    const offset = gap ? gap.fromB - gap.fromA : 0;
+    const reusable = ref.name !== 'Frontmatter' && gap && gap.fromB <= contextFrom && contextTo <= gap.toB
+      ? byTree.get(ref.tree)?.find(block => block.from + offset === ref.from && block.to + offset === ref.to
+        && block.contextFrom + offset === contextFrom && block.contextTo + offset === contextTo) : undefined;
+    cache.push(reusable ? shiftBlock(reusable, offset) : blockPresentation(state, ref.node));
+    return false;
+  } });
+  const items: Presentation[] = [], tables: NativeTable[] = [];
+  for (const block of cache) {
+    for (const item of block.items) items.push(item);
+    for (const table of block.tables) tables.push(table);
+  }
+  items.sort((a, b) => a.range.from - b.range.from);
+  return { items, tables, cache };
 }
 
 function decorations(state: EditorState, items: Presentation[], blocks: EditorBlock[], tables: NativeTable[], enabled: boolean, layout = tablePresentation(tables)) {
@@ -401,15 +467,14 @@ function selectionSignature(state: EditorState, intervals: SelectionInterval[]) 
 
 const presentation = StateField.define({
   create(state) {
-    const items = syntaxPresentation(state);
-    const tables = nativeTables(state);
+    const { items, tables, cache } = analyzePresentation(state);
     const tableLayout = tablePresentation(tables);
     const index = selectionIndex(items, []);
-    return { items, tables, tableLayout, blocks: [] as EditorBlock[], enabled: true, composing: false, tree: syntaxTree(state),
+    return { items, tables, cache, tableLayout, blocks: [] as EditorBlock[], enabled: true, composing: false, tree: syntaxTree(state),
       index, signature: selectionSignature(state, index), ...decorations(state, items, [], tables, true, tableLayout) };
   },
   update(value, transaction) {
-    let { items, tables, tableLayout, blocks, enabled, composing, tree, index } = value;
+    let { items, tables, cache, tableLayout, blocks, enabled, composing, tree, index } = value;
     let refresh = false;
     for (const effect of transaction.effects) {
       if (effect.is(liveMode)) enabled = effect.value;
@@ -429,12 +494,11 @@ const presentation = StateField.define({
           cells: pending ? undefined : block.cells?.map(cell => ({ from: transaction.changes.mapPos(cell.from, 1), to: transaction.changes.mapPos(cell.to, -1) })) };
       }).filter(block => block.from < block.to);
     }
-    if (composing) return { ...value, blocks, enabled, composing,
+    if (composing) return { ...value, blocks, enabled, composing, cache: undefined,
       decorations: value.decorations.map(transaction.changes), tableCells: value.tableCells.map(transaction.changes),
       tableStructure: value.tableStructure.map(transaction.changes) };
     if (transaction.docChanged || refresh) {
-      items = syntaxPresentation(transaction.state);
-      tables = nativeTables(transaction.state);
+      ({ items, tables, cache } = analyzePresentation(transaction.state, transaction.changes, cache));
       tableLayout = tablePresentation(tables);
       tree = syntaxTree(transaction.state);
     }
@@ -442,7 +506,7 @@ const presentation = StateField.define({
     if (items !== value.items || blocks !== value.blocks) index = selectionIndex(items, blocks);
     const signature = selectionSignature(transaction.state, index);
     if (!transaction.docChanged && !transaction.effects.length && signature === value.signature) return value;
-    return { items, tables, tableLayout, blocks, enabled, composing, tree, index, signature,
+    return { items, tables, cache, tableLayout, blocks, enabled, composing, tree, index, signature,
       ...decorations(transaction.state, items, blocks, tables, enabled, tableLayout) };
   },
   provide: field => [EditorView.decorations.from(field, value => value.decorations),

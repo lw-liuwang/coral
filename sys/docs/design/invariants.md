@@ -1363,3 +1363,32 @@ partitioning, parser identity, text-gap correspondence, offset mapping,
 or cache invalidation. The new properties are finite browser checks.
 They do not prove arbitrary Markdown or native Windows input methods.
 Records remain in workspace `tmp/typing-latency-20261215/`.
+
+## Mixed-parser fragment reuse
+
+The editor parses YAML properties and Markdown through one mixed parser.
+When its structural cursor searches for reusable fragments, the cursor must
+retain the host node of each mounted tree. Entering the mounted tree can
+remove that host from the cursor's ancestor chain. A later fragment search
+can then miss unchanged Markdown.
+
+An internal trace found this counterexample in `@lezer/common` 1.5.3.
+After a tail insertion and deletion in 1600-section notes, the cursor entered
+the mounted Markdown document and lost the Body host. The inner Markdown
+parser received no fragments. This occurred with plain text, inline marks,
+and tables, with both string input and CodeMirror DocInput.
+Version 1.5.7 includes the upstream IgnoreMounts fix at that cursor step.
+It retains the host and reuses remote block trees in these cases.
+
+The [parser properties](../../tests/parser-fragments.property.test.ts)
+compare incremental syntax with a separate parse that has no fragments.
+They check exact source, remote tree reuse, Unicode edits, metadata
+delimiters, shifted positions, and multiple disjoint changes.
+They also stop parsing before the document ends, retain open fragments,
+and check continuation and later edits against a complete fresh parse.
+The old version fails the long-note deletion reuse check. The new version
+passes it. The reuse check uses object identity, not elapsed time.
+These are finite tests. They do not prove all mixed-parser behavior or
+the third-party parser. The existing solver formulas do not model this
+cursor or its mounts. Records remain in workspace
+`tmp/parser-fragments-20261215/`.

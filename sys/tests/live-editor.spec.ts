@@ -58,6 +58,51 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 
 const inlineSource = '# Live heading\n\n**Bold 中文🙂** and *emphasis* with [link](https://example.com).\n\n- First item\n- Second item\n\n- [ ] Pending task\n- [x] Finished task\n\n> Quoted text\n\nEnd marker';
 
+for (const sample of [
+  { kind: 'plain', block: 'Plain prose 中文😀 without inline markup. '.repeat(4) },
+  { kind: 'marks', block: 'A **formatted** paragraph with *emphasis*, ~~strike~~ and [a link](https://example.org). 中文😀' },
+  { kind: 'tables', block: '| Name | Value |\n| --- | --- |\n| 中文 | cell |' },
+]) {
+  test(`long ${sample.kind} notes keep Backspace, history, drafts and saved bytes`, async ({ page, applicationUrl }) => {
+    const source = Array.from({ length: 1600 }, (_, index) => '## Section ' + index + '\n\n' + sample.block).join('\n\n')
+      + '\n\nTail marker 中文😀';
+    const { uri, original } = await openEditor(page, applicationUrl, source);
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    expect(original.endsWith('Tail marker 中文😀')).toBeTruthy();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await editor.press('ControlOrMeta+End');
+    await expect(page.locator('.cm-line').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文😀');
+    await editor.press('Backspace');
+    const updated = original.slice(0, -2);
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(page.locator('.cm-line').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文');
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await page.locator('button[data-mode="write"]').click();
+    await editor.press('ControlOrMeta+End');
+    await expect(page.locator('.cm-line').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await page.locator('button[data-mode="live"]').click();
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await editor.press('ControlOrMeta+End');
+    await expect(page.locator('.cm-line').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文');
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    expect(download.ok()).toBeTruthy();
+    expect(await download.body()).toEqual(Buffer.from(updated, 'utf8'));
+  });
+}
+
 for (const width of [1280, 390]) {
   test(`document properties stay compact and can be edited without changing the body at ${width}px`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });

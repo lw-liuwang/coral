@@ -239,13 +239,17 @@ test('generated live presentation analysis matches full recomputation through sy
             checkFresh(view, source, 'reuse tail replacement', result);
             const after = view.state.field(presentation);
             require(before.cache && after.cache, 'reuse complete block cache exists');
+            require(before.tables.length === 1 && after.tables[0] === before.tables[0], 'tail edit retains unchanged table data');
+            require(after.tableLayout === before.tableLayout, 'tail edit retains unchanged table decorations');
             result.shared = after.cache.filter(block => before.cache.includes(block) && block.items.length).length;
             require(result.shared > 0, 'unchanged decorated block objects are actually shared after docChanged');
             const prior = after.cache;
             source = '前😀\n\n' + source;
             view.dispatch({ changes: { from: 0, insert: '前😀\n\n' } });
             checkFresh(view, source, 'reuse shifted prefix', result);
-            const shifted = view.state.field(presentation).cache;
+            const shiftedValue = view.state.field(presentation);
+            require(shiftedValue.tableLayout !== after.tableLayout, 'prefix edit rebuilds shifted table decorations');
+            const shifted = shiftedValue.cache;
             require(shifted, 'shifted complete block cache exists');
             result.shifted = shifted.filter(block => block.items.some(item => prior.some(old => old.tree === block.tree
               && old.from !== block.from && old.items.some(previous => previous.range.value === item.range.value)))).length;

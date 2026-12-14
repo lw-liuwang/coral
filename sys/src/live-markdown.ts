@@ -499,7 +499,7 @@ const presentation = StateField.define({
       tableStructure: value.tableStructure.map(transaction.changes) };
     if (transaction.docChanged || refresh) {
       ({ items, tables, cache } = analyzePresentation(transaction.state, transaction.changes, cache));
-      tableLayout = tablePresentation(tables);
+      if (!tables.length || tables.length !== value.tables.length || tables.some((table, index) => table !== value.tables[index])) tableLayout = tablePresentation(tables);
       tree = syntaxTree(transaction.state);
     }
     if (!transaction.docChanged && !transaction.selection && !transaction.effects.length) return value;

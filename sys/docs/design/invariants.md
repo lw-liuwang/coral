@@ -272,7 +272,7 @@ python -m venv ..\output\coral-proof-env
 ..\output\coral-proof-env\Scripts\python.exe verification\prove_invariants.py --output ..\output\coral-proof
 ```
 
-[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **33 UNSAT results and 14 SAT counterexamples**:
+[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **50 UNSAT results and 19 SAT counterexamples**:
 
 | Queries | Expected result | Meaning and assumptions |
 | --- | --- | --- |
@@ -1341,7 +1341,10 @@ end of the document. Buffered nodes without a Tree are also rebuilt.
 When parsing is incomplete, analysis runs on the available tree without a cache.
 Composition clears the cache and retains mapped decorations until composition ends.
 Later parser progress still updates presentation without a text edit.
-Server preview data, selection visibility, table layout, drafts, history,
+Static table decorations can be reused for a nonempty table list.
+The old and new lists must have the same length and the same object at each position.
+A shifted or rebuilt table rebuilds the layout.
+Server preview data, selection visibility, drafts, history,
 and saving keep their existing paths.
 
 The [presentation properties](../../tests/live-presentation.property.test.ts)

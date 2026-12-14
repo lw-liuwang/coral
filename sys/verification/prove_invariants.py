@@ -10,7 +10,7 @@ import z3
 
 SOURCES = {
     "src/drafts.ts": "12bb62aff179174ac16c8f24cfb162d906e467c52bb2a1e740bd21ec9de433da",
-    "src/live-markdown.ts": "01a702ea0952a161d29fe9de3adfdc880f298eb4e97882de660c1213ed112e39",
+    "src/live-markdown.ts": "d97b21b853f58fd1b0a6ac539cb33202329ab147c873b04a3624c59830e083de",
 }
 
 RUST_LINK_KEYS_SHA256 = "009683f0abd007d860a69aa3ab58949a19420265058e24b5d9caf9f0e1550572"

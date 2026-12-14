@@ -1107,7 +1107,7 @@ steps map their ranges back to that source. A math block range can include
 the original closing marker line and its newline. The map does not add or
 change source text.
 
-Table cells require exact boundaries through every preparation step.
+Server-rendered table cells require exact boundaries through every preparation step.
 If one replacement crosses cell boundaries, or the parser infers a missing
 cell, the response omits all cell ranges for that table. Clicking the table
 then opens its whole source block. An explicit empty cell can retain an
@@ -1223,3 +1223,68 @@ when each input is built define the expected source cells. A cell edit
 must replace only those original bytes through its UTF-16 range. A
 prepared Wiki alias that crosses cells must retain whole-table source
 editing. These finite checks use the real Rust preview renderer.
+
+## Direct table editing
+
+Ordinary top-level rectangular tables use the root CodeMirror document.
+Line decorations retain rows. Outer mark decorations retain columns when
+inline formatting or search adds marks inside a cell. Explicit empty
+slots have a widget at their source insertion point. They do not own a
+second document. Input, history, drafts, and saving use the root document.
+The server preview cannot replace a table that has this local layout.
+
+The client builds slots from Lezer delimiter positions, including empty
+slots that have no TableCell node. Leading and trailing ASCII spaces and
+tabs remain source text. Home and End move the cursor to the content
+boundaries. Tab and Shift-Tab move between cells. Tab from the last cell inserts one empty
+row as a separate history operation. Source mode retains ordinary text
+editing. Composition maps the decoration sets and applies a requested
+mode change after composition ends.
+
+This path requires a direct Document child and equal explicit cell counts
+in each row. A Wiki alias can split one Lezer cell sequence while the Rust
+preparation step combines it. Even a rectangular Lezer result can differ
+from the Rust result. Wiki links, images, math, HTML, automatic links,
+reference links, entities, and escapes retain the server block path.
+Their rendered content is not represented by the local inline decorations.
+An asterisk outside a parsed emphasis marker, code, link destination,
+or link title also retains that path. This includes CJK emphasis that the server
+prepares but Lezer does not parse, and unmatched literal asterisks.
+Uneven rows and tables in lists or quotes also retain that path.
+Container prefixes are not cell text. An unescaped pipe inside inline
+code can still be a delimiter. Escaped pipes retain server rendering.
+EditorState normalizes CRLF input to LF. Its positions count UTF-16 units.
+Raw CRLF offsets and Unicode scalar counts are not valid substitutes.
+
+The [generated table checks](../../tests/live-table.property.test.ts)
+build 36 finite tables and record source positions as each input is
+written. Their expected positions do not come from the production parser.
+The domain includes explicit empty slots, ASCII padding, explicit links,
+inline code, strong text, combining characters, emoji, Chinese, and CRLF
+input. The checks exercise exact edits, undo and redo, mode changes,
+preview responses, cell navigation, row insertion, and column geometry.
+Separate fixed fixtures retain complex-table fallback and its server
+preview. Separate application cases check rendered Wiki links, images,
+math, and CJK emphasis before opening the source and saving an exact edit.
+
+Each root child must include its visible vertical space in its measured
+height. CodeMirror measures the child rectangle. Vertical margins are
+outside that rectangle. A real browser case found that margins on the
+properties widget, server block, and table rows could make a cell click
+select a later paragraph after undo. These elements use padding for
+vertical space. Server blocks also remove the last child's bottom margin.
+The regression checks the selected text before it sends replacement input.
+
+The application browser cases use real pointer and keyboard input. They
+cover desktop and narrow screens in both color themes, an empty cell,
+row insertion, one-step undo, delayed preview, draft reload, and saved
+Markdown. Selection-cache traces compare all three decoration sets with fresh
+construction and map each set during synthetic composition. These are
+finite checks. They do not prove every Markdown table, all editing
+schedules, or a native Windows input method.
+
+Current increment records remain in workspace
+`tmp/live-table-20261215/`. The interval model correspondence review finds
+the selection and syntax functions unchanged. Its source binding includes
+the new runtime, but its formulas do not model native tables or layout.
+Browser geometry and finite editor traces check those separate boundaries.

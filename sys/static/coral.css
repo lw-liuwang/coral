@@ -557,14 +557,23 @@ button[aria-busy="true"]::before { content: ''; position: absolute; inset-block-
 .writing-surface[data-mode="live"] .cm-live-link { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
 .writing-surface[data-mode="live"] .cm-live-code { font-family: ui-monospace, Consolas, monospace; background: var(--pre-bg); border-radius: 3px; }
 .writing-surface[data-mode="live"] .cm-live-code-line { font-family: ui-monospace, Consolas, monospace; background: var(--pre-bg); }
+.writing-surface[data-mode="live"] .cm-live-table-row { display: flex; align-items: stretch; width: max-content; white-space: nowrap; }
+.writing-surface[data-mode="live"] .cm-live-table-header { padding-top: 0.6em; font-weight: 600; }
+.writing-surface[data-mode="live"] .cm-live-table-header .tok-heading { text-decoration: none; }
+.writing-surface[data-mode="live"] .cm-live-table-last { padding-bottom: 0.6em; }
+.writing-surface[data-mode="live"] .cm-live-table-cell { display: inline-block; flex: none; box-sizing: border-box; min-width: 6em; min-height: 3em; padding: 0.5em 0.75em; border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+.writing-surface[data-mode="live"] .cm-live-table-cell:not([data-table-column="0"]) { border-left: 0; }
+.writing-surface[data-mode="live"] .cm-live-table-row:not(.cm-live-table-header) .cm-live-table-cell { border-top: 0; }
+.writing-surface[data-mode="live"] .cm-live-table-header .cm-live-table-cell { background: var(--table-head); }
 .writing-surface[data-mode="live"] .cm-live-quote { border-left: 3px solid var(--border); color: var(--muted); margin-inline: 28px; padding-inline: 16px; }
-.cm-live-properties { margin: 0 28px 12px; }
+.cm-live-properties { margin: 0 28px; padding-bottom: 12px; }
 .cm-live-list-marker { display: inline-block; min-width: 0.7em; color: var(--muted); }
 .cm-live-task { width: 1em; height: 1em; accent-color: var(--accent-dark); vertical-align: middle; cursor: pointer; }
-.cm-live-block { position: relative; margin: 8px 28px; padding-top: 1.5rem; }
+.cm-live-block { position: relative; margin: 0 28px; padding: calc(1.5rem + 8px) 0 8px; }
 .cm-live-block .md-body { font: inherit; margin: 0; max-width: none; border: 0; padding: 0; overflow-wrap: anywhere; }
 .cm-live-block .md-body > :first-child { margin-top: 0; }
-.cm-live-edit { position: absolute; right: 0; top: 0; border: 0; border-radius: 3px; padding: 2px 6px; font: inherit; font-size: 12px; color: var(--muted); background: var(--toolbar-bg); cursor: pointer; }
+.cm-live-block .md-body > :last-child { margin-bottom: 0; }
+.cm-live-edit { position: absolute; right: 0; top: 8px; border: 0; border-radius: 3px; padding: 2px 6px; font: inherit; font-size: 12px; color: var(--muted); background: var(--toolbar-bg); cursor: pointer; }
 .cm-live-edit:hover, .cm-live-edit:focus-visible { color: var(--fg); outline: 1px solid var(--focus); }
 .writing-surface[data-mode="preview"] .preview { border-left: 0; padding-left: max(24px, calc((100% - 720px) / 2)); padding-right: max(24px, calc((100% - 720px) / 2)); }
 .writing-status { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; border-top: 1px solid var(--border); padding: 0.4rem 0.8rem; color: var(--muted); font-size: 0.8rem; background: var(--gutter-bg); }

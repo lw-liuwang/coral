@@ -75,10 +75,10 @@ test('live Markdown keeps one editable source, stable widgets and undo', { skip:
       } finally { await page.close(); }
     });
 
-    await t.test('complex blocks retain DOM on cursor movement and expose exact table cells', async () => {
+    await t.test('uneven tables retain server DOM on cursor movement and expose exact source cells', async () => {
       const page = await browser.newPage();
       try {
-        const table = '| Name | Value |\n| --- | --- |\n| 中文😀 | two |';
+        const table = '| Name | Value |\n| --- | --- |\n| 中文😀 | two | extra |';
         const source = 'Start here\n\n' + table + '\n\nEnd\n';
         const from = source.indexOf(table);
         const cell = source.indexOf('中文😀');

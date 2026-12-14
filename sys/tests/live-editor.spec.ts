@@ -166,6 +166,62 @@ test('a longer code fence can be removed after moving the cursor', async ({ page
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
 });
 
+const richTableCells = [
+  { kind: 'Wiki', source: '[[Target]]', updated: '[[Target]] 中文🙂' },
+  { kind: 'image', source: '![Original image](assets/pixel.png)', updated: '![Updated image](assets/pixel.png)' },
+  { kind: 'math', source: '$x^2$', updated: '$x^3$' },
+  {
+    kind: 'CJK emphasis',
+    source: '这里是**“重点”**内容。 **参考答案：**不能。 这里是*“重点”*内容。',
+    updated: '这里是**“要点”**内容。 **参考答案：**不能。 这里是*“重点”*内容。',
+  },
+] as const;
+
+for (const sample of richTableCells) {
+  test(`rich table ${sample.kind} retains server rendering and saves exact source edits`, async ({ page, applicationUrl }) => {
+    if (sample.kind === 'Wiki') {
+      const target = await page.request.post(applicationUrl + '/new', {
+        form: { vault: 'default', title: 'Target', content: 'Wiki target body' }, headers: { Accept: 'application/json' },
+      });
+      expect(target.ok()).toBeTruthy();
+    }
+    const line = '| Rich | ' + sample.source + ' |';
+    const { uri, original } = await openEditor(page, applicationUrl, 'Before table\n\n| Name | Value |\n| --- | --- |\n' + line + '\n\nAfter table');
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    const table = page.locator('.cm-live-block[data-live-kind="table"]');
+    const expectRichTable = async (updated: boolean) => {
+      await expect(table).toBeVisible();
+      await expect(page.locator('.cm-live-table-cell')).toHaveCount(0);
+      if (sample.kind === 'Wiki') {
+        await expect(table.getByRole('link', { name: 'Target', exact: true })).toHaveAttribute('href', /^\/document\?uri=/);
+      } else if (sample.kind === 'image') {
+        await expect(table.locator('img')).toHaveAttribute('alt', updated ? 'Updated image' : 'Original image');
+        await expect.poll(() => table.locator('img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      } else if (sample.kind === 'math') {
+        await expect(table.locator('[data-tex]')).toHaveAttribute('data-tex', updated ? 'x^3' : 'x^2');
+        await expect(table.locator('.katex')).toHaveCount(1);
+      } else {
+        await expect(table.locator('strong')).toHaveText([updated ? '“要点”' : '“重点”', '参考答案：']);
+        await expect(table.locator('em')).toHaveText('“重点”');
+      }
+    };
+    await expectRichTable(false);
+    await table.locator('tbody tr td').last().click();
+    await expect(table).toHaveCount(0);
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await page.locator('.cm-line').filter({ hasText: line }).click();
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(line);
+    await page.keyboard.insertText(line.replace(sample.source, sample.updated));
+    const updated = original.replace(sample.source, sample.updated);
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await editor.press('ControlOrMeta+End');
+    await expectRichTable(true);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  });
+}
+
 for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) {
   test(`live writing keeps formatting, task edits and Markdown at ${width}px in ${colorScheme}`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
@@ -276,25 +332,132 @@ for (const sample of editableBlocks) {
   });
 }
 
-test('clicking a rendered table cell selects that cell and keeps undo and keyboard navigation', async ({ page, applicationUrl }) => {
-  const { uri, original } = await openEditor(page, applicationUrl, 'Before table\n\n| Name | Value |\n| --- | --- |\n| First | Cell value |\n\nAfter table');
+for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) {
+  test(`table cells stay rendered during keyboard editing at ${width}px in ${colorScheme}`, async ({ page, applicationUrl }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme });
+    const { uri, original } = await openEditor(page, applicationUrl, 'Before table\n\n| Name | Value |\n| --- | --- |\n| First | Cell value |\n\nAfter table');
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    const rows = page.locator('.cm-live-table-row');
+    const cells = page.locator('.cm-live-table-cell');
+    await expect(rows).toHaveCount(2);
+    await expect(cells).toHaveCount(4);
+    await cells.filter({ hasText: 'Cell value' }).click();
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('Cell value');
+    await page.keyboard.insertText('Updated cell');
+    const updated = original.replace('Cell value', 'Updated cell');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(rows).toHaveCount(2);
+    await expect(cells.filter({ hasText: 'Updated cell' })).toBeVisible();
+    await expect(page.locator('.cm-live-block[data-live-kind="table"]')).toHaveCount(0);
+    await editor.press('Shift+Tab');
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('First');
+    await editor.press('Tab');
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('Updated cell');
+    await page.screenshot({ path: testInfo.outputPath(`live-table-${width}-${colorScheme}.png`) });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await editor.press('ControlOrMeta+End');
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect(rows).toHaveCount(2);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+  });
+}
+
+test('wide tables scroll inside the editor and retain wrapped cell editing on a narrow screen', async ({ page, applicationUrl }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const { uri, original } = await openEditor(page, applicationUrl, '| First column | Second column | Third column | Fourth column |\n| --- | --- | --- | --- |\n| A long paragraph with **bold words** and more text to wrap | 中文内容和更多文字 | Third value | Last value |');
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-  const table = page.locator('.cm-live-block[data-live-kind="table"]');
-  await expect(table.locator('th')).toHaveText(['Name', 'Value']);
-  await table.getByRole('cell', { name: 'Cell value', exact: true }).click();
-  await expect(table).toHaveCount(0);
-  await page.keyboard.insertText('Updated cell');
-  const updated = original.replace('Cell value', 'Updated cell');
+  const cells = page.locator('.cm-live-table-cell');
+  await expect(cells).toHaveCount(8);
+  expect(await page.locator('.cm-scroller').evaluate(element => element.scrollWidth > element.clientWidth)).toBeTruthy();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await cells.filter({ hasText: 'Last value' }).click();
+  await editor.press('Home');
+  await editor.press('Shift+End');
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('Last value');
+  await page.keyboard.insertText('最后一格🙂');
+  const updated = original.replace('Last value', '最后一格🙂');
   await expect(page.locator('#editor')).toHaveValue(updated);
-  await editor.press('ControlOrMeta+End');
-  await expect(table.getByRole('cell', { name: 'Updated cell', exact: true })).toBeVisible();
-  await editor.press('ArrowUp');
-  await editor.press('ArrowUp');
-  await expect(page.locator('#editor')).toHaveValue(updated);
-  await editor.press('ControlOrMeta+End');
+  await expect(cells).toHaveCount(8);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.screenshot({ path: testInfo.outputPath('live-table-narrow-scroll.png') });
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+});
+
+test('table input keeps its layout while an older preview is delayed', async ({ page, applicationUrl }) => {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => fetch(input, input === '/api/preview' ? { ...init, signal: undefined } : init);
+  });
+  let release!: () => void;
+  let observed!: () => void;
+  let finished!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const received = new Promise<void>(resolve => { observed = resolve; });
+  const done = new Promise<void>(resolve => { finished = resolve; });
+  let held = false;
+  await page.route('**/api/preview', async route => {
+    if (held) return route.continue();
+    held = true;
+    const response = await route.fetch();
+    observed();
+    await gate;
+    try { await route.fulfill({ response }); }
+    finally { finished(); }
+  });
+  try {
+    const { uri, original } = await openEditor(page, applicationUrl, '| Name | Value |\n| --- | --- |\n| First | Before response |');
+    await received;
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    await expect(page.locator('.cm-live-table-row')).toHaveCount(2);
+    await page.locator('.cm-live-table-cell').filter({ hasText: 'Before response' }).click();
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    await page.keyboard.insertText('Current 中文🙂');
+    const updated = original.replace('Before response', 'Current 中文🙂');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(page.locator('.cm-live-table-row')).toHaveCount(2);
+    release();
+    await done;
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator('.cm-live-table-cell').filter({ hasText: 'Current 中文🙂' })).toBeVisible();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  } finally { release(); }
+});
+
+test('empty table cells accept input and Tab adds a row with undo and draft recovery', async ({ page, applicationUrl }) => {
+  const { uri, original } = await openEditor(page, applicationUrl, '| Name | Value |\n| --- | --- |\n| 中文🙂 ||');
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await page.locator('.cm-live-table-empty[data-table-row="1"][data-table-column="1"]').click();
+  await page.keyboard.insertText('新值');
+  const typed = original.replace('| 中文🙂 ||', '| 中文🙂 |新值|');
+  await expect(page.locator('#editor')).toHaveValue(typed);
+  await expect(page.locator('.cm-live-table-row')).toHaveCount(2);
+  await editor.press('Tab');
+  const added = typed.replace('| 中文🙂 |新值|', '| 中文🙂 |新值|\n|  |  |');
+  await expect(page.locator('#editor')).toHaveValue(added);
+  await expect(page.locator('.cm-live-table-row')).toHaveCount(3);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect(page.locator('#editor')).toHaveValue(typed);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(added);
+  await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+  await expect(page.locator('#editor')).toHaveValue(added);
+  await expect(page.locator('.cm-live-table-row')).toHaveCount(3);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(added);
 });
 
 test('CJK punctuation emphasis and emoji keep the rendered source and table cell offsets', async ({ page, applicationUrl }) => {
@@ -318,13 +481,16 @@ test('CJK punctuation emphasis and emoji keep the rendered source and table cell
   await expect(page.locator('#editor')).toHaveValue(original);
   await editor.press('ControlOrMeta+End');
   await expect(paragraph.locator('strong')).toHaveText(['参考答案：', '“重点”']);
-  const table = page.locator('.cm-live-block[data-live-kind="table"]');
-  await table.getByRole('cell', { name: '单元格内容', exact: true }).click();
+  const cell = page.locator('.cm-live-table-cell').filter({ hasText: '单元格内容' });
+  await cell.click();
+  await editor.press('Home');
+  await editor.press('Shift+End');
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('单元格内容');
   await page.keyboard.insertText('新的中文🙂内容');
   const updated = original.replace('单元格内容', '新的中文🙂内容');
   await expect(page.locator('#editor')).toHaveValue(updated);
   await editor.press('ControlOrMeta+End');
-  await expect(table.getByRole('cell', { name: '新的中文🙂内容', exact: true })).toBeVisible();
+  await expect(page.locator('.cm-live-table-cell').filter({ hasText: '新的中文🙂内容' })).toBeVisible();
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
 });
 
@@ -333,8 +499,8 @@ test('an older preview cannot replace the current rendered block', async ({ page
     const fetch = window.fetch;
     window.fetch = (input, init) => fetch(input, input === '/api/preview' ? { ...init, signal: undefined } : init);
   });
-  await openEditor(page, applicationUrl, 'Opening paragraph\n\n| Name |\n| --- |\n| Initial |\n\nEnd marker');
-  await expect(page.locator('.cm-live-block table')).toContainText('Initial');
+  await openEditor(page, applicationUrl, 'Opening paragraph\n\n```text\nInitial\n```\n\nEnd marker');
+  await expect(page.locator('.cm-live-block code')).toContainText('Initial');
   let releaseOld!: () => void;
   let observedOld!: () => void;
   let oldFinished!: () => void;
@@ -351,33 +517,33 @@ test('an older preview cannot replace the current rendered block', async ({ page
   });
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
   await page.locator('button[data-mode="write"]').click();
-  await editor.fill('Opening paragraph\n\n| Name |\n| --- |\n| Old result |\n\nEnd marker');
+  await editor.fill('Opening paragraph\n\n```text\nOld result\n```\n\nEnd marker');
   await oldObserved;
-  await editor.fill('Opening paragraph\n\n| Name |\n| --- |\n| Current result |\n\nEnd marker');
+  await editor.fill('Opening paragraph\n\n```text\nCurrent result\n```\n\nEnd marker');
   await page.locator('button[data-mode="live"]').click();
   await editor.press('ControlOrMeta+End');
-  await expect(page.locator('.cm-live-block table')).toContainText('Current result');
+  await expect(page.locator('.cm-live-block code')).toContainText('Current result');
   releaseOld();
   await oldDone;
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await expect(page.locator('.cm-live-block table')).toContainText('Current result');
-  await expect(page.locator('.cm-live-block table')).not.toContainText('Old result');
-  await expect(page.locator('#editor')).toHaveValue('Opening paragraph\n\n| Name |\n| --- |\n| Current result |\n\nEnd marker');
+  await expect(page.locator('.cm-live-block code')).toContainText('Current result');
+  await expect(page.locator('.cm-live-block code')).not.toContainText('Old result');
+  await expect(page.locator('#editor')).toHaveValue('Opening paragraph\n\n```text\nCurrent result\n```\n\nEnd marker');
 });
 
 test('synthetic composition keeps an unrelated rendered block and its text stable', async ({ page, applicationUrl }) => {
-  const { original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\n| Name |\n| --- |\n| Stable cell |\n\nEnd marker');
+  const { original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\n```text\nStable cell\n```\n\nEnd marker');
   const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-  const table = page.locator('.cm-live-block[data-live-kind="table"]');
-  await expect(table).toBeVisible();
-  const node = await table.elementHandle();
+  const block = page.locator('.cm-live-block[data-live-kind="code"]');
+  await expect(block).toBeVisible();
+  const node = await block.elementHandle();
   await editor.press('ControlOrMeta+End');
   await editor.dispatchEvent('compositionstart', { data: '' });
   await page.keyboard.insertText('中文输入');
   await expect(page.locator('#editor')).toHaveValue(original + '中文输入');
-  await expect(table).toHaveCount(1);
+  await expect(block).toHaveCount(1);
   expect(await node!.evaluate(element => element.isConnected)).toBeTruthy();
   await editor.dispatchEvent('compositionend', { data: '中文输入' });
-  await expect(table).toContainText('Stable cell');
+  await expect(block).toContainText('Stable cell');
   await expect(page.locator('#editor')).toHaveValue(original + '中文输入');
 });

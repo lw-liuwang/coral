@@ -1,5 +1,5 @@
 import { EditorSelection, StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType, keymap } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { renderMath, stopMath } from './math-client.js';
@@ -16,6 +16,28 @@ export interface LiveBlock {
 
 interface EditorBlock extends LiveBlock {
   pending?: boolean;
+}
+
+interface TableCell {
+  from: number;
+  to: number;
+  contentFrom: number;
+  contentTo: number;
+}
+
+interface TableRow {
+  from: number;
+  to: number;
+  cells: TableCell[];
+  pipes: { from: number; to: number }[];
+}
+
+interface NativeTable {
+  from: number;
+  to: number;
+  rows: TableRow[];
+  separator: { from: number; to: number };
+  columns: { width: number; align: string }[];
 }
 
 interface Presentation {
@@ -88,6 +110,109 @@ class TaskMarker extends WidgetType {
     });
     return checkbox;
   }
+}
+
+class EmptyTableCell extends WidgetType {
+  constructor(readonly row: number, readonly column: number, readonly style: string) { super(); }
+  eq(other: EmptyTableCell) { return this.row === other.row && this.column === other.column && this.style === other.style; }
+  toDOM() {
+    const cell = document.createElement('span');
+    cell.className = 'cm-live-table-cell cm-live-table-empty';
+    cell.dataset.tableRow = String(this.row);
+    cell.dataset.tableColumn = String(this.column);
+    cell.style.cssText = this.style;
+    return cell;
+  }
+  ignoreEvent() { return false; }
+}
+
+function nativeTables(state: EditorState) {
+  const tables: NativeTable[] = [];
+  syntaxTree(state).iterate({ enter(node) {
+    if (node.name !== 'Table') return;
+    if (node.node.parent?.name !== 'Document') return false;
+    let supported = true;
+    let checkedFrom = node.from;
+    node.node.cursor().iterate(child => {
+      if (!supported) return false;
+      if (['Image', 'HTMLTag', 'Comment', 'ProcessingInstruction', 'Autolink', 'Entity', 'Escape'].includes(child.name)
+        || child.name === 'Link' && !child.node.getChild('URL')) {
+        supported = false;
+        return false;
+      }
+      if (child.name === 'InlineCode' || child.name === 'EmphasisMark' || child.name === 'LinkTitle' || child.name === 'URL' && child.node.parent?.name === 'Link') {
+        supported = !/\[\[|\$|\*/.test(state.sliceDoc(checkedFrom, child.from))
+          && (child.name !== 'InlineCode' || !/\\\|/.test(state.sliceDoc(child.from, child.to)));
+        checkedFrom = child.to;
+        return false;
+      }
+    });
+    if (!supported || /\[\[|\$|\*/.test(state.sliceDoc(checkedFrom, node.to))) return false;
+    const rows: TableRow[] = [];
+    let separator: NativeTable['separator'] | undefined;
+    for (let child = node.node.firstChild; child; child = child.nextSibling) {
+      const line = state.doc.lineAt(child.from);
+      if (child.name === 'TableDelimiter') { separator = { from: line.from, to: line.to }; continue; }
+      if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue;
+      const pipes = child.getChildren('TableDelimiter').map(pipe => ({ from: pipe.from, to: pipe.to }));
+      const cells: TableCell[] = [];
+      const add = (from: number, to: number) => {
+        const source = state.sliceDoc(from, to);
+        const contentFrom = from + source.match(/^[ \t]*/)![0].length;
+        const contentTo = Math.max(contentFrom, to - source.match(/[ \t]*$/)![0].length);
+        cells.push({ from, to, contentFrom, contentTo });
+      };
+      let from = line.from;
+      for (let column = 0; column < pipes.length; column++) {
+        const pipe = pipes[column];
+        if (column > 0 || state.sliceDoc(from, pipe.from).trim()) add(from, pipe.from);
+        from = pipe.to;
+      }
+      if (!pipes.length || state.sliceDoc(from, line.to).trim()) add(from, line.to);
+      rows.push({ from: line.from, to: line.to, cells, pipes });
+    }
+    if (!separator || !rows.length || !rows[0].cells.length || rows.some(row => row.cells.length !== rows[0].cells.length)) return false;
+    const delimiters = state.sliceDoc(separator.from, separator.to).trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(value => value.trim());
+    if (delimiters.length !== rows[0].cells.length) return false;
+    const columns = delimiters.map((delimiter, column) => ({
+      width: rows.reduce((width, row) => Math.min(30, Math.max(width, row.cells[column].contentTo - row.cells[column].contentFrom + 3)), 12),
+      align: delimiter.endsWith(':') ? delimiter.startsWith(':') ? 'center' : 'right' : 'left',
+    }));
+    tables.push({ from: node.from, to: node.to, rows, separator, columns });
+    return false;
+  } });
+  return tables;
+}
+
+function tablePresentation(tables: NativeTable[]) {
+  const cells: Range<Decoration>[] = [];
+  const structure: Range<Decoration>[] = [];
+  for (const table of tables) {
+    structure.push(Decoration.replace({ inclusive: false }).range(table.separator.from - 1, table.separator.to));
+    for (let row = 0; row < table.rows.length; row++) {
+      const current = table.rows[row];
+      structure.push(Decoration.line({ class: 'cm-live-table-row' + (row === 0 ? ' cm-live-table-header' : '')
+        + (row === table.rows.length - 1 ? ' cm-live-table-last' : '') }).range(current.from));
+      for (let index = 0; index < current.pipes.length; index++) {
+        const pipe = current.pipes[index];
+        const from = index === 0 && pipe.to === current.cells[0].from ? current.from : pipe.from;
+        const to = index === current.pipes.length - 1 && pipe.from === current.cells[current.cells.length - 1].to ? current.to : pipe.to;
+        structure.push(Decoration.replace({}).range(from, to));
+      }
+      for (let column = 0; column < current.cells.length; column++) {
+        const cell = current.cells[column];
+        const style = `width:calc(${table.columns[column].width} * 0.6em);text-align:${table.columns[column].align}`;
+        if (cell.from === cell.to) {
+          structure.push(Decoration.widget({ widget: new EmptyTableCell(row, column, style), side: 1 }).range(cell.from));
+        } else {
+          cells.push(Decoration.mark({ class: 'cm-live-table-cell', attributes: {
+            'data-table-row': String(row), 'data-table-column': String(column), style,
+          } }).range(cell.from, cell.to));
+        }
+      }
+    }
+  }
+  return { cells: Decoration.set(cells, true), structure: Decoration.set(structure, true) };
 }
 
 const blockNames: Record<string, string> = {
@@ -214,8 +339,14 @@ function syntaxPresentation(state: EditorState) {
   return items.sort((a, b) => a.range.from - b.range.from);
 }
 
-function decorations(state: EditorState, items: Presentation[], blocks: EditorBlock[], enabled: boolean): DecorationSet {
-  if (!enabled) return Decoration.none;
+function decorations(state: EditorState, items: Presentation[], blocks: EditorBlock[], tables: NativeTable[], enabled: boolean, layout = tablePresentation(tables)) {
+  if (!enabled) return { decorations: Decoration.none, tableCells: Decoration.none, tableStructure: Decoration.none };
+  let tableIndex = 0;
+  blocks = blocks.filter(block => {
+    if (block.kind !== 'table') return true;
+    while (tableIndex < tables.length && tables[tableIndex].from < block.from) tableIndex++;
+    return tableIndex === tables.length || tables[tableIndex].to > block.to;
+  });
   const visible = blocks.filter(block => !block.pending && !selected(state, block.from, block.to));
   const ranges: Range<Decoration>[] = [];
   let index = 0;
@@ -227,7 +358,7 @@ function decorations(state: EditorState, items: Presentation[], blocks: EditorBl
   for (const block of visible) {
     ranges.push(Decoration.replace({ block: true, widget: new RenderedBlock(block, state.sliceDoc(block.from, block.to)) }).range(block.from, block.to));
   }
-  return Decoration.set(ranges, true);
+  return { decorations: Decoration.set(ranges, true), tableCells: layout.cells, tableStructure: layout.structure };
 }
 
 function selectionIndex(items: Presentation[], blocks: LiveBlock[]) {
@@ -271,12 +402,14 @@ function selectionSignature(state: EditorState, intervals: SelectionInterval[]) 
 const presentation = StateField.define({
   create(state) {
     const items = syntaxPresentation(state);
+    const tables = nativeTables(state);
+    const tableLayout = tablePresentation(tables);
     const index = selectionIndex(items, []);
-    return { items, blocks: [] as EditorBlock[], enabled: true, composing: false, tree: syntaxTree(state),
-      index, signature: selectionSignature(state, index), decorations: decorations(state, items, [], true) };
+    return { items, tables, tableLayout, blocks: [] as EditorBlock[], enabled: true, composing: false, tree: syntaxTree(state),
+      index, signature: selectionSignature(state, index), ...decorations(state, items, [], tables, true, tableLayout) };
   },
   update(value, transaction) {
-    let { items, blocks, enabled, composing, tree, index } = value;
+    let { items, tables, tableLayout, blocks, enabled, composing, tree, index } = value;
     let refresh = false;
     for (const effect of transaction.effects) {
       if (effect.is(liveMode)) enabled = effect.value;
@@ -296,18 +429,80 @@ const presentation = StateField.define({
           cells: pending ? undefined : block.cells?.map(cell => ({ from: transaction.changes.mapPos(cell.from, 1), to: transaction.changes.mapPos(cell.to, -1) })) };
       }).filter(block => block.from < block.to);
     }
-    if (composing) return { ...value, blocks, enabled, composing, decorations: value.decorations.map(transaction.changes) };
-    if (transaction.docChanged || refresh) { items = syntaxPresentation(transaction.state); tree = syntaxTree(transaction.state); }
+    if (composing) return { ...value, blocks, enabled, composing,
+      decorations: value.decorations.map(transaction.changes), tableCells: value.tableCells.map(transaction.changes),
+      tableStructure: value.tableStructure.map(transaction.changes) };
+    if (transaction.docChanged || refresh) {
+      items = syntaxPresentation(transaction.state);
+      tables = nativeTables(transaction.state);
+      tableLayout = tablePresentation(tables);
+      tree = syntaxTree(transaction.state);
+    }
     if (!transaction.docChanged && !transaction.selection && !transaction.effects.length) return value;
     if (items !== value.items || blocks !== value.blocks) index = selectionIndex(items, blocks);
     const signature = selectionSignature(transaction.state, index);
     if (!transaction.docChanged && !transaction.effects.length && signature === value.signature) return value;
-    return { items, blocks, enabled, composing, tree, index, signature, decorations: decorations(transaction.state, items, blocks, enabled) };
+    return { items, tables, tableLayout, blocks, enabled, composing, tree, index, signature,
+      ...decorations(transaction.state, items, blocks, tables, enabled, tableLayout) };
   },
-  provide: field => EditorView.decorations.from(field, value => value.decorations),
+  provide: field => [EditorView.decorations.from(field, value => value.decorations),
+    EditorView.decorations.from(field, value => value.tableStructure),
+    EditorView.outerDecorations.from(field, value => value.tableCells)],
 });
 
-export const liveMarkdown: Extension = [presentation, ViewPlugin.fromClass(class {
+function selectedTableCell(view: EditorView) {
+  const { enabled, composing, tables } = view.state.field(presentation);
+  if (!enabled || composing || view.state.selection.ranges.length !== 1) return;
+  const selection = view.state.selection.main;
+  for (const table of tables) {
+    if (selection.from < table.from || selection.to > table.to) continue;
+    for (let row = 0; row < table.rows.length; row++) {
+      for (let column = 0; column < table.rows[row].cells.length; column++) {
+        const cell = table.rows[row].cells[column];
+        if (selection.from >= cell.from && selection.to <= cell.to) return { table, row, column, cell };
+      }
+    }
+  }
+}
+
+function moveTableCell(view: EditorView, direction: number) {
+  const current = selectedTableCell(view);
+  if (!current) return false;
+  const { table, row, column } = current;
+  const index = row * table.columns.length + column + direction;
+  if (index < 0) return false;
+  if (index === table.rows.length * table.columns.length) {
+    if (view.state.readOnly) return false;
+    view.dispatch({ changes: { from: table.to, insert: view.state.lineBreak + '|' + '  |'.repeat(table.columns.length) },
+      selection: EditorSelection.cursor(table.to + 4), scrollIntoView: true, userEvent: 'input', annotations: isolateHistory.of('full') });
+  } else {
+    const cell = table.rows[Math.floor(index / table.columns.length)].cells[index % table.columns.length];
+    view.dispatch({ selection: EditorSelection.cursor(cell.contentFrom), scrollIntoView: true });
+  }
+  return true;
+}
+
+function tableCellEdge(view: EditorView, end: boolean, extend = false) {
+  const current = selectedTableCell(view);
+  if (!current) return false;
+  const position = end ? current.cell.contentTo : current.cell.contentFrom;
+  view.dispatch({ selection: extend ? EditorSelection.range(view.state.selection.main.anchor, position) : EditorSelection.cursor(position), scrollIntoView: true });
+  return true;
+}
+
+function protectTableEdge(view: EditorView, end: boolean) {
+  const current = selectedTableCell(view);
+  return !!current && view.state.selection.main.empty && view.state.selection.main.head === (end ? current.cell.to : current.cell.from);
+}
+
+export const liveMarkdown: Extension = [presentation, keymap.of([
+  { key: 'Tab', run: view => moveTableCell(view, 1) },
+  { key: 'Shift-Tab', run: view => moveTableCell(view, -1) },
+  { key: 'Home', run: view => tableCellEdge(view, false), shift: view => tableCellEdge(view, false, true) },
+  { key: 'End', run: view => tableCellEdge(view, true), shift: view => tableCellEdge(view, true, true) },
+  { key: 'Backspace', run: view => protectTableEdge(view, false) },
+  { key: 'Delete', run: view => protectTableEdge(view, true) },
+]), ViewPlugin.fromClass(class {
   pending = false;
   destroyed = false;
   compositionTimer?: ReturnType<typeof setTimeout>;

@@ -93,7 +93,7 @@ test('live selection cache follows real editor transitions and composition bound
       import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
       import { yamlFrontmatter } from '@codemirror/lang-yaml';
       import { liveMarkdown, setLiveBlocks, setLiveMode, presentation, syntaxPresentation,
-        decorations, composition, parsed } from './live-markdown.ts';
+        decorations, nativeTables, composition, parsed } from './live-markdown.ts';
 
       function require(condition, label) {
         if (!condition) throw new Error(label);
@@ -121,15 +121,18 @@ test('live selection cache follows real editor transitions and composition bound
           .flatMap((interval, id) => interval && state.selection.ranges.some(range =>
             range.from <= interval.to && range.to >= interval.from) ? [id] : []).join(',');
         require(value.signature === expected, label + ': membership ' + value.signature + ' != ' + expected);
-        require(RangeSet.eq([value.decorations], [decorations(state, items, value.blocks, value.enabled)]),
-          label + ': fresh decorations');
+        const fresh = decorations(state, items, value.blocks, nativeTables(state), value.enabled);
+        require(RangeSet.eq([value.decorations], [fresh.decorations]), label + ': fresh decorations');
+        require(RangeSet.eq([value.tableCells], [fresh.tableCells]), label + ': fresh table cells');
+        require(RangeSet.eq([value.tableStructure], [fresh.tableStructure]), label + ': fresh table structure');
       }
 
       window.coralSelectionTransitions = {
         run(seed) {
           const properties = '---\ntitle: "中文😀 ' + seed + '"\n---\n';
           let source = properties + 'Start\n\n**bold *nested* 😀**\n\n- [ ] task\n\n'
-            + '| Name | Value |\n| --- | --- |\n| cell | two |\n\nEnd\n';
+            + '| Name | Value |\n| --- | --- |\n| cell | two | extra |\n\nEnd\n\n'
+            + '| Left | Right |\n| --- | --- |\n| Live 中文 | end |\n';
           const { view, host } = mount(source, properties.length);
           let checks = 0, frozen = 0, multiple = 0, random = seed + 1;
           const next = limit => {
@@ -141,10 +144,14 @@ test('live selection cache follows real editor transitions and composition bound
             const value = view.state.field(presentation);
             require(view.state.doc.toString() === source, label + ': source');
             if (value.composing) {
-              require(previous && value.items === previous.items && value.index === previous.index
+              require(previous && value.items === previous.items && value.tables === previous.tables && value.index === previous.index
                 && value.signature === previous.signature && value.tree === previous.tree, label + ': frozen index');
               const expected = changes ? previous.decorations.map(changes) : previous.decorations;
               require(RangeSet.eq([value.decorations], [expected]), label + ': mapped composition decorations');
+              const expectedCells = changes ? previous.tableCells.map(changes) : previous.tableCells;
+              require(RangeSet.eq([value.tableCells], [expectedCells]), label + ': mapped composition cells');
+              const expectedStructure = changes ? previous.tableStructure.map(changes) : previous.tableStructure;
+              require(RangeSet.eq([value.tableStructure], [expectedStructure]), label + ': mapped composition structure');
               frozen++;
             } else checkFresh(view, source, label);
             if (view.state.selection.ranges.length > 1) multiple++;
@@ -153,6 +160,10 @@ test('live selection cache follows real editor transitions and composition bound
           const apply = (label, spec) => {
             const previous = view.state.field(presentation), transaction = view.state.update(spec);
             view.dispatch(transaction);
+            if (!transaction.docChanged && !transaction.effects.length) {
+              require(view.state.field(presentation).tableLayout === previous.tableLayout,
+                label + ': selection reuses table layout');
+            }
             check(label, previous, transaction.changes);
           };
           const select = (label, positions) => apply(label, {
@@ -176,9 +187,11 @@ test('live selection cache follows real editor transitions and composition bound
           const count = selector => view.dom.querySelectorAll(selector).length;
           const strongText = () => view.dom.querySelector('.cm-live-strong')?.textContent;
           try {
+            require(forceParsing(view, source.length, 1000), 'seed=' + seed + ': complete fixture parse');
+            view.dispatch({ effects: parsed.of(null) });
             check('create');
             require(count('.cm-live-properties') === 1 && strongText() === 'bold nested 😀'
-              && count('.cm-live-task') === 1, 'seed=' + seed + ': initial DOM');
+              && count('.cm-live-task') === 1 && count('.cm-live-table-cell') === 4, 'seed=' + seed + ': initial DOM');
             blocks('rendered');
             const table = view.dom.querySelector('.cm-live-block');
             require(table?.querySelector('td')?.textContent === 'rendered', 'seed=' + seed + ': rendered DOM');
@@ -220,6 +233,7 @@ test('live selection cache follows real editor transitions and composition bound
             select('composition selection', [source.indexOf('**bold')]);
             apply('composition parsed', { effects: parsed.of(null) });
             insert('composition table edit', source.indexOf('cell'), '中😀');
+            insert('composition native cell edit', source.indexOf('Live 中文'), '输入😀');
             blocks('composition response');
             mode(false);
             require(count('.cm-live-block') === 1 && strongText() === 'bold nested 😀',
@@ -291,7 +305,7 @@ test('live selection cache follows real editor transitions and composition bound
     name: 'private-selection-transitions', setup(builder) {
       builder.onLoad({ filter: /[/\\]live-markdown\.ts$/ }, args => ({
         contents: readFileSync(args.path, 'utf8')
-          + '\nexport { presentation, syntaxPresentation, decorations, composition, parsed };', loader: 'ts',
+          + '\nexport { presentation, syntaxPresentation, decorations, nativeTables, composition, parsed };', loader: 'ts',
       }));
     },
   }] });

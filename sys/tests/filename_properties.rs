@@ -4,6 +4,10 @@
 mod registry_fixture;
 use registry_fixture::fixture;
 
+#[path = "support/disk.rs"]
+mod disk_snapshot;
+use disk_snapshot::disk_state as tree;
+
 use coral::{
     content::resource_uri,
     vault::{collision, snapshot},
@@ -27,30 +31,6 @@ fn raw_name(prefix: &str, bytes: &[u8], suffix: &str) -> OsString {
     name.extend(bytes);
     name.extend(suffix.as_bytes());
     OsString::from_vec(name)
-}
-
-fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-    fn walk(root: &Path, relative: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
-        for entry in fs::read_dir(root.join(relative)).unwrap() {
-            let entry = entry.unwrap();
-            let path = relative.join(entry.file_name());
-            let directory = entry.file_type().unwrap().is_dir();
-            entries.insert(
-                path.clone(),
-                if directory {
-                    None
-                } else {
-                    Some(fs::read(entry.path()).unwrap())
-                },
-            );
-            if directory {
-                walk(root, &path, entries);
-            }
-        }
-    }
-    let mut entries = BTreeMap::new();
-    walk(root, Path::new(""), &mut entries);
-    entries
 }
 
 #[test]

@@ -1,14 +1,14 @@
+#[path = "support/disk.rs"]
+mod disk_snapshot;
+use disk_snapshot::disk_state;
+
 use coral::{
     config::{Config, VaultConfig},
     content::{Metadata, resource_uri},
     vault::Registry,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 fn fixture() -> (tempfile::TempDir, Registry, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
@@ -54,25 +54,6 @@ fn reject<T>(result: coral::Result<T>, status: u16, text: &str) {
         }
         Ok(_) => panic!("operation unexpectedly succeeded"),
     }
-}
-
-fn disk_state(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-    fn visit(root: &Path, directory: &Path, state: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
-        for entry in fs::read_dir(directory).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let content = if entry.file_type().unwrap().is_dir() {
-                visit(root, &path, state);
-                None
-            } else {
-                Some(fs::read(&path).unwrap())
-            };
-            state.insert(path.strip_prefix(root).unwrap().into(), content);
-        }
-    }
-    let mut state = BTreeMap::new();
-    visit(root, root, &mut state);
-    state
 }
 
 #[test]

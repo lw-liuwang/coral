@@ -114,6 +114,58 @@ test('live writing continues lists and quotes through the real keyboard', async 
   }
 });
 
+test('a partial-line code command renders the complete line and keeps undo and saved Markdown', async ({ page, applicationUrl }) => {
+  const { uri, original } = await openEditor(page, applicationUrl, 'Before paragraph\n\nAlpha selected omega\n\nAfter paragraph');
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await page.locator('.cm-line').filter({ hasText: 'Alpha selected omega' }).click();
+  await editor.press('Home');
+  for (let index = 0; index < 6; index++) await editor.press('ArrowRight');
+  for (let index = 0; index < 8; index++) await editor.press('Shift+ArrowRight');
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('selected');
+  const command = page.getByRole('button', { name: '代码块', exact: true });
+  const updated = original.replace('Alpha selected omega', '```\nAlpha selected omega\n```');
+  await command.click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await command.click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await command.click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await editor.press('ControlOrMeta+End');
+  await expect(page.locator('.cm-live-block[data-live-kind="code"] code')).toHaveText('Alpha selected omega\n');
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+});
+
+test('a longer code fence can be removed after moving the cursor', async ({ page, applicationUrl }) => {
+  const body = 'first\n```\nsecond';
+  const { uri, original } = await openEditor(page, applicationUrl, body);
+  await page.getByRole('button', { name: '源码', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await page.locator('.cm-line').filter({ hasText: /^first$/ }).click();
+  await editor.press('Home');
+  await page.keyboard.down('Shift');
+  await editor.press('ArrowDown');
+  await editor.press('ArrowDown');
+  await editor.press('End');
+  await page.keyboard.up('Shift');
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe(body);
+  const command = page.getByRole('button', { name: '代码块', exact: true });
+  const updated = original.replace(body, '````\n' + body + '\n````');
+  await command.click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await page.locator('.cm-line').filter({ hasText: /^first$/ }).click();
+  await command.click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
+});
+
 for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) {
   test(`live writing keeps formatting, task edits and Markdown at ${width}px in ${colorScheme}`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });

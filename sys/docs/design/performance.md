@@ -1475,3 +1475,35 @@ per arm do not establish stable tails. Source, tools, binaries, fixture
 bytes and modification times remain fixed during the series and audit.
 Records remain in workspace tmp/query-route-screen-20261214/measurement/.
 This comparison supplies no new 100x or whole-application speed result.
+
+## Live editor selection index
+
+The live editor now indexes source reveal intervals. A balanced interval
+tree skips subtrees that cannot intersect a selection. Text, parser, and
+server block changes rebuild the index. Cursor changes can reuse it.
+
+One fixed Chromium A/B/B/A comparison uses 30, 300, and 3000 generated
+sections. Both versions use the same CodeMirror EditorView, complete
+syntax trees, CSS, and viewport. The baseline is Coral 3.4.1. Each section
+contains a heading, emphasis, link, list, task, and quote. The large note
+has 48001 presentation items. Paired source, selection, item counts,
+decorations, and DOM text match after each workload.
+
+| Large-note operation | Baseline median, ms | Indexed median, ms |
+| --- | ---: | ---: |
+| Cursor movement within plain text | 5.0 | 2.7 |
+| Movement across a format boundary | 7.3 | 6.7 |
+| Open and complete parsing | 141.7 | 146.6 |
+| Text edit and complete parsing | 84.0 | 86.2 |
+
+The plain-text cursor median improves by 1.85 times. Its sampled p95
+changes from 6.0 to 3.6 ms. All controls pass the fixed limit: candidate
+median and p95 must not exceed baseline times 1.10 plus 0.5 ms. Opening
+and editing the large note are slightly slower. The comparison measures
+synchronous EditorView work. It excludes the application update listener,
+network, storage, browser paint, Windows, and native IME input. It does
+not establish a whole-application speedup or a 100-fold result.
+
+The method, all samples, source hashes, and paired outputs remain in
+workspace `tmp/goal-next-20261214/selection-benchmark/`. The unchanged-source
+execution record is in `selection-benchmark-run/` beside that directory.

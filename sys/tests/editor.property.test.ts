@@ -16,6 +16,8 @@ interface FormattingCase {
   formatted: string;
   formattedSelection: [number, number];
   emphasis?: boolean;
+  codeBlock?: { from: number; to: number; text: string };
+  fencedParent?: string;
 }
 
 interface PrefixCase extends FormattingCase {
@@ -39,9 +41,44 @@ for (const command of wrappingCommands) for (const [payloadIndex, payload] of ['
       selection: [from, from + payload.length], command: command.name,
       formatted: context.before + command.before + selected + command.after + context.after,
       formattedSelection: [from + command.before.length, from + command.before.length + selected.length],
+      codeBlock: command.name === 'code' ? { from, to: from + selected.length + 8, text: selected } : undefined,
     });
   }
 }
+for (const selection of [[7, 13], [7, 7], [0, 0], [19, 19]] as [number, number][]) {
+  formattingCases.push({ label: `code/partial-line/${selection.join('-')}`, command: 'code',
+    source: 'Before target after\n\nNext paragraph.', selection,
+    formatted: '```\nBefore target after\n```\n\nNext paragraph.', formattedSelection: [4, 23],
+    codeBlock: { from: 0, to: 27, text: 'Before target after' } });
+}
+formattingCases.push(
+  { label: 'code/next-line-start', command: 'code', source: 'Before\nfirst target\nsecond target\nAfter', selection: [13, 34],
+    formatted: 'Before\n```\nfirst target\nsecond target\n```\nAfter', formattedSelection: [11, 37],
+    codeBlock: { from: 7, to: 41, text: 'first target\nsecond target' } },
+  { label: 'code/selected-fence', command: 'code', source: 'first\n```\nsecond', selection: [0, 16],
+    formatted: '````\nfirst\n```\nsecond\n````', formattedSelection: [5, 21],
+    codeBlock: { from: 0, to: 26, text: 'first\n```\nsecond' } },
+  { label: 'code/keep-existing-language-fence', command: 'code',
+    source: '```rust\nlet keep = 1;\n```\n\nBefore target after\n\nNext paragraph.', selection: [34, 40],
+    formatted: '```rust\nlet keep = 1;\n```\n\n```\nBefore target after\n```\n\nNext paragraph.', formattedSelection: [31, 50],
+    codeBlock: { from: 27, to: 54, text: 'Before target after' } },
+  { label: 'code/reopened-long-fence', command: 'code', source: '````\nfirst\n```\nsecond\n````', selection: [6, 9],
+    formatted: 'first\n```\nsecond', formattedSelection: [1, 4] },
+  { label: 'code/existing-language-fence', command: 'code', source: '```rust\nlet keep = 1;\n```', selection: [12, 16],
+    formatted: 'let keep = 1;', formattedSelection: [4, 8] },
+  { label: 'code/longer-closing-fence', command: 'code', source: '~~~js\nalpha\n~~~~~', selection: [7, 10],
+    formatted: 'alpha', formattedSelection: [1, 4] },
+  { label: 'code/empty-fence', command: 'code', source: '````\n````', selection: [5, 5],
+    formatted: '', formattedSelection: [0, 0] },
+  { label: 'code/keep-trailing-empty-line', command: 'code', source: '````\nalpha\n\n````', selection: [7, 10],
+    formatted: 'alpha\n', formattedSelection: [2, 5] },
+  { label: 'code/keep-quote-prefix', command: 'code', source: '> ```\n> alpha\n> ```', selection: [9, 12],
+    formatted: '> ```\n```\n> alpha\n```\n> ```', formattedSelection: [10, 17], fencedParent: 'Blockquote' },
+  { label: 'code/keep-list-prefix', command: 'code', source: '- ```\n  alpha\n  ```', selection: [9, 12],
+    formatted: '- ```\n```\n  alpha\n```\n  ```', formattedSelection: [10, 17], fencedParent: 'ListItem' },
+  { label: 'code/keep-indented-fence', command: 'code', source: '  ```\nalpha\n  ```', selection: [7, 10],
+    formatted: '  ```\n```\nalpha\n```\n  ```', formattedSelection: [10, 15], fencedParent: 'Document' },
+);
 for (const word of ['plain', '中文😀', 'e\u0301']) {
   formattingCases.push(
     { label: `strong-text/${word}`, source: '**' + word + '**', selection: [2, 2 + word.length],
@@ -127,7 +164,7 @@ prefixCases.push({ label: 'prefix/task/empty-checked', command: 'task', source: 
 const editorGroups = ['edits', 'wrapping', 'heading', 'list', 'task', 'quote', 'history'] as const;
 for (const group of editorGroups) test(`generated editor ${group}: counts, content and dirty state stay in sync`, { skip: !existsSync(executablePath), timeout: 30000 }, async () => {
   const built = await build({ stdin: {
-    contents: 'export { mountEditor } from "./editor.ts"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands";',
+    contents: 'export { mountEditor } from "./editor.ts"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands"; export { syntaxTree } from "@codemirror/language";',
     resolveDir: fileURLToPath(new URL('../src', import.meta.url)), loader: 'ts',
   }, bundle: true, write: false, format: 'iife', globalName: 'CoralClients', platform: 'browser' });
   const browser = await chromium.launch({ executablePath, headless: true });
@@ -157,6 +194,7 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
           const clients = (window as unknown as { CoralClients: {
             mountEditor(): void;
             isolateHistory: typeof import('@codemirror/commands').isolateHistory;
+            syntaxTree: typeof import('@codemirror/language').syntaxTree;
             EditorView: { findFromDOM(element: Element): import('@codemirror/view').EditorView };
           } }).CoralClients;
           clients.mountEditor();
@@ -220,15 +258,32 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
                 const { from, to } = view.state.selection.main;
                 view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' });
               },
+              code(label: string, block: NonNullable<FormattingCase['codeBlock']>) {
+                let matched = false;
+                clients.syntaxTree(view.state).iterate({ enter(node) {
+                  if (node.name !== 'FencedCode' || node.from !== block.from || node.to !== block.to) return;
+                  const text = node.node.getChild('CodeText');
+                  matched = Boolean(text && view.state.sliceDoc(text.from, text.to) === block.text);
+                } });
+                if (!matched) failures.push(label + ': standalone code block');
+              },
             };
             for (const scenario of formattingCases) for (const reverse of [false, true]) {
               const label = `${scenario.label}/${reverse ? 'reverse' : 'forward'}`;
               formatting.setup(scenario, reverse);
-              formatting.check(label + '/initial', scenario.source, scenario.selection);
+              formatting.check(label + '/initial', scenario.source, scenario.selection, reverse);
+              if (scenario.fencedParent) {
+                let matched = false;
+                clients.syntaxTree(view.state).iterate({ enter(node) {
+                  if (node.name === 'FencedCode' && node.from === 2 && node.node.parent?.name === scenario.fencedParent) matched = true;
+                } });
+                if (!matched) failures.push(label + ': parsed fence context');
+              }
               for (let step = 1; step <= 4; step++) {
                 formatting.command(scenario.command);
                 formatting.check(label + '/toggle-' + step, step % 2 ? scenario.formatted : scenario.source,
-                  step % 2 ? scenario.formattedSelection : scenario.selection);
+                  step % 2 ? scenario.formattedSelection : scenario.selection, step % 2 ? undefined : reverse);
+                if (scenario.codeBlock && step % 2) formatting.code(label + '/toggle-' + step, scenario.codeBlock);
                 if (scenario.emphasis && step % 2) for (const command of ['bold', 'italic']) {
                   if (document.querySelector(`[data-editor-command="${command}"]`)!.getAttribute('aria-pressed') !== 'true') {
                     failures.push(label + '/toggle-' + step + ': ' + command + ' state');
@@ -238,10 +293,26 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
               formatting.setup(scenario, reverse);
               formatting.command(scenario.command);
               formatting.check(label + '/before-undo', scenario.formatted, scenario.formattedSelection);
+              if (scenario.codeBlock) formatting.code(label + '/before-undo', scenario.codeBlock);
               formatting.command('undo');
-              formatting.check(label + '/undo', scenario.source, scenario.selection);
+              formatting.check(label + '/undo', scenario.source, scenario.selection, reverse);
               formatting.command('redo');
               formatting.check(label + '/redo', scenario.formatted);
+              if (scenario.codeBlock) formatting.code(label + '/redo', scenario.codeBlock);
+            }
+            if (group === 'wrapping') for (const reverse of [false, true]) {
+              formatting.setup({ source: 'first\n```\nsecond', selection: [0, 16] }, reverse);
+              formatting.command('code');
+              formatting.check('code/moved/created', '````\nfirst\n```\nsecond\n````', [5, 21]);
+              view.dispatch({ selection: { anchor: reverse ? 9 : 6, head: reverse ? 6 : 9 } });
+              formatting.command('code');
+              formatting.check('code/moved/removed', 'first\n```\nsecond', [1, 4], reverse);
+              formatting.command('code');
+              formatting.check('code/moved/restored', '````\nfirst\n```\nsecond\n````', [6, 9], reverse);
+              formatting.command('undo');
+              formatting.check('code/moved/undo', 'first\n```\nsecond', [1, 4], reverse);
+              formatting.command('redo');
+              formatting.check('code/moved/redo', '````\nfirst\n```\nsecond\n````', [6, 9], reverse);
             }
             for (const scenario of prefixCases) for (const reverse of [false, true]) {
               const label = `${scenario.label}/${reverse ? 'reverse' : 'forward'}`;
@@ -278,8 +349,8 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
                   formatting.command('redo'); formatting.check(`history/heading/redo-${step}`, content);
                 }
                 for (const command of wrappingCommands) {
-                  const formatted = 'base1' + command.before + command.fallback + command.after;
-                  const typed = 'base1' + command.before + '2' + command.after;
+                  const formatted = command.name === 'code' ? '```\nbase1\n```' : 'base1' + command.before + command.fallback + command.after;
+                  const typed = command.name === 'code' ? '```\n2\n```' : 'base1' + command.before + '2' + command.after;
                   formatting.setup({ source: 'base', selection: [4, 4] }, false);
                   formatting.type('1');
                   formatting.check(`history/${command.name}/typed-first`, 'base1');

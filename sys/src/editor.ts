@@ -1,4 +1,4 @@
-import { EditorState, EditorSelection } from '@codemirror/state';
+import { EditorState, EditorSelection, type ChangeSet } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
@@ -222,16 +222,17 @@ export function mountEditor() {
       if (markupTypes[command]) button.setAttribute('aria-pressed', String(Boolean(activeMarkup(command))));
     });
   }
-  let lastWrap: { command: string; doc: EditorState['doc']; from: number; to: number; original: string;
-    selection: { from: number; to: number }; previous: { from: number; to: number } } | undefined;
+  let lastWrap: { command: string; doc: EditorState['doc']; restore: ChangeSet;
+    selection: { from: number; to: number }; previous: { anchor: number; head: number } } | undefined;
   function wrap(command: string, before: string, after: string, fallback: string) {
     let { from, to } = view.state.selection.main;
-    const previousSelection = { from, to };
+    const { anchor, head } = view.state.selection.main;
+    const previousSelection = { anchor, head };
     if (lastWrap?.command === command && lastWrap.doc === view.state.doc
       && lastWrap.selection.from === from && lastWrap.selection.to === to) {
       const previous = lastWrap; lastWrap = undefined;
-      view.dispatch({ changes: { from: previous.from, to: previous.to, insert: previous.original },
-        selection: EditorSelection.range(previous.previous.from, previous.previous.to), scrollIntoView: true,
+      view.dispatch({ changes: previous.restore,
+        selection: EditorSelection.range(previous.previous.anchor, previous.previous.head), scrollIntoView: true,
         annotations: isolateHistory.of('full'), userEvent: 'input.format' });
       view.focus(); return;
     }
@@ -246,7 +247,24 @@ export function mountEditor() {
         from = Math.min(from, parent.from); to = Math.max(to, parent.to); expanded = true;
       } });
     }
-    const selected = view.state.sliceDoc(from, to) || fallback;
+    let removeCodeFence = false;
+    if (command === 'code') {
+      const doc = view.state.doc;
+      const block = activeMarkup(command, from, to);
+      const marks = block?.getChildren('CodeMark');
+      if (block?.parent?.name === 'Document' && block.from === doc.lineAt(block.from).from && marks?.length === 2) {
+        from = doc.lineAt(marks[0].from).to + 1;
+        to = Math.max(from, doc.lineAt(marks[1].from).from - 1);
+        before = view.state.sliceDoc(block.from, from);
+        after = view.state.sliceDoc(to, block.to);
+        removeCodeFence = true;
+      } else {
+        const last = doc.lineAt(to > from && to === doc.lineAt(to).from ? to - 1 : to);
+        from = doc.lineAt(from).from;
+        to = last.to;
+      }
+    }
+    const selected = view.state.sliceDoc(from, to) || (removeCodeFence ? '' : fallback);
     const marked = activeMarkup(command, from, to);
     const surrounded = from >= before.length && view.state.sliceDoc(from - before.length, from) === before
       && view.state.sliceDoc(to, to + after.length) === after
@@ -257,12 +275,19 @@ export function mountEditor() {
     const end = surrounded ? to + after.length : to;
     const text = contained ? selected.slice(before.length, -after.length) : selected;
     const remove = surrounded || contained;
-    const original = view.state.sliceDoc(start, end);
+    if (command === 'code' && !remove) {
+      const fence = '`'.repeat((text.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length + 1), 3));
+      before = fence + '\n'; after = '\n' + fence;
+    }
     const insert = remove ? text : before + text + after;
-    view.dispatch({ changes: { from: start, to: end, insert },
-      selection: EditorSelection.range(start + (remove ? 0 : before.length), start + (remove ? 0 : before.length) + text.length), scrollIntoView: true,
+    const changes = view.state.changes(removeCodeFence
+      ? [{ from: start, to: from }, { from: to, to: end }] : { from: start, to: end, insert });
+    const restore = changes.invert(view.state.doc);
+    view.dispatch({ changes,
+      selection: removeCodeFence ? view.state.selection.map(changes)
+        : EditorSelection.range(start + (remove ? 0 : before.length), start + (remove ? 0 : before.length) + text.length), scrollIntoView: true,
       annotations: isolateHistory.of('full'), userEvent: 'input.format' });
-    lastWrap = { command, doc: view.state.doc, from: start, to: start + insert.length, original,
+    lastWrap = { command, doc: view.state.doc, restore,
       previous: previousSelection, selection: { from: view.state.selection.main.from, to: view.state.selection.main.to } };
     view.focus();
   }

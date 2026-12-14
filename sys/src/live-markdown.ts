@@ -23,6 +23,13 @@ interface Presentation {
   reveal?: { from: number; to: number };
 }
 
+interface SelectionInterval {
+  from: number;
+  to: number;
+  id: number;
+  maxTo: number;
+}
+
 const liveMode = StateEffect.define<boolean>();
 const composition = StateEffect.define<boolean>();
 const parsed = StateEffect.define<null>();
@@ -223,26 +230,53 @@ function decorations(state: EditorState, items: Presentation[], blocks: EditorBl
   return Decoration.set(ranges, true);
 }
 
-function selectionSignature(state: EditorState, items: Presentation[], blocks: LiveBlock[]) {
-  const active: number[] = [];
+function selectionIndex(items: Presentation[], blocks: LiveBlock[]) {
+  const intervals: SelectionInterval[] = [];
   for (let index = 0; index < items.length; index++) {
     const reveal = items[index].reveal;
-    if (reveal && selected(state, reveal.from, reveal.to)) active.push(index);
+    if (reveal) intervals.push({ ...reveal, id: index, maxTo: reveal.to });
   }
   for (let index = 0; index < blocks.length; index++) {
-    if (selected(state, blocks[index].from, blocks[index].to)) active.push(items.length + index);
+    const { from, to } = blocks[index];
+    intervals.push({ from, to, id: items.length + index, maxTo: to });
   }
-  return active.join(',');
+  intervals.sort((a, b) => a.from - b.from);
+  const build = (from: number, to: number): number => {
+    if (from >= to) return -1;
+    const middle = Math.floor((from + to) / 2);
+    const interval = intervals[middle];
+    interval.maxTo = Math.max(interval.to, build(from, middle), build(middle + 1, to));
+    return interval.maxTo;
+  };
+  build(0, intervals.length);
+  return intervals;
+}
+
+function selectionSignature(state: EditorState, intervals: SelectionInterval[]) {
+  const active = new Set<number>();
+  const visit = (start: number, end: number, from: number, to: number) => {
+    if (start >= end) return;
+    const middle = Math.floor((start + end) / 2);
+    const interval = intervals[middle];
+    if (interval.maxTo < from) return;
+    visit(start, middle, from, to);
+    if (interval.from > to) return;
+    if (interval.to >= from) active.add(interval.id);
+    visit(middle + 1, end, from, to);
+  };
+  for (const range of state.selection.ranges) visit(0, intervals.length, range.from, range.to);
+  return [...active].sort((a, b) => a - b).join(',');
 }
 
 const presentation = StateField.define({
   create(state) {
     const items = syntaxPresentation(state);
+    const index = selectionIndex(items, []);
     return { items, blocks: [] as EditorBlock[], enabled: true, composing: false, tree: syntaxTree(state),
-      signature: selectionSignature(state, items, []), decorations: decorations(state, items, [], true) };
+      index, signature: selectionSignature(state, index), decorations: decorations(state, items, [], true) };
   },
   update(value, transaction) {
-    let { items, blocks, enabled, composing, tree } = value;
+    let { items, blocks, enabled, composing, tree, index } = value;
     let refresh = false;
     for (const effect of transaction.effects) {
       if (effect.is(liveMode)) enabled = effect.value;
@@ -265,9 +299,10 @@ const presentation = StateField.define({
     if (composing) return { ...value, blocks, enabled, composing, decorations: value.decorations.map(transaction.changes) };
     if (transaction.docChanged || refresh) { items = syntaxPresentation(transaction.state); tree = syntaxTree(transaction.state); }
     if (!transaction.docChanged && !transaction.selection && !transaction.effects.length) return value;
-    const signature = selectionSignature(transaction.state, items, blocks);
+    if (items !== value.items || blocks !== value.blocks) index = selectionIndex(items, blocks);
+    const signature = selectionSignature(transaction.state, index);
     if (!transaction.docChanged && !transaction.effects.length && signature === value.signature) return value;
-    return { items, blocks, enabled, composing, tree, signature, decorations: decorations(transaction.state, items, blocks, enabled) };
+    return { items, blocks, enabled, composing, tree, index, signature, decorations: decorations(transaction.state, items, blocks, enabled) };
   },
   provide: field => EditorView.decorations.from(field, value => value.decorations),
 });

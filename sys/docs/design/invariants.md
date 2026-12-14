@@ -1156,3 +1156,70 @@ These records do not certify later combined source. The source arguments
 and finite tests are not a formal proof. They do not verify a real Windows
 Chinese IME, every editing schedule, or every historical bug. Complex
 blocks use source editing in the main CodeMirror document.
+
+## Live editor selection intervals
+
+Reveal ranges and selections use closed overlap. A cursor at either end
+must reveal that item. Item IDs and server block IDs have separate ranges.
+The index must return their sorted union across all selections. Each
+subtree stores its greatest end position. A subtree can be skipped only
+when that maximum is less than the selection start. A node and its right
+subtree can be skipped when its start exceeds the selection end. The left
+subtree must be checked before that second test.
+
+The selection models in `verification/prove_invariants.py` check tree
+partition and progress, subtree maxima, pruning, set union, ID separation,
+empty queries, integer bounds, and the frontmatter body boundary. One run
+has 17 UNSAT selection checks and five expected SAT mutant examples.
+These are mathematical integer models with stated bounds. The bounds
+keep the modeled integer arithmetic within JavaScript's exact range.
+They do not model IEEE floating-point operations, array allocation, parser
+output, the StateField cache, or the full application.
+
+The frontmatter model assumes a complete source node. Its reveal range
+ends one character before the body boundary. The compact widget still
+replaces the complete node with non-inclusive boundaries. A note with
+only properties has no compact widget. The full-reveal mutant's SAT
+example is an abstract interval, not an executed parser fixture.
+
+The generated selection queries compare the real index with an independent
+linear overlap rule. They cover empty and multiple selections, shared
+endpoints, nested ranges, and long outer intervals. The solver records and
+source binding remain in workspace
+`tmp/goal-next-20261214/selection-proof-current/`. Finite tests and these
+models do not prove every editing schedule or every implicit invariant.
+
+The real EditorView properties add 32 finite transaction traces. They
+compare cached membership with the linear rule and cached decorations
+with a fresh build. They check document edits, mapped and pending blocks,
+server responses, parser updates, modes, multiple selections, and frozen
+composition state. A long-note check completes parsing and waits for the
+plugin update. Fixed DOM checks retain properties, emphasis, table
+content, and widget identity. Composition effects in these checks do not
+exercise an operating system input method.
+
+New code blocks apply to complete selected lines. A selection ending at
+the next line's start excludes that line. The fence is longer than any
+backtick run in the selected source. Repeated toolbar commands restore
+the original text and selection direction. Generated formatting checks
+also require a real FencedCode node with the expected code text. They
+retain count, dirty-state, undo, and redo checks. Existing language fences
+outside the operation keep their bytes.
+
+Fence removal uses the actual markers of complete top-level blocks that
+start at the beginning of a line. It deletes the opening and closing
+ranges separately. The inverse ChangeSet restores the original markers
+and language line without replacing the retained body. Selection mapping
+and history keep positions within that body. Fixed cases include long
+fences, a longer closing marker, a language line, empty content, and a
+final empty line. Quoted, listed, and indented fences retain the existing
+wrapping path. Their container prefixes are outside the new removal
+rule. These checks do not establish complete formatting behavior within
+all Markdown containers.
+
+The native preview properties generate LF and CRLF tables, Unicode,
+explicit empty cells, references, and prepared syntax. Positions recorded
+when each input is built define the expected source cells. A cell edit
+must replace only those original bytes through its UTF-16 range. A
+prepared Wiki alias that crosses cells must retain whole-table source
+editing. These finite checks use the real Rust preview renderer.

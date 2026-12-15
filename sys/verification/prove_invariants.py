@@ -1,4 +1,4 @@
-"""Check arithmetic, ownership, cache, link, and selection models."""
+"""Check arithmetic, ownership, cache, and link models."""
 
 import argparse
 import hashlib
@@ -10,7 +10,6 @@ import z3
 
 SOURCES = {
     "src/drafts.ts": "12bb62aff179174ac16c8f24cfb162d906e467c52bb2a1e740bd21ec9de433da",
-    "src/live-markdown.ts": "01c57ca4ace1d06a43db7579d5ef37d8d4a22991777557f9d589f4ecfa8932ed",
 }
 
 RUST_LINK_KEYS_SHA256 = "009683f0abd007d860a69aa3ab58949a19420265058e24b5d9caf9f0e1550572"
@@ -465,201 +464,6 @@ def rust_link_key_models():
     ]
 
 
-def live_selection_models():
-    start, end, entry = z3.Ints("selection_tree_start selection_tree_end selection_tree_entry")
-    middle = (start + end) / 2
-    solver = z3.Solver()
-    solver.add(
-        start >= 0, start < end, end <= (1 << 32) - 1,
-        z3.Or(
-            middle < start, middle >= end,
-            middle - start >= end - start,
-            end - middle - 1 >= end - start,
-            z3.And(entry >= start, entry < end, z3.Not(z3.Or(
-                z3.And(entry >= start, entry < middle), entry == middle,
-                z3.And(entry > middle, entry < end),
-            ))),
-        ),
-    )
-    yield "live_selection_midpoint_partition_and_progress", solver, z3.unsat
-
-    node_to, left_max, right_max = z3.Ints(
-        "selection_node_to selection_left_max selection_right_max")
-    subtree_max = z3.If(node_to > left_max, node_to, left_max)
-    subtree_max = z3.If(subtree_max > right_max, subtree_max, right_max)
-    solver = z3.Solver()
-    solver.add(node_to >= 0, left_max == -1, right_max == -1,
-               subtree_max != node_to)
-    yield "live_selection_max_to_leaf", solver, z3.unsat
-
-    member_to = z3.Int("selection_member_to")
-    side = z3.Int("selection_member_side")
-    solver = z3.Solver()
-    solver.add(
-        node_to >= 0, left_max >= -1, right_max >= -1,
-        member_to >= 0, side >= -1, side <= 1,
-        z3.Implies(side == -1, member_to <= left_max),
-        z3.Implies(side == 0, member_to == node_to),
-        z3.Implies(side == 1, member_to <= right_max),
-        z3.Or(
-            subtree_max < node_to, subtree_max < left_max,
-            subtree_max < right_max, member_to > subtree_max,
-            z3.And(subtree_max != node_to, subtree_max != left_max,
-                   subtree_max != right_max),
-        ),
-    )
-    yield "live_selection_max_to_inductive_step", solver, z3.unsat
-
-    item_from, item_to, query_from, query_to, maximum = z3.Ints(
-        "selection_item_from selection_item_to selection_query_from selection_query_to selection_maximum")
-    valid = [item_from >= 0, item_to >= item_from, query_from >= 0,
-             query_to >= query_from, item_to <= (1 << 53) - 1,
-             query_to <= (1 << 53) - 1]
-    selected = z3.And(query_from <= item_to, query_to >= item_from)
-    closed = z3.And(z3.Not(item_from > query_to), item_to >= query_from)
-    solver = z3.Solver()
-    solver.add(*valid, selected != closed)
-    yield "live_selection_closed_query_matches_selected", solver, z3.unsat
-
-    solver = z3.Solver()
-    solver.add(*valid, item_to <= maximum, maximum < query_from, selected)
-    yield "live_selection_max_to_subtree_pruning", solver, z3.unsat
-
-    node_from = z3.Int("selection_node_from")
-    solver = z3.Solver()
-    solver.add(*valid, item_from >= node_from, node_from > query_to, selected)
-    yield "live_selection_sorted_node_and_right_pruning", solver, z3.unsat
-
-    left_hit = z3.And(side == -1, selected)
-    right_hit = z3.And(side == 1, selected)
-    node_hit = z3.And(side == 0, node_to >= query_from)
-    visited = z3.If(
-        maximum < query_from, False,
-        z3.Or(left_hit, z3.If(node_from > query_to, False,
-                             z3.Or(node_hit, right_hit))),
-    )
-    solver = z3.Solver()
-    solver.add(
-        *valid, node_from >= 0, node_to >= node_from,
-        maximum >= node_to, maximum >= item_to,
-        side >= -1, side <= 1,
-        z3.Implies(side == -1, item_from <= node_from),
-        z3.Implies(side == 0, z3.And(item_from == node_from, item_to == node_to)),
-        z3.Implies(side == 1, item_from >= node_from),
-        visited != selected,
-    )
-    yield "live_selection_visit_inductive_step", solver, z3.unsat
-
-    active, linear, indexed_hit, linear_hit = z3.Bools(
-        "selection_active selection_linear selection_indexed_hit selection_linear_hit")
-    solver = z3.Solver()
-    solver.add(active == False, linear == False, active != linear)
-    yield "live_selection_range_union_initial", solver, z3.unsat
-
-    solver = z3.Solver()
-    solver.add(active == linear, indexed_hit == linear_hit,
-               z3.Or(active, indexed_hit) != z3.Or(linear, linear_hit))
-    yield "live_selection_range_union_inductive_step", solver, z3.unsat
-
-    solver = z3.Solver()
-    solver.add(*valid, item_from < item_to, query_from == item_to,
-               query_to == query_from, maximum == item_to,
-               maximum <= query_from, z3.Not(maximum < query_from), selected)
-    yield "live_selection_end_cursor_nonstrict_prune_counterexample", solver, z3.sat
-
-    solver = z3.Solver()
-    solver.add(*valid, item_from < item_to, query_from == item_from,
-               query_to == query_from, item_from >= query_to,
-               z3.Not(item_from > query_to), selected)
-    yield "live_selection_start_cursor_nonstrict_prune_counterexample", solver, z3.sat
-
-    strict_overlap = z3.And(query_from < item_to, query_to > item_from)
-    solver = z3.Solver()
-    solver.add(*valid, item_from < item_to, query_from == item_to,
-               query_to == query_from, selected, z3.Not(strict_overlap))
-    yield "live_selection_strict_overlap_endpoint_counterexample", solver, z3.sat
-
-    solver = z3.Solver()
-    solver.add(*valid, node_from > query_to, item_from < node_from, selected)
-    yield "live_selection_skip_left_before_node_check_counterexample", solver, z3.sat
-
-
-def live_selection_boundary_models():
-    start, end = z3.Ints("selection_empty_start selection_empty_end")
-    active = z3.Bool("selection_empty_active")
-    solver = z3.Solver()
-    solver.add(start >= 0, end >= 0, start >= end,
-               z3.If(start >= end, active, z3.Not(active)) != active)
-    yield "live_selection_empty_query_preserves_active", solver, z3.unsat
-
-    maximum_index = (1 << 32) - 1
-    maximum_position = (1 << 53) - 1
-    start, end = z3.Ints("selection_numeric_start selection_numeric_end")
-    middle = (start + end) / 2
-    solver = z3.Solver()
-    solver.add(start >= 0, start < end, end <= maximum_index,
-               z3.Or(start + end > 2 * maximum_index,
-                     start + end > maximum_position,
-                     2 * middle > start + end,
-                     start + end >= 2 * (middle + 1)))
-    yield "live_selection_midpoint_exact_integer_bounds", solver, z3.unsat
-
-    first, second = z3.Ints("selection_numeric_first selection_numeric_second")
-    solver = z3.Solver()
-    solver.add(first >= 0, first <= maximum_position,
-               second >= 0, second <= maximum_position,
-               z3.Or(first - second < -maximum_position,
-                     first - second > maximum_position))
-    yield "live_selection_sort_difference_exact_integer_bounds", solver, z3.unsat
-
-    items, blocks, item_id, block_index = z3.Ints(
-        "selection_items_length selection_blocks_length selection_item_id selection_block_index")
-    block_id = items + block_index
-    solver = z3.Solver()
-    solver.add(items >= 0, items <= maximum_index,
-               blocks >= 0, blocks <= maximum_index,
-               item_id >= 0, item_id < items,
-               block_index >= 0, block_index < blocks,
-               z3.Or(item_id == block_id, block_id > maximum_position,
-                     item_id - block_id < -maximum_position,
-                     item_id - block_id > maximum_position))
-    yield "live_selection_ids_disjoint_and_exact_integer_bounds", solver, z3.unsat
-
-    source_from, source_to, length, cursor = z3.Ints(
-        "selection_frontmatter_from selection_frontmatter_to selection_doc_length selection_frontmatter_cursor")
-    valid = [source_from >= 0, source_from < source_to,
-             source_to < length, length <= maximum_position]
-    reveal_to = source_to - 1
-    selected = z3.And(cursor <= reveal_to, cursor >= source_from)
-    solver = z3.Solver()
-    solver.add(*valid, z3.Or(reveal_to < source_from,
-                            reveal_to >= source_to,
-                            reveal_to > maximum_position))
-    yield "live_selection_frontmatter_reveal_bounds", solver, z3.unsat
-
-    solver = z3.Solver()
-    solver.add(*valid, cursor == source_to, selected)
-    yield "live_selection_frontmatter_body_cursor_stays_compact", solver, z3.unsat
-
-    solver = z3.Solver()
-    solver.add(*valid, cursor >= source_from, cursor <= reveal_to,
-               z3.Not(selected))
-    yield "live_selection_frontmatter_source_cursor_reveals", solver, z3.unsat
-
-    closing_dash = z3.Bool("selection_frontmatter_closing_dash")
-    emits_properties = z3.And(closing_dash, source_to < length)
-    solver = z3.Solver()
-    solver.add(source_from >= 0, source_from < source_to,
-               source_to == length, emits_properties)
-    yield "live_selection_properties_only_has_no_compact_item", solver, z3.unsat
-
-    full_replacement_selected = z3.And(cursor <= source_to, cursor >= source_from)
-    solver = z3.Solver()
-    solver.add(*valid, cursor == source_to,
-               full_replacement_selected != selected)
-    yield "live_selection_frontmatter_full_reveal_counterexample", solver, z3.sat
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Save queries and results to this directory")
@@ -692,7 +496,7 @@ def main():
               *rust_page_models(32), *rust_page_models(64),
               *rust_read_models(32), *rust_read_models(64), *ownership_models(),
               *rust_chunk_models(), *rust_read_epoch_models(), *rust_adjacent_backlink_models(),
-              *rust_link_key_models(), *live_selection_models(), *live_selection_boundary_models()]
+              *rust_link_key_models()]
     for name, solver, expected in models:
         solver.set(timeout=60000)
         if args.output:
@@ -706,7 +510,6 @@ def main():
             raise SystemExit(f"Unexpected proof result: {result}")
     report = {
         "solver": z3.get_version_string(), "sources": SOURCES, "checks": results,
-        "selection_scope": "The selection queries use mathematical integers, normalized nonnegative closed intervals, document positions at most 2^53-1, and completed array construction with indices at most 2^32-1. Empty visits preserve the prior active set; empty build children return -1. The leaf and per-child maximum queries support the maxTo invariant by induction on finite trees. The visit step assumes that invariant, from-sorted children, unique IDs, and correct child membership queries. It proves membership for one arbitrary interval, including the left visit before the node/right cutoff. Prefix OR induction covers that ID across every finite selection sequence. Numeric queries bound midpoint sums, integer floors, coordinate differences, and disjoint item/block IDs. Binary64 can exactly represent the bounded integers and half-integer midpoint values; that source correspondence is a manual argument, not an IEEE or JavaScript runtime proof. Frontmatter queries assume valid parsed source bounds and the closing-DashLine predicate. They model the reveal interval [from,to-1], body and source cursors, and the absence of a compact item when properties reach the document end. The replacement range [from,to) and inclusive:false stay distinct from reveal selection. The full-reveal SAT mutant makes a body-boundary cursor reveal properties. Other SAT mutants show that nonstrict pruning, strict overlap, or skipping the left child can omit selected intervals. The current source hash binds manually translated formulas. No JavaScript compiler, sorting implementation, Set implementation, signature serialization, syntax parser, decoration mapping, editor transition, IME behavior, resource exhaustion, or whole-program proof is supplied.",
         "source_functions": {
             "rust/markdown.rs::Links::new": RUST_LINK_KEYS_SHA256,
             **{f"rust/vault.rs::{name}": hashlib.sha256(formula.encode("utf-8")).hexdigest()

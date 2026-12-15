@@ -272,13 +272,13 @@ python -m venv ..\output\coral-proof-env
 ..\output\coral-proof-env\Scripts\python.exe verification\prove_invariants.py --output ..\output\coral-proof
 ```
 
-[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **50 UNSAT results and 19 SAT counterexamples**.
+[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **33 UNSAT results and 14 SAT counterexamples**.
 
-The live selection queries retain the former `src/live-markdown.ts`
-interval models and source fingerprint. That module is not part of the
-current application live editor path. These queries do not model Vditor,
-Lute conversions, `liveSnapshotHistory`, browser DOM selections, or IME
-events. A successful solver run cannot establish those properties.
+The former live selection queries and source fingerprint are retired
+with the unused CodeMirror live module. The remaining queries do not
+model Vditor, Lute conversions, `liveSnapshotHistory`, browser DOM
+selections, or IME events. A successful solver run cannot establish
+those properties.
 
 | Queries | Expected result | Meaning and assumptions |
 | --- | --- | --- |
@@ -1139,11 +1139,49 @@ browser schedules, or native Windows IME behavior. The current solver has
 no model for the new history extension or Vditor. No formal proof of this
 editor is supplied.
 
+## Generated Vditor table editing
+
+The application editor file includes 12 generated table cases.
+Run them with `npm run test:browser -- tests/live-editor.spec.ts`.
+They are not part of `npm test` or `npm run test:properties`.
+
+The cases cross two or three columns with empty text, ASCII words,
+Chinese, emoji, combining characters, and text beside inline formatting.
+Headers and two body rows use known cell values. Header and body cells
+vary their padding. Separator cells use plain hyphens without tab padding.
+Frontmatter and text before and after the table have independent values.
+
+Each case checks the original source before an edit. Real pointer and
+keyboard input selects a known cell. The test checks the selected literal,
+row, and column before replacement. It checks all cell contents and an
+independent expected Markdown string after replacement. The Markdown
+comparison allows table padding, separator width, and the existing
+table-spacing normalization. It does not call Lute to produce its oracle.
+The exact converted result is then used for undo and redo comparisons.
+A second edit selects another row and column after undo and redo.
+
+Three cases also add a row with Tab. They check undo, redo, local draft
+reload, saving, UTF-8 download bytes, and reopening. These storage checks
+compare the complete source that already met the independent edit oracle.
+The cases check inline strong and code nodes as well as semantic cell text.
+IR marker text is excluded from that text check. An empty cell can contain
+no text or one ASCII space used by Vditor as a placeholder.
+The empty selection must still be collapsed.
+
+This finite domain does not replace every old table input domain.
+It does not cover CRLF, uneven or nested tables, Wiki links, escaped pipes,
+math, HTML, references, arbitrary selection schedules, or native IME.
+The first fixture run exposed a counterexample to accepting all cell
+padding in a separator row: tab-padded separators rendered as paragraph
+text in the current Lute path. The final corpus excludes that separator
+form. It does not fix or prove support for that input.
+Records remain in workspace `tmp/vditor-retirement-20261215/`.
+
 ## Historical live Markdown source and presentation
 
-This section records the former CodeMirror decoration editor. It remains
-in `src/live-markdown.ts` and its direct tests, but the application no
-longer mounts it for live editing. The server preview API still exists.
+This section records the former CodeMirror decoration editor. Its unused
+module and direct tests are retired. Their records remain in Git history
+and the workspace evidence directories. The server preview API still exists.
 The former widget, cell-editing, and composition rules below do not
 describe the Vditor DOM.
 
@@ -1194,8 +1232,8 @@ context, exact empty cells, and whole-table fallback. Their API fixtures
 also check unchanged file bytes. The
 `inferred_missing_table_cells_keep_the_whole_table_edit_path` and
 `table_cells_that_split_one_preparation_edit_keep_a_whole_block_edit_path`
-cases check the two fallback rules. The [live Markdown tests](../../tests/live-markdown.test.ts)
-check keyboard edits, one-step task undo, stable widget DOM, cell
+cases check the two fallback rules. The retired live Markdown tests
+checked keyboard edits, one-step task undo, stable widget DOM, cell
 replacement, exact CJK source after a block click, ordinary inline
 rendering outside the block, source edits before a new response, mode
 changes, and synthetic composition in
@@ -1214,8 +1252,9 @@ blocks use source editing in the main CodeMirror document.
 
 ## Historical live editor selection intervals
 
-The index and solver models below belong to the former decoration editor.
-They do not describe Vditor selections or `liveSnapshotHistory`.
+The index, direct tests, and solver models below belonged to the former
+decoration editor and are retired. Their archived results do not describe
+Vditor selections or `liveSnapshotHistory`.
 
 Reveal ranges and selections use closed overlap. A cursor at either end
 must reveal that item. Item IDs and server block IDs have separate ranges.
@@ -1225,10 +1264,10 @@ when that maximum is less than the selection start. A node and its right
 subtree can be skipped when its start exceeds the selection end. The left
 subtree must be checked before that second test.
 
-The selection models in `verification/prove_invariants.py` check tree
+The former selection models checked tree
 partition and progress, subtree maxima, pruning, set union, ID separation,
 empty queries, integer bounds, and the frontmatter body boundary. One run
-has 17 UNSAT selection checks and five expected SAT mutant examples.
+had 17 UNSAT selection checks and five expected SAT mutant examples.
 These are mathematical integer models with stated bounds. The bounds
 keep the modeled integer arithmetic within JavaScript's exact range.
 They do not model IEEE floating-point operations, array allocation, parser
@@ -1240,21 +1279,26 @@ replaces the complete node with non-inclusive boundaries. A note with
 only properties has no compact widget. The full-reveal mutant's SAT
 example is an abstract interval, not an executed parser fixture.
 
-The generated selection queries compare the real index with an independent
+The retired generated selection queries compared the real index with an independent
 linear overlap rule. They cover empty and multiple selections, shared
 endpoints, nested ranges, and long outer intervals. The solver records and
 source binding remain in workspace
 `tmp/goal-next-20261214/selection-proof-current/`. Finite tests and these
 models do not prove every editing schedule or every implicit invariant.
 
-The real EditorView properties add 32 finite transaction traces. They
-compare cached membership with the linear rule and cached decorations
-with a fresh build. They check document edits, mapped and pending blocks,
+The retired EditorView properties added 32 finite transaction traces. They
+compared cached membership with the linear rule and cached decorations
+with a fresh build. They checked document edits, mapped and pending blocks,
 server responses, parser updates, modes, multiple selections, and frozen
-composition state. A long-note check completes parsing and waits for the
-plugin update. Fixed DOM checks retain properties, emphasis, table
+composition state. A long-note check completed parsing and waited for the
+plugin update. Fixed DOM checks retained properties, emphasis, table
 content, and widget identity. Composition effects in these checks do not
 exercise an operating system input method.
+
+## Source formatting and native preview ranges
+
+These rules apply to CodeMirror source commands and Rust preview ranges.
+They do not specify Vditor DOM formatting.
 
 New code blocks apply to complete selected lines. A selection ending at
 the next line's start excludes that line. The fence is longer than any
@@ -1285,8 +1329,8 @@ editing. These finite checks use the real Rust preview renderer.
 ## Historical direct table editing
 
 The following rules describe CodeMirror table decorations. Vditor tables
-use a different editable DOM and conversion path. The direct module tests
-remain evidence for the former path only.
+use a different editable DOM and conversion path. The retired direct
+module tests remain archived evidence for the former path only.
 
 Ordinary top-level rectangular tables use the root CodeMirror document.
 Line decorations retain rows. Outer mark decorations retain columns when
@@ -1318,15 +1362,15 @@ code can still be a delimiter. Escaped pipes retain server rendering.
 EditorState normalizes CRLF input to LF. Its positions count UTF-16 units.
 Raw CRLF offsets and Unicode scalar counts are not valid substitutes.
 
-The [generated table checks](../../tests/live-table.property.test.ts)
-build 36 finite tables and record source positions as each input is
+The retired generated table checks
+built 36 finite tables and recorded source positions as each input was
 written. Their expected positions do not come from the production parser.
-The domain includes explicit empty slots, ASCII padding, explicit links,
+The domain included explicit empty slots, ASCII padding, explicit links,
 inline code, strong text, combining characters, emoji, Chinese, and CRLF
-input. The checks exercise exact edits, undo and redo, mode changes,
+input. The checks exercised exact edits, undo and redo, mode changes,
 preview responses, cell navigation, row insertion, and column geometry.
-Separate fixed fixtures retain complex-table fallback and its server
-preview. Separate application cases check rendered Wiki links, images,
+Separate fixed fixtures checked complex-table fallback and its server
+preview. Separate application cases checked rendered Wiki links, images,
 math, and CJK emphasis before opening the source and saving an exact edit.
 
 Each root child must include its visible vertical space in its measured
@@ -1345,11 +1389,11 @@ construction and map each set during synthetic composition. These are
 finite checks. They do not prove every Markdown table, all editing
 schedules, or a native Windows input method.
 
-Current increment records remain in workspace
-`tmp/live-table-20261215/`. The interval model correspondence review finds
-the selection and syntax functions unchanged. Its source binding includes
-the new runtime, but its formulas do not model native tables or layout.
-Browser geometry and finite editor traces check those separate boundaries.
+Historical records remain in workspace `tmp/live-table-20261215/`.
+At that snapshot, the interval models used a source fingerprint for the
+former runtime. Those models and their binding are now retired.
+They did not model native tables or layout. Browser geometry and finite
+editor traces checked those separate boundaries.
 
 ## Editor startup handoff
 
@@ -1393,8 +1437,9 @@ These checks do not prove every browser input schedule. Records remain in worksp
 
 ## Historical reuse of live presentation analysis
 
-This cache belongs to `src/live-markdown.ts`. Its tests and solver source
-binding do not establish reuse or typing latency in Vditor.
+This cache and its direct tests are retired with the unused CodeMirror
+live module. Their archived results do not establish reuse or typing
+latency in Vditor.
 
 The live editor can reuse analysis for an unchanged top-level syntax block.
 It requires the same underlying Tree in the current complete parse.
@@ -1415,20 +1460,20 @@ A shifted or rebuilt table rebuilds the layout.
 Server preview data, selection visibility, drafts, history,
 and saving keep their existing paths.
 
-The [presentation properties](../../tests/live-presentation.property.test.ts)
-compare cached results with full analysis after finite generated edits.
-They compare inline ranges, reveal intervals, widgets, table data,
+The retired presentation properties
+compared cached results with full analysis after finite generated edits.
+They compared inline ranges, reveal intervals, widgets, table data,
 static table layout, and all three displayed decoration sets.
-The cases include fences, list and quote context, frontmatter, Setext
+The cases included fences, list and quote context, frontmatter, Setext
 headings, duplicate blocks, indentation, link boundaries, table widths,
 rich tables, paragraph merges, references, and Unicode text.
-They also check disjoint changes, undo, redo, composition, parser progress,
-and mode changes. Separate checks require actual reuse and known DOM output.
+They also checked disjoint changes, undo, redo, composition, parser progress,
+and mode changes. Separate checks required actual reuse and known DOM output.
 
-The existing interval and frontmatter formulas remain unchanged.
-Their source binding includes this runtime. They do not prove block
+The former interval and frontmatter formulas are also retired.
+Their archived results do not prove block
 partitioning, parser identity, text-gap correspondence, offset mapping,
-or cache invalidation. The new properties are finite browser checks.
+or cache invalidation. The retired properties were finite browser checks.
 They do not prove arbitrary Markdown or native Windows input methods.
 Records remain in workspace `tmp/typing-latency-20261215/`.
 

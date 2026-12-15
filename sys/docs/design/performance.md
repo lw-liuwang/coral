@@ -1476,11 +1476,12 @@ bytes and modification times remain fixed during the series and audit.
 Records remain in workspace tmp/query-route-screen-20261214/measurement/.
 This comparison supplies no new 100x or whole-application speed result.
 
-## Live editor selection index
+## Historical live editor selection index
 
-The live editor now indexes source reveal intervals. A balanced interval
-tree skips subtrees that cannot intersect a selection. Text, parser, and
-server block changes rebuild the index. Cursor changes can reuse it.
+The former CodeMirror live editor indexed source reveal intervals.
+A balanced interval tree skipped subtrees that could not intersect a
+selection. Text, parser, and server block changes rebuilt the index.
+Cursor changes could reuse it. This module is now retired.
 
 One fixed Chromium A/B/B/A comparison uses 30, 300, and 3000 generated
 sections. Both versions use the same CodeMirror EditorView, complete
@@ -1555,3 +1556,33 @@ production notes, or arbitrary tail latency. They do not establish a
 100-fold or whole-application speedup. The four broad goals remain open.
 The frozen method, all samples, and source records remain in workspace
 `tmp/vditor-input-next/`.
+
+## Retire the unused CodeMirror live editor
+
+The Vditor application no longer imports the old live decoration module.
+This step removes its 617 runtime lines and 30 CSS lines. It keeps the
+five CodeMirror startup fallback rules. Source editing and shared history
+still use CodeMirror.
+
+Four retired direct test files contain 1,207 lines. Their interval index,
+decoration cache, and table layout assertions describe the former editor.
+The application browser file adds 129 lines for 12 generated Vditor table
+cases. These check real selection, edits, undo, redo, and a subset of draft
+and save flows. They do not migrate every old input domain.
+The solver removes 197 net lines for the retired selection models and
+source binding. The remaining 33 UNSAT and 14 SAT results match their
+expected outcomes. They do not prove the Vditor editor.
+
+Fresh discovery with the existing authored-source rules counts 161 files
+and 48,782 physical lines, including 1,504 blank lines. The local baseline
+had 166 files and 50,704 lines. Runtime and CSS remove 647 lines; retired
+tests remove 1,207; proof support removes 197 net lines; new browser cases
+add 129. The net reduction is 1,922 lines, or about 3.79 percent of this
+baseline. Vendor, generated assets, and documents stay outside this count.
+This result does not meet the half-codebase target.
+
+Only `coral.css` differs among the 111 rebuilt assets when compared with
+the local baseline. The JavaScript assets are unchanged. No new latency
+measurement was made. This retirement does not establish a speed gain.
+Source inventories, failed fixtures, checks, and proof records remain in
+workspace `tmp/vditor-retirement-20261215/`. The four broad goals remain open.

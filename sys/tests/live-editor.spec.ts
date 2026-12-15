@@ -614,6 +614,135 @@ test('CJK punctuation emphasis and emoji keep the rendered source and table cell
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
 });
 
+const generatedTableAtoms = [
+  { kind: 'empty', source: '', text: '' },
+  { kind: 'spaces', source: 'alpha beta', text: 'alpha beta' },
+  { kind: 'Chinese', source: '中文内容', text: '中文内容' },
+  { kind: 'emoji', source: '👩‍💻🙂', text: '👩‍💻🙂' },
+  { kind: 'combining', source: 'e\u0301', text: 'e\u0301' },
+  { kind: 'inline companion', source: 'Plain companion', text: 'Plain companion' },
+] as const;
+
+for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.entries()) {
+  test(`generated Vditor table with ${columns} columns and ${atom.kind} keeps cell edits, history and stored text`, async ({ page, applicationUrl }) => {
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const index = (columns - 2) * generatedTableAtoms.length + seed;
+    const targetColumn = seed % columns;
+    const secondColumn = (targetColumn + 1) % columns;
+    const headers = Array.from({ length: columns }, (_, column) => 'Head ' + column);
+    const rows = [
+      Array.from({ length: columns }, (_, column) => ({ source: `Keep ${index}-${column}`, text: `Keep ${index}-${column}` })),
+      Array.from({ length: columns }, (_, column) => ({ source: `Anchor ${index}-${column} 中文🙂e\u0301`, text: `Anchor ${index}-${column} 中文🙂e\u0301` })),
+    ];
+    rows[0][targetColumn] = atom;
+    rows[0][secondColumn] = { source: '**Bold 中文🙂** and `code`', text: 'Bold 中文🙂 and code' };
+    const padding = ['', ' ', '\t'][seed % 3];
+    const sourceTable = [headers, headers.map(() => '---'), ...rows.map(row => row.map(cell => cell.source))]
+      .map((row, rowIndex) => {
+        const spacing = rowIndex === 1 ? ' ' : padding;
+        return '|' + row.map(cell => spacing + cell + spacing).join('|') + '|';
+      }).join('\n');
+    const tableSource = (values: string[][]) => [headers, headers.map(() => '-'), ...values]
+      .map(row => '|' + row.join('|') + '|').join('\n');
+    const source = `---\nfixture: "generated table ${index}"\n---\nBefore table ${index} e\u0301\n\n`
+      + sourceTable + `\n\nAfter table ${index} 中文🙂`;
+    const { uri, original } = await openEditor(page, applicationUrl, source);
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    const table = liveEditor(page).locator('table');
+    const bodyRows = table.locator('tbody tr');
+    const expectCells = async (values: string[][]) => {
+      await expect(table).toBeVisible();
+      await expect(table.locator('tr')).toHaveCount(values.length + 1);
+      await expect.poll(() => table.locator('th, td').evaluateAll(cells => cells.map(cell => {
+        const clone = cell.cloneNode(true) as Element;
+        clone.querySelectorAll('.vditor-ir__marker').forEach(marker => marker.remove());
+        const text = clone.textContent;
+        return text === ' ' ? '' : text;
+      }))).toEqual([...headers, ...values.flat()]);
+      await expect(table.locator('strong')).toHaveText('Bold 中文🙂');
+      await expect(table.locator('code')).toHaveText('code');
+    };
+    const selectCell = async (row: number, column: number, text: string) => {
+      await bodyRows.nth(row).locator('td').nth(column).click();
+      await editor.press('Home');
+      if (text) await editor.press('Shift+End');
+      expect(await page.evaluate(() => {
+        const selection = getSelection()!;
+        const node = selection.focusNode;
+        const element = node instanceof Element ? node : node?.parentElement;
+        const cell = element?.closest<HTMLTableCellElement>('td,th');
+        return { text: selection.toString(), collapsed: selection.isCollapsed, row: (cell?.parentElement as HTMLTableRowElement)?.rowIndex, column: cell?.cellIndex };
+      })).toEqual({ text, collapsed: text.length === 0, row: row + 1, column });
+    };
+    const initialText = rows.map(row => row.map(cell => cell.text));
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await expect(page.locator('#editor')).toHaveValue(original);
+    expect(original).toContain(sourceTable);
+    await expectCells(initialText);
+    await selectCell(0, targetColumn, atom.text);
+    await expect(page.locator('#editor')).toHaveValue(original);
+    const replacement = `替换${index}😀`;
+    await page.keyboard.insertText(replacement);
+    const firstRows = rows.map(row => row.map(cell => cell.source));
+    firstRows[0][targetColumn] = replacement;
+    const first = await expectEditedMarkdown(page, original.replace(sourceTable, tableSource(firstRows)));
+    const firstText = initialText.map(row => [...row]);
+    firstText[0][targetColumn] = replacement;
+    await expectCells(firstText);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await expectCells(initialText);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(first);
+    await expectCells(firstText);
+    await selectCell(1, secondColumn, initialText[1][secondColumn]);
+    await expect(page.locator('#editor')).toHaveValue(first);
+    const secondReplacement = `Second ${index} 中文`;
+    await page.keyboard.insertText(secondReplacement);
+    const secondRows = firstRows.map(row => [...row]);
+    secondRows[1][secondColumn] = secondReplacement;
+    const second = await expectEditedMarkdown(page, original.replace(sourceTable, tableSource(secondRows)));
+    const secondText = firstText.map(row => [...row]);
+    secondText[1][secondColumn] = secondReplacement;
+    await expectCells(secondText);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(first);
+    await expectCells(firstText);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(second);
+    await expectCells(secondText);
+    if (index % 4 === 0) {
+      await selectCell(1, columns - 1, secondText[1][columns - 1]);
+      await editor.press('Tab');
+      const emptyRow = headers.map(() => '');
+      const added = await expectEditedMarkdown(page, original.replace(sourceTable, tableSource([...secondRows, emptyRow])));
+      await expectCells([...secondText, emptyRow]);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect(page.locator('#editor')).toHaveValue(second);
+      await expectCells(secondText);
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect(page.locator('#editor')).toHaveValue(added);
+      await expectCells([...secondText, emptyRow]);
+      await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+      page.once('dialog', dialog => dialog.accept());
+      await page.reload();
+      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+      await expect(page.locator('#editor')).toHaveValue(added);
+      await expectCells([...secondText, emptyRow]);
+      expect(await saveAndRead(page, applicationUrl, uri)).toBe(added);
+      const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+      expect(await download.body()).toEqual(Buffer.from(added, 'utf8'));
+      await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(page.locator('#editor')).toHaveValue(added);
+      await expectCells([...secondText, emptyRow]);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 test('an older preview cannot replace the current rendered block', async ({ page, applicationUrl }) => {
   await page.addInitScript(() => {
     const fetch = window.fetch;

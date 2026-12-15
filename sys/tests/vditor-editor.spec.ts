@@ -9,6 +9,15 @@ import { parser } from '@lezer/markdown';
 
 type MountedEditor = Awaited<ReturnType<typeof mountVditorEditor>>;
 
+interface OutlineSnapshot {
+  value: string;
+  headingIds: string[];
+  outlineHtml: string;
+  display: string;
+  calls: { method: string; html: string }[];
+  scrollTop: number;
+}
+
 interface BrowserDiagnostics {
   errors: string[];
   external: string[];
@@ -33,9 +42,20 @@ declare global {
     vditorPendingTimeouts(): number;
     vditorHtmlExecutions: number;
     vditorCopiedText: string[];
-    vditorLuteFixture(source: string, caret?: { selector: string; offset: number }): Promise<LuteSnapshot[]>;
+    vditorLuteFixture(source: string, caret?: { selector: string; offset: number }, initialHTML?: string): Promise<LuteSnapshot[]>;
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
+    outlineFixture: {
+      mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
+      snapshot(): OutlineSnapshot;
+      resetCalls(): void;
+      setMarkdown(markdown: string): void;
+      insertAtBodyEnd(text: string): void;
+      render(): string;
+      toggle(show: boolean): void;
+      showPreview(): void;
+      renderStatic(): { html: string; targets: string[]; ids: string[] };
+    };
   }
 }
 
@@ -66,7 +86,82 @@ test.beforeAll(async () => {
             renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
           });
         };
-        window.vditorLuteFixture = async (source, caret) => {
+
+        let outlineEngine;
+        let OutlineVditor;
+        let outlineCalls = [];
+        window.outlineFixture = {
+          async mount({ markdown, mode = 'ir', toc = false, externalToc = false, stripPreviewToc = false }) {
+            outlineEngine?.destroy();
+            const moduleUrl = '/static/vditor/index.js';
+            const { default: Vditor } = await import(moduleUrl);
+            OutlineVditor = Vditor;
+            outlineEngine = new Vditor(document.querySelector('#fixture-editor'), {
+              cdn: '/static/vditor', mode, value: markdown, height: 300,
+              cache: { enable: false }, toolbar: [], toolbarConfig: { hide: true }, icon: '',
+              preview: { delay: 0, actions: [], hljs: { enable: false },
+                markdown: { toc, autoSpace: false, fixTermTypo: false },
+                render: { media: { enable: false } },
+                parse(root) {
+                  if (stripPreviewToc) root.querySelectorAll('[data-type="toc-block"]').forEach(block => block.remove());
+                  if (!externalToc) return;
+                  let block = root.querySelector('.fixture-external-toc');
+                  if (!block) {
+                    block = document.createElement('div');
+                    block.className = 'fixture-external-toc';
+                    block.setAttribute('data-type', 'toc-block');
+                    root.append(block);
+                  }
+                } }
+            });
+            await outlineEngine.ready;
+            outlineCalls = [];
+            for (const method of ['SpinVditorIRDOM', 'SpinVditorDOM', 'HTML2VditorDOM']) {
+              const render = outlineEngine.vditor.lute[method].bind(outlineEngine.vditor.lute);
+              outlineEngine.vditor.lute[method] = (html, ...args) => {
+                if (html.startsWith('<p>[ToC]</p>')) outlineCalls.push({ method, html });
+                return render(html, ...args);
+              };
+            }
+          },
+          snapshot() {
+            const vditor = outlineEngine.vditor;
+            const preview = vditor.preview.element.style.display === 'block';
+            const content = preview ? vditor.preview.previewElement : vditor[vditor.currentMode].element;
+            return { value: outlineEngine.getValue(),
+              headingIds: Array.from(content.children).filter(item => /^H[1-6]$/.test(item.tagName)).map(item => item.id),
+              outlineHtml: vditor.outline.element.lastElementChild.innerHTML,
+              display: vditor.outline.element.style.display, calls: [...outlineCalls],
+              scrollTop: preview ? vditor.preview.element.scrollTop : content.scrollTop };
+          },
+          resetCalls() { outlineCalls = []; },
+          setMarkdown(markdown) { outlineEngine.setValue(markdown, true); },
+          insertAtBodyEnd(text) {
+            const paragraph = outlineEngine.vditor[outlineEngine.vditor.currentMode].element.querySelector('p');
+            const range = document.createRange();
+            range.selectNodeContents(paragraph);
+            range.collapse(false);
+            const selection = getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            outlineEngine.insertValue(text);
+          },
+          render() { return outlineEngine.vditor.outline.render(outlineEngine.vditor); },
+          toggle(show) { outlineEngine.vditor.outline.toggle(outlineEngine.vditor, show, false); },
+          showPreview() {
+            outlineEngine.vditor.preview.element.style.display = 'block';
+            outlineEngine.vditor.preview.render(outlineEngine.vditor);
+          },
+          renderStatic() {
+            const content = document.createElement('div');
+            content.innerHTML = '<h1 id="static-alpha">Alpha</h1><h2 id="static-beta">Beta</h2>';
+            const target = document.createElement('div');
+            const html = OutlineVditor.outlineRender(content, target);
+            return { html, targets: Array.from(target.querySelectorAll('[data-target-id]'), item => item.getAttribute('data-target-id')),
+              ids: Array.from(content.children, item => item.id) };
+          }
+        };
+        window.vditorLuteFixture = async (source, caret, initialHTML) => {
           const moduleUrl = '/static/vditor/index.js';
           const { default: Vditor } = await import(moduleUrl);
           const host = document.createElement('div');
@@ -78,7 +173,7 @@ test.beforeAll(async () => {
             await engine.ready;
             const lute = engine.vditor.lute;
             installVditorCompatibility(lute);
-            let html = lute.Md2VditorIRDOM(source);
+            let html = initialHTML ?? lute.Md2VditorIRDOM(source);
             const records = [];
             for (let transition = 0; transition < 4; transition++) {
               const template = document.createElement('template');
@@ -1134,4 +1229,203 @@ test('Tab from the final table cell adds an editable row that survives undo and 
   await page.keyboard.insertText('新行');
   await expect(editor.locator('tbody tr').last().locator('td')).toHaveText(['新行', '']);
   expect(await value(page)).toContain('新行');
+});
+
+test.describe('outline consumers', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto(origin);
+    await page.waitForFunction(() => Boolean(window.outlineFixture));
+  });
+
+  for (const mode of ['ir', 'wysiwyg'] as const) {
+    for (const heading of ['Repeated', '重复标题', 'Emoji 😀']) {
+      test(`hidden outline omits unused conversion and preserves heading IDs for ${mode} ${heading}`, async ({ page }) => {
+        const markdown = `# ${heading}\n\nBody\n\n# ${heading}\n\nTail\n\n## Final\n`;
+        await page.evaluate(options => window.outlineFixture.mount(options), { markdown, mode });
+        const initial = await page.evaluate(() => window.outlineFixture.snapshot());
+        expect(initial.headingIds).toHaveLength(3);
+        expect(new Set(initial.headingIds).size).toBe(3);
+        expect(initial.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['0', '2', '4']);
+        expect(initial.display).toBe('none');
+        const body = page.locator(`.vditor-${mode} p`).filter({ hasText: /^Body$/ });
+        await body.click();
+        await page.keyboard.press('End');
+        await page.keyboard.insertText('!');
+        await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toContain('Body!');
+        const edited = await page.evaluate(() => window.outlineFixture.snapshot());
+        expect(edited.headingIds).toEqual(initial.headingIds);
+        expect(edited.calls).toEqual([]);
+        expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+        await page.evaluate(value => window.outlineFixture.setMarkdown(value), 'Intro\n\n' + markdown);
+        const moved = await page.evaluate(() => window.outlineFixture.snapshot());
+        expect(moved.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['1', '3', '5']);
+        expect(new Set(moved.headingIds).size).toBe(3);
+        expect(moved.calls).toEqual([]);
+        expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+        expect((await page.evaluate(() => window.outlineFixture.snapshot())).headingIds).toEqual(moved.headingIds);
+      });
+    }
+  }
+
+  test('showing a hidden outline rebuilds current headings and keeps navigation', async ({ page }) => {
+    await page.evaluate(() => window.outlineFixture.mount({ markdown: '# Old\n\nBody\n\n## Old child\n' }));
+    await page.evaluate(() => window.outlineFixture.toggle(true));
+    const outline = page.locator('.vditor-outline');
+    await expect(outline).toBeVisible();
+    await expect(outline.locator('[data-target-id]')).toHaveCount(2);
+    await page.evaluate(() => window.outlineFixture.toggle(false));
+    const markdown = '# New\n\n' + 'Long body.\n\n'.repeat(30) + '## New child\n';
+    await page.evaluate(value => window.outlineFixture.setMarkdown(value), markdown);
+    expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+    await page.evaluate(() => window.outlineFixture.toggle(true));
+    await expect(outline).toContainText('New child');
+    await expect(outline).not.toContainText('Old');
+    await outline.locator('[data-target-id]').last().click();
+    await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).scrollTop).toBeGreaterThan(0);
+    expect((await page.evaluate(() => window.outlineFixture.snapshot())).value).toBe(markdown);
+  });
+
+  test('a hidden outline still updates editable ToC blocks and restores an empty ToC', async ({ page }) => {
+    const markdown = '[ToC]\n\n# First\n\n' + 'Body\n\n'.repeat(30) + '## Second\n';
+    await page.evaluate(options => window.outlineFixture.mount(options), { markdown, toc: true });
+    const toc = page.locator('.vditor-ir [data-type="toc-block"]');
+    await expect(toc.locator('[data-target-id]')).toHaveCount(2);
+    expect((await page.evaluate(() => window.outlineFixture.snapshot())).display).toBe('none');
+    await page.locator('.vditor-ir h2').click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' edited');
+    await expect(toc).toContainText('Second edited');
+    const linked = await toc.locator('[data-target-id]').evaluateAll(items => items.map(item => Boolean(document.getElementById(item.getAttribute('data-target-id')!))));
+    expect(linked).toEqual([true, true]);
+    expect((await page.evaluate(() => window.outlineFixture.snapshot())).calls.some(call => call.method === 'SpinVditorIRDOM')).toBe(true);
+    expect(await page.evaluate(() => window.outlineFixture.render())).toContain('data-target-id');
+    await page.evaluate(() => window.outlineFixture.setMarkdown('[ToC]\n\nBody\n'));
+    await page.locator('.vditor-ir p').click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText('!');
+    await expect(toc).toHaveText('[ToC]');
+    await page.evaluate(() => window.outlineFixture.setMarkdown('# Remaining\n\nBody\n'));
+    await expect(toc).toHaveCount(0);
+    await page.evaluate(() => window.outlineFixture.resetCalls());
+    expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+    expect((await page.evaluate(() => window.outlineFixture.snapshot())).calls).toEqual([]);
+  });
+
+  for (const externalToc of [false, true]) {
+    test(`preview ToC stays current ${externalToc ? 'outside' : 'inside'} the preview content root`, async ({ page }) => {
+      const markdown = (externalToc ? '' : '[ToC]\n\n') + '# Preview first\n\nBody\n\n## Preview second\n';
+      await page.evaluate(options => window.outlineFixture.mount(options), { markdown, toc: true, externalToc });
+      await page.evaluate(() => window.outlineFixture.showPreview());
+      const toc = page.locator('.vditor-preview [data-type="toc-block"]');
+      await expect(toc.locator('[data-target-id]')).toHaveCount(2);
+      await expect(toc).toContainText('Preview second');
+      const snapshot = await page.evaluate(() => window.outlineFixture.snapshot());
+      expect(snapshot.display).toBe('none');
+      expect(snapshot.calls.some(call => call.method === 'HTML2VditorDOM')).toBe(true);
+      expect(await toc.locator('[data-target-id]').evaluateAll(items => items.map(item => Boolean(document.querySelector('.vditor-preview .vditor-reset')?.querySelector('[id="' + item.getAttribute('data-target-id') + '"]'))))).toEqual([true, true]);
+      if (externalToc) {
+        await expect(page.locator('.vditor-preview .vditor-reset [data-type="toc-block"]')).toHaveCount(0);
+        await expect(page.locator('.fixture-external-toc')).toHaveCount(1);
+      }
+    });
+  }
+
+  test('live ToC remains a consumer when the preview hook removes its ToC', async ({ page }) => {
+    await page.evaluate(() => window.outlineFixture.mount({ markdown: '[ToC]\n\n# Heading\n\nBody\n', toc: true, stripPreviewToc: true }));
+    const liveToc = page.locator('.vditor-ir [data-type="toc-block"]');
+    await expect(liveToc.locator('[data-target-id]')).toHaveCount(1);
+    await page.evaluate(() => window.outlineFixture.showPreview());
+    await expect(page.locator('.vditor-preview h1')).toHaveText('Heading');
+    await expect(page.locator('.vditor-preview [data-type="toc-block"]')).toHaveCount(0);
+    await page.evaluate(() => window.outlineFixture.insertAtBodyEnd('!'));
+    await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toContain('Body!');
+    await expect(liveToc.locator('[data-target-id]')).toHaveCount(1);
+    await expect(liveToc).toContainText('Heading');
+  });
+
+  test('the standalone outline API still renders without an editor outline consumer', async ({ page }) => {
+    await page.evaluate(() => window.outlineFixture.mount({ markdown: 'Body\n' }));
+    const result = await page.evaluate(() => window.outlineFixture.renderStatic());
+    expect(result.ids).toEqual(['static-alpha', 'static-beta']);
+    expect(result.targets).toEqual(['static-alpha', 'static-beta']);
+    expect(result.html).toContain('Alpha');
+    expect(result.html).toContain('Beta');
+  });
+
+});
+
+for (const opening of ['[', '&#91;', '&#x5b;', '&lbrack;']) {
+  test(`generated Wiki opening ${opening} keeps source through repeated real Lute conversions`, async ({ page }) => {
+    await openEditor(page, 'Probe host\n');
+    const boundaries = ['', '<wbr>', '<!-- keep -->', '<span></span>', '<span><wbr></span>'];
+    const labels = ['Target', 'Target|Label', '目标|中文🙂'];
+    for (const boundary of boundaries) for (const label of labels) {
+      const html = `<p data-block="0">Before ${opening}${boundary}[${label}]] after.</p>`;
+      const expected = `Before [[${label}]] after.\n`;
+      const snapshots = await page.evaluate(html => window.vditorLuteFixture('', undefined, html), html);
+      expect(snapshots).toHaveLength(4);
+      for (const [index, snapshot] of snapshots.entries()) {
+        expect(snapshot.markdown, html).toBe(expected);
+        expect(snapshot.leakedTokens, html).toBe(false);
+        expect(snapshot.fields, html).toEqual([]);
+        if (index > 0) expect(snapshot.wiki, html).toEqual([`[[${label}]]`]);
+      }
+    }
+  });
+}
+
+test('compatibility absence checks keep CJK, code info, references and NBSP independent of Wiki syntax', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const cases = Array.from({ length: 16 }, (_, index) => ({
+    source: `Plain ${index} left\u00a0right and [ordinary link](https://example.test/${index}).\n\n`
+      + `前**（中文${index}）**后 and \`code\u00a0gap\`.\n\n`
+      + `\`\`\`lang${index} complete info 参数🙂\nx\n\`\`\`\n\n`
+      + `[Reference][ref${index}]\n\n[ref${index}]: /target${index} "Title ${index}"\n`,
+    fields: [
+      { kind: 'code-block-info', text: `lang${index} complete info 参数🙂`, carets: [] },
+      { kind: 'link-ref-defs-block', text: `[ref${index}]: /target${index} "Title ${index}"\n`, carets: [] },
+    ],
+  }));
+  for (const example of cases) {
+    const snapshots = await page.evaluate(source => window.vditorLuteFixture(source), example.source);
+    for (const snapshot of snapshots) {
+      expect(snapshot.markdown).toBe(example.source);
+      expect(snapshot.fields).toEqual(example.fields);
+      expect(snapshot.wiki).toEqual([]);
+      expect(snapshot.leakedTokens).toBe(false);
+    }
+  }
+});
+
+test('Wiki wrappers and artificial preview spans retain established Lute conversion', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const cases = [
+    { html: '<p><span data-coral-wiki=""><code class="vditor-ir__marker">[[Target|Label]]</code></span></p>',
+      expected: '[[Target|Label]]\n', wiki: ['[[Target|Label]]'] },
+    { html: '<p><span data-coral-wiki=""><code class="vditor-ir__marker">broken text</code></span></p>',
+      expected: 'broken text\n', wiki: [] },
+  ];
+  for (const example of cases) {
+    const snapshots = await page.evaluate(html => window.vditorLuteFixture('', undefined, html), example.html);
+    for (const [index, snapshot] of snapshots.entries()) {
+      expect(snapshot.markdown).toBe(example.expected);
+      expect(snapshot.leakedTokens).toBe(false);
+      if (index > 0) expect(snapshot.wiki).toEqual(example.wiki);
+    }
+  }
+  const preview = (content: string) => `<p>Before [<span class="vditor-ir__preview">${content}</span>[Target]] after.</p>`;
+  const [first, second] = await page.evaluate(async ({ first, second }) => [
+    await window.vditorLuteFixture('', undefined, first),
+    await window.vditorLuteFixture('', undefined, second),
+  ], { first: preview('unrelated preview A'), second: preview('<wbr><!-- note -->different preview B') });
+  for (const [snapshots, expected] of [
+    [first, 'Before [unrelated preview A[Target]] after.\n'],
+    [second, 'Before [ note different preview B[Target]] after.\n'],
+  ] as const) {
+    for (const snapshot of snapshots) {
+      expect(snapshot.markdown).toBe(expected);
+      expect(snapshot.wiki).toEqual([]);
+      expect(snapshot.leakedTokens).toBe(false);
+    }
+  }
 });

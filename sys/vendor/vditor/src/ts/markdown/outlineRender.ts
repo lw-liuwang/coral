@@ -1,7 +1,7 @@
 import {hasClosestByHeadings} from "../util/hasClosestByHeadings";
 import {mathRender} from "./mathRender";
 
-export const outlineRender = (contentElement: HTMLElement, targetElement: Element, vditor?: IVditor) => {
+export const outlineRender = (contentElement: HTMLElement, targetElement: Element, vditor?: IVditor, renderOutline = true) => {
     let tocHTML = "";
     const ids: string[] = [];
     Array.from(contentElement.children).forEach((item: HTMLElement, index: number) => {
@@ -10,10 +10,15 @@ export const outlineRender = (contentElement: HTMLElement, targetElement: Elemen
                 const lastIndex = item.id.lastIndexOf("_");
                 item.id = item.id.substring(0, lastIndex === -1 ? undefined : lastIndex) + "_" + index;
             }
-            ids.push(item.id);
-            tocHTML += item.outerHTML.replace("<wbr>", "");
+            if (renderOutline) {
+                ids.push(item.id);
+                tocHTML += item.outerHTML.replace("<wbr>", "");
+            }
         }
     });
+    if (!renderOutline) {
+        return "";
+    }
     if (tocHTML === "") {
         targetElement.innerHTML = "";
         return "";

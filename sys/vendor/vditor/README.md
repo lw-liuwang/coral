@@ -62,6 +62,12 @@ It retains emphasis next to Chinese text and punctuation.
 Browser tests cover these conversions and continuous input.
 The full application checks are separate from the source-fork fixture.
 
+Heading IDs still update when the outline is hidden.
+When neither the outline nor a ToC block needs the heading list,
+the editor skips its HTML conversion and hidden outline DOM update.
+Showing the outline rebuilds it from the current headings.
+The standalone `Vditor.outlineRender` API still builds the full outline.
+
 `LICENSE` contains the Vditor MIT license.
 `LUTE_THIRD_PARTY_NOTICES.txt` contains the Lute and runtime notices.
 Lute is JavaScript compiled from Go.

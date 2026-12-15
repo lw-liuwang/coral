@@ -111,6 +111,7 @@ function encodeDOMEmphasis(root: DocumentFragment, namespace: string, preserved:
   for (const element of Array.from(root.querySelectorAll(wikiContainers))) {
     if (element.closest(protectedDOM)) continue;
     const spans = emphasisPunctuation(readField(element).text);
+    if (!spans.length) continue;
     let offset = 0;
     for (const node of textNodes(element)) {
       const start = offset;
@@ -232,14 +233,17 @@ function encodeDOMWikis(root: DocumentFragment, namespace: string, preserved: Ma
   }
   for (const cell of Array.from(root.querySelectorAll(wikiContainers))) {
     if (cell.closest(protectedDOM)) continue;
+    if (!cell.textContent?.includes('[[') && !cell.querySelector('.vditor-ir__preview')) continue;
     const field = readField(cell);
+    const spans = findWikis(field.text);
+    if (!spans.length) continue;
     let offset = 0;
     const segments = textNodes(cell).map(node => {
       const from = offset;
       offset += node.data.length;
       return { node, from, to: offset };
     });
-    for (const span of findWikis(field.text).reverse()) {
+    for (const span of spans.reverse()) {
       const start = segments.find(segment => span.from >= segment.from && span.from < segment.to);
       const end = segments.find(segment => span.to > segment.from && span.to <= segment.to);
       if (!start || !end) continue;

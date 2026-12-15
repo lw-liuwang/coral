@@ -1510,3 +1510,51 @@ about expansion on the supplied tree. It does not prove the parser, format
 rendering, or the whole editor. It also does not establish an input latency
 gain. Diagnostic and verification records remain in workspace
 `tmp/editor-format-20261215/`.
+
+## Unused Vditor outline work
+
+A hidden outline does not imply that its render call has no effect.
+The call also updates heading IDs. A ToC block uses its returned HTML.
+Skipping the complete call would leave heading targets out of date.
+The fork keeps the original ID update for each top-level heading.
+The suffix uses that child's index among all children, including paragraphs.
+It skips heading HTML conversion only when there is no outline or ToC consumer.
+The preview consumer search includes the complete preview element because
+the preview parse hook can add a ToC outside its content root.
+The current editor is also a consumer while preview is visible.
+Its input path can still update an editable ToC after a preview hook
+removes the preview's ToC. A real input test reproduces this counterexample.
+Showing the outline builds its current content before it can be used.
+The standalone outline API still takes the complete render path by default.
+
+The source-fork browser tests check repeated, Chinese, and emoji headings
+in both editable DOM modes. They also check child-index changes,
+outline reopening, navigation, ToC updates, and the standalone API.
+These finite cases and the source argument do not prove all Vditor behavior.
+They do not establish that existing ToC clicks or outline folding work
+under every host policy.
+
+## Vditor compatibility scans with no matching fields
+
+The DOM Wiki encoder must process existing Wiki wrappers before it tests
+ordinary containers. Invalid wrappers still need to become plain content.
+In a container with no preview descendant, `readField` collects the same
+text as `textContent`. Both omit WBR markers and comments from that text.
+If this text has no `[[`, the Wiki finder returns no spans.
+The later text-node scan and replacement loop would then make no change.
+The same reasoning permits the emphasis encoder to skip its text-node
+scan after its punctuation finder returns no spans.
+
+This argument does not permit a test on the raw HTML string.
+`[<wbr>[Target]]` and encoded brackets are counterexamples to that test.
+It also does not permit the same text shortcut with preview descendants.
+`readField` omits their text, but `textContent` includes it.
+Preview text can separate brackets that are adjacent in the editable field.
+Those containers keep the original complete check.
+This local text rule does not specify Lute's complete export behavior.
+Artificial preview spans can export their text. Fixed old-version examples
+disprove a test assumption that any such span is omitted from Markdown.
+Code, reference, pipe, break, and source encoding steps keep their paths.
+The source-fork tests use the real DOM codec and Lute for finite generated
+encodings and repeated conversions. This is a conditional source argument,
+not a formal proof of DOM semantics, the parser, or the whole codec.

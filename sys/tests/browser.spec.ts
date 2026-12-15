@@ -3048,6 +3048,7 @@ test('bilingual English originals can add Chinese and restore language choices w
   await expect(page.locator('input[name="language"]')).toHaveValue('zh');
   await expect(page.locator('[data-target-language]')).toHaveText('新增中文版');
   await page.getByRole('textbox', { name: '标题', exact: true }).fill('中文版本');
+  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
   await page.getByRole('textbox', { name: '新版本正文', exact: true }).fill('# 中文版本\n\n这篇笔记对应同一份英文原文。');
   await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
   page.once('dialog', dialog => dialog.accept());

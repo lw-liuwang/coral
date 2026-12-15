@@ -1507,3 +1507,51 @@ not establish a whole-application speedup or a 100-fold result.
 The method, all samples, source hashes, and paired outputs remain in
 workspace `tmp/goal-next-20261214/selection-benchmark/`. The unchanged-source
 execution record is in `selection-benchmark-run/` beside that directory.
+
+## Vditor input scans
+
+The fork skips unused outline conversion but keeps heading ID updates.
+It also skips Wiki and emphasis text-node scans when there are no matches.
+It keeps the complete DOM parse and Lute conversion.
+
+One fixed Linux Chromium A/B/B/A series compares this change with local
+commit `771b68f`. Each version runs twice. Each run uses plain text,
+inline formatting, and tables, with 100 or 1600 sections.
+Each section has one heading.
+Each case has five warm insertion/Backspace pairs and 30 measured pairs.
+The statistics pool 60 measured samples per version, case, and operation.
+They use the conventional median and nearest-rank p95. Profiling is off.
+
+The following medians measure trusted keydown to the first complete
+canonical Markdown update. Times are in milliseconds.
+
+| 1600-section note | Old insert | New insert | Old Backspace | New Backspace |
+| --- | ---: | ---: | ---: | ---: |
+| Plain text | 344.35 | 199.70 | 349.35 | 204.35 |
+| Inline formatting | 804.65 | 685.95 | 862.20 | 702.00 |
+| Tables | 616.70 | 395.70 | 636.80 | 393.65 |
+
+All six long-note medians meet the fixed 10 percent improvement gate.
+All short and long controls meet the fixed ceiling: candidate median
+and p95 must not exceed baseline times 1.10 plus 2 ms, for both canonical
+update and the next animation frame callback.
+The formatted note's insertion p95 still rises from 1016.8 to 1047.4 ms.
+Its next-frame p95 rises from 1030.0 to 1069.5 ms.
+Passing the ceiling does not mean that every tail improves.
+The formatted note still has a clear input delay.
+
+Every sample uses a trusted key, retains the expected tail, and has a
+stable complete output hash for its operation. Every Backspace returns
+the exact original source. Complete operation hashes match across versions.
+An insertion can normalize Markdown formatting beyond the typed character.
+This workload is not a one-byte update. Each version's executable and
+embedded assets stay fixed. Workspace sources and dependencies stay fixed
+within each phase. A2 uses candidate workspace files with the frozen
+baseline executable and embedded assets.
+
+The animation frame callback does not prove physical paint.
+These finite headless Linux samples do not measure native Windows IME,
+production notes, or arbitrary tail latency. They do not establish a
+100-fold or whole-application speedup. The four broad goals remain open.
+The frozen method, all samples, and source records remain in workspace
+`tmp/vditor-input-next/`.

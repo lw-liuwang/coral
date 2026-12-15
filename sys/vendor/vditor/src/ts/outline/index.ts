@@ -14,14 +14,14 @@ export class Outline {
     }
 
     public render(vditor: IVditor) {
-        let html = "";
-        if (vditor.preview.element.style.display === "block") {
-            html = outlineRender(vditor.preview.previewElement,
-                this.element.lastElementChild, vditor);
-        } else {
-            html = outlineRender(vditor[vditor.currentMode].element, this.element.lastElementChild, vditor);
-        }
-        return html;
+        const preview = vditor.preview.element.style.display === "block";
+        const editorElement = vditor[vditor.currentMode].element;
+        const contentElement = preview ? vditor.preview.previewElement : editorElement;
+        const tocContainer = preview ? vditor.preview.element : contentElement;
+        const renderOutline = this.element.style.display === "block" ||
+            tocContainer.querySelector('[data-type="toc-block"]') !== null ||
+            preview && editorElement.querySelector('[data-type="toc-block"]') !== null;
+        return outlineRender(contentElement, this.element.lastElementChild, vditor, renderOutline);
     }
 
     public toggle(vditor: IVditor, show = true, focus = true) {

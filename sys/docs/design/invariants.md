@@ -272,7 +272,13 @@ python -m venv ..\output\coral-proof-env
 ..\output\coral-proof-env\Scripts\python.exe verification\prove_invariants.py --output ..\output\coral-proof
 ```
 
-[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **50 UNSAT results and 19 SAT counterexamples**:
+[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **50 UNSAT results and 19 SAT counterexamples**.
+
+The live selection queries retain the former `src/live-markdown.ts`
+interval models and source fingerprint. That module is not part of the
+current application live editor path. These queries do not model Vditor,
+Lute conversions, `liveSnapshotHistory`, browser DOM selections, or IME
+events. A successful solver run cannot establish those properties.
 
 | Queries | Expected result | Meaning and assumptions |
 | --- | --- | --- |
@@ -1090,7 +1096,56 @@ error and unchanged-disk checks. The original independent heading check
 remains. These finite cases allow removal of one duplicate model. They
 do not prove all Markdown forms, crash schedules, or every invariant.
 
-## Live Markdown source and presentation
+## Live editor source and history
+
+The application uses Vditor IR mode for live editing. CodeMirror provides
+source editing and the shared Markdown document. Saves, drafts, counts,
+and dirty-state checks read that document. Vditor converts its editable
+DOM to Markdown through the host adapter and compatibility codec. The
+adapter retains the original source when its converted value still
+matches the baseline. It keeps frontmatter outside the editable body.
+
+Live input updates the CodeMirror document and its `liveSnapshot` in one
+transaction. A snapshot contains IR HTML, source conversion context, and
+optional DOM selection endpoints. Each endpoint uses a child-node path
+and a node offset. The application disables Vditor's native undo history.
+CodeMirror history and `liveSnapshotHistory` provide undo and redo across
+source and live edits. Inverse history effects store HTML changes and
+selection context. Selection and preview updates can replace the current
+snapshot without adding an undo step.
+
+A mode change flushes pending live input and separates history groups.
+When a source change has no matching live snapshot, the adapter rebuilds
+the live DOM from Markdown. There is no general mapping between source
+offsets and DOM selection endpoints. Exact caret transfer between modes
+is not an established invariant.
+
+The [history properties](../../tests/editor-history.property.test.ts)
+exercise the real CodeMirror state and history extension. Generated traces
+compare source and live edits, selections, branches, undo, and redo with
+an independent history stack. Fixed cases check ordered effects, grouped
+Unicode input, source/live transitions, carriage returns, preview changes
+that do not enter history, and the size of stored HTML changes. The
+Markdown-change property checks exact source results for short Unicode
+inputs. These are finite executable checks. Their snapshots contain
+constructed HTML strings, not browser DOM trees.
+
+The [Vditor browser fixtures](../../tests/vditor-editor.spec.ts) exercise
+the source fork and host adapter. The
+[application editor cases](../../tests/live-editor.spec.ts) exercise the
+mounted editor, source mode, history, drafts, and saving. These fixed
+browser scenarios do not prove all DOM paths, Markdown conversions,
+browser schedules, or native Windows IME behavior. The current solver has
+no model for the new history extension or Vditor. No formal proof of this
+editor is supplied.
+
+## Historical live Markdown source and presentation
+
+This section records the former CodeMirror decoration editor. It remains
+in `src/live-markdown.ts` and its direct tests, but the application no
+longer mounts it for live editing. The server preview API still exists.
+The former widget, cell-editing, and composition rules below do not
+describe the Vditor DOM.
 
 `EditorState.doc` is the only Markdown source for saves, drafts, counts,
 and version checks. The live, source, split, and preview modes share that
@@ -1157,7 +1212,10 @@ and finite tests are not a formal proof. They do not verify a real Windows
 Chinese IME, every editing schedule, or every historical bug. Complex
 blocks use source editing in the main CodeMirror document.
 
-## Live editor selection intervals
+## Historical live editor selection intervals
+
+The index and solver models below belong to the former decoration editor.
+They do not describe Vditor selections or `liveSnapshotHistory`.
 
 Reveal ranges and selections use closed overlap. A cursor at either end
 must reveal that item. Item IDs and server block IDs have separate ranges.
@@ -1224,7 +1282,11 @@ must replace only those original bytes through its UTF-16 range. A
 prepared Wiki alias that crosses cells must retain whole-table source
 editing. These finite checks use the real Rust preview renderer.
 
-## Direct table editing
+## Historical direct table editing
+
+The following rules describe CodeMirror table decorations. Vditor tables
+use a different editable DOM and conversion path. The direct module tests
+remain evidence for the former path only.
 
 Ordinary top-level rectangular tables use the root CodeMirror document.
 Line decorations retain rows. Outer mark decorations retain columns when
@@ -1291,6 +1353,9 @@ Browser geometry and finite editor traces check those separate boundaries.
 
 ## Editor startup handoff
 
+The following selection rules cover the textarea-to-CodeMirror handoff.
+They do not establish a mapping to the Vditor DOM selection.
+
 The native textarea stays editable while the editor module loads. Its
 current value becomes the root document. Its default value remains the
 saved baseline. Text that differs from the saved baseline stays dirty and
@@ -1326,7 +1391,10 @@ These checks do not prove every browser input schedule. Records remain in worksp
 `tmp/editor-handoff-20261215/`.
 
 
-## Reuse of live presentation analysis
+## Historical reuse of live presentation analysis
+
+This cache belongs to `src/live-markdown.ts`. Its tests and solver source
+binding do not establish reuse or typing latency in Vditor.
 
 The live editor can reuse analysis for an unchanged top-level syntax block.
 It requires the same underlying Tree in the current complete parse.
@@ -1366,6 +1434,9 @@ Records remain in workspace `tmp/typing-latency-20261215/`.
 
 ## Mixed-parser fragment reuse
 
+CodeMirror still uses this parser for source editing. This result does
+not establish Vditor parsing behavior or live input latency.
+
 The editor parses YAML properties and Markdown through one mixed parser.
 When its structural cursor searches for reusable fragments, the cursor must
 retain the host node of each mounted tree. Entering the mounted tree can
@@ -1394,6 +1465,9 @@ cursor or its mounts. Records remain in workspace
 `tmp/parser-fragments-20261215/`.
 
 ## Existing format markers and selection expansion
+
+The following argument applies to the CodeMirror source commands.
+Vditor live formatting uses its own DOM commands and compatibility codec.
 
 For a complete inline content or construct selection, a format command
 must use the markers in the parsed node. The source can use `__` or `_`,

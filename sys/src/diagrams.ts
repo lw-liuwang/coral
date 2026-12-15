@@ -1,6 +1,6 @@
 import { reveal } from './motion.js';
 
-const frames = new WeakMap<Window, { frame: HTMLIFrameElement; animate: boolean }>();
+const frames = new WeakMap<Window, { frame: HTMLIFrameElement; animate: boolean; resize?: (frame: HTMLIFrameElement, height: number) => void }>();
 
 window.addEventListener('message', event => {
   const state = event.source && frames.get(event.source as Window);
@@ -19,14 +19,16 @@ window.addEventListener('message', event => {
     if (state.animate) reveal(message);
   } else if (Number.isFinite(event.data.height) && event.data.height > 0) {
     const first = block.dataset.mermaidState !== 'rendered';
-    frame.style.height = Math.min(50000, Math.ceil(event.data.height)) + 'px';
+    const height = Math.min(50000, Math.ceil(event.data.height));
+    if (state.resize) state.resize(frame, height);
+    else frame.style.height = height + 'px';
     block.dataset.mermaidState = 'rendered';
     block.querySelector('.diagram-status')?.remove();
     if (first && state.animate) reveal(frame, 'content');
   }
 });
 
-export function renderDiagrams(root: ParentNode = document) {
+export function renderDiagrams(root: ParentNode = document, resize?: (frame: HTMLIFrameElement, height: number) => void) {
   root.querySelectorAll<HTMLElement>('[data-mermaid]:not([data-mermaid-state])').forEach(block => {
     const source = block.querySelector('code')?.textContent ?? '';
     block.dataset.mermaidState = 'loading';
@@ -41,7 +43,7 @@ export function renderDiagrams(root: ParentNode = document) {
     frame.src = '/static/mermaid.html';
     frame.addEventListener('load', () => {
       if (!frame.contentWindow) return;
-      frames.set(frame.contentWindow, { frame, animate: root === document });
+      frames.set(frame.contentWindow, { frame, animate: root === document, resize });
       frame.contentWindow.postMessage({ type: 'coral-mermaid-render', source }, '*');
     }, { once: true });
     block.prepend(frame);

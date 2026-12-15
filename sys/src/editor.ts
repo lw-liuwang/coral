@@ -1,4 +1,4 @@
-import { EditorState, EditorSelection, type ChangeSet } from '@codemirror/state';
+import { EditorState, EditorSelection, Transaction, type ChangeSet } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
@@ -13,7 +13,8 @@ import { classHighlighter } from '@lezer/highlight';
 import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { changedCharacterCount } from './editor-count.js';
-import { liveMarkdown, setLiveBlocks, setLiveMode } from './live-markdown.js';
+import { mountVditorEditor } from './vditor-editor.js';
+import { liveSnapshot, liveSnapshotHistory, markdownChange, setLiveSnapshot } from './editor-history.js';
 
 export function mountEditor(preserveSelection = false) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -51,6 +52,10 @@ export function mountEditor(preserveSelection = false) {
   let previewHtml: string | undefined;
   let previewError: string | undefined;
   let paintedHtml: string | undefined;
+  let liveEditor: Awaited<ReturnType<typeof mountVditorEditor>> | undefined;
+  let receivingLiveInput = false;
+  let sourceTouched = preserveSelection;
+  let livePreviewLanguage = language?.value;
   const snapshot = (): Draft => ({ content: textarea.value, title: title?.value ?? '', directory: directory?.value ?? '', version: version?.value ?? '', updated: Date.now(), language: language?.value, sourceLanguage: sourceLanguage?.value });
   const fingerprint = draftFingerprint;
   const defaultLanguage = (field: HTMLInputElement | HTMLSelectElement | null) => field instanceof HTMLSelectElement
@@ -133,8 +138,10 @@ export function mountEditor(preserveSelection = false) {
   } catch { /* Storage can be disabled by the browser. */ }
   updateNotice();
 
+  const previewVisible = () => ['split', 'preview'].includes(surface!.dataset.mode ?? '');
+
   function paintPreview() {
-    if (!['split', 'preview'].includes(surface!.dataset.mode ?? '')) {
+    if (!previewVisible()) {
       stopMath(preview!); stopHtmlBlocks(preview!);
       preview!.replaceChildren();
       paintedHtml = undefined;
@@ -156,6 +163,7 @@ export function mountEditor(preserveSelection = false) {
 
   async function render() {
     controller?.abort();
+    if (!previewVisible()) return;
     const request = new AbortController();
     controller = request;
     const source = textarea.value;
@@ -166,14 +174,13 @@ export function mountEditor(preserveSelection = false) {
       const data = await response.json();
       if (request.signal.aborted || textarea.value !== source || language?.value !== previewLanguage) return;
       if (response.ok) {
-        setLiveBlocks(view, Array.isArray(data.live_blocks) ? data.live_blocks : []);
         previewHtml = data.html;
         previewError = undefined;
       }
-      else { setLiveBlocks(view, []); previewError = data.error ?? '预览暂不可用'; }
+      else { previewError = data.error ?? '预览暂不可用'; }
       paintPreview();
     } catch {
-      if (!request.signal.aborted) { setLiveBlocks(view, []); previewError = '预览暂不可用'; paintPreview(); }
+      if (!request.signal.aborted) { previewError = '预览暂不可用'; paintPreview(); }
     }
   }
 
@@ -195,11 +202,15 @@ export function mountEditor(preserveSelection = false) {
     }
     const saveLocation = form.querySelector<HTMLElement>('[data-save-location]');
     if (saveLocation) saveLocation.textContent = directory?.value || '知识库根目录';
+    if (livePreviewLanguage !== language?.value) {
+      livePreviewLanguage = language?.value;
+      liveEditor?.render();
+    }
     count.textContent = `${characterCount.toLocaleString()} 字符 · ${view.state.doc.lines} 行`;
     clearTimeout(previewTimer);
     // Abort immediately so an older response cannot replace the latest preview.
     controller?.abort();
-    previewTimer = setTimeout(() => void render(), 250);
+    if (previewVisible()) previewTimer = setTimeout(() => void render(), 250);
     clearTimeout(draftTimer);
     const modified = dirty();
     status.textContent = saving ? '正在保存…' : modified ? '未保存' : '未修改';
@@ -217,9 +228,12 @@ export function mountEditor(preserveSelection = false) {
     }
   }
   function updateFormatState() {
+    const metadata = syntaxTree(view.state).topNode.firstChild;
+    documentProperties.hidden = surface!.dataset.mode !== 'live' || metadata?.name !== 'Frontmatter' || metadata.lastChild?.name !== 'DashLine';
     surface!.querySelectorAll<HTMLButtonElement>('[data-editor-command]').forEach(button => {
       const command = button.dataset.editorCommand!;
-      if (markupTypes[command]) button.setAttribute('aria-pressed', String(Boolean(activeMarkup(command))));
+      if (markupTypes[command]) button.setAttribute('aria-pressed', String(surface!.dataset.mode === 'live' && liveEditor
+        ? liveEditor.isActive(command) : Boolean(activeMarkup(command))));
     });
   }
   let lastWrap: { command: string; doc: EditorState['doc']; restore: ChangeSet;
@@ -323,7 +337,7 @@ export function mountEditor(preserveSelection = false) {
   }
 
   const commands: Record<string, () => void> = {
-    undo: () => { undo(view); view.focus(); }, redo: () => { redo(view); view.focus(); },
+    undo: () => { undo(view); focusEditor(); }, redo: () => { redo(view); focusEditor(); },
     bold: () => wrap('bold', '**', '**', '加粗文字'), italic: () => wrap('italic', '*', '*', '斜体文字'),
     link: () => wrap('link', '[', '](https://)', '链接文字'), code: () => wrap('code', '```\n', '\n```', '代码'),
     heading: () => prefix('## '), list: () => prefix('- '), task: () => prefix('- [ ] '), quote: () => prefix('> '),
@@ -331,7 +345,7 @@ export function mountEditor(preserveSelection = false) {
   const state = EditorState.create({ doc: textarea.value, extensions: [
     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(),
-    yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveMarkdown,
+    yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveSnapshotHistory,
     syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(), indentOnInput(),
     highlightSelectionMatches(), EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': textarea.getAttribute('aria-label') ?? 'Markdown 正文', spellcheck: 'false' }),
@@ -346,6 +360,7 @@ export function mountEditor(preserveSelection = false) {
       if (update.docChanged) {
         characterCount = changedCharacterCount(characterCount, update.changes, update.startState.doc, update.state.doc);
         textarea!.value = update.state.doc.toString(); changed();
+        if (liveEditor && !receivingLiveInput && surface.dataset.mode === 'live') synchronizeLiveEditor();
       }
       if (update.docChanged || update.selectionSet) updateFormatState();
     }),
@@ -360,6 +375,17 @@ export function mountEditor(preserveSelection = false) {
       selectionDirection === 'backward' ? selectionStart : selectionEnd)
     : EditorSelection.cursor(bodyStart);
   const view = new EditorView({ parent: host, state: state.update({ selection }).state });
+  const liveHost = document.createElement('div');
+  liveHost.id = 'live-markdown-editor';
+  liveHost.hidden = true;
+  host.append(liveHost);
+  const documentProperties = document.createElement('button');
+  documentProperties.type = 'button';
+  documentProperties.className = 'btn small';
+  documentProperties.textContent = '文档属性';
+  documentProperties.setAttribute('aria-label', '编辑文档属性');
+  surface.querySelector('.writing-toolbar')!.prepend(documentProperties);
+  view.contentDOM.addEventListener('focus', () => { if (!liveEditor) sourceTouched = true; });
   const submittedContent = document.createElement('input');
   submittedContent.type = 'hidden';
   submittedContent.id = 'editor';
@@ -375,17 +401,77 @@ export function mountEditor(preserveSelection = false) {
   sourceLanguage?.addEventListener('change', changed);
   surface.querySelectorAll<HTMLButtonElement>('[data-editor-command]').forEach(button => {
     button.addEventListener('mousedown', event => event.preventDefault());
-    button.addEventListener('click', () => commands[button.dataset.editorCommand!]?.());
+    button.addEventListener('click', () => {
+      const command = button.dataset.editorCommand!;
+      if (surface.dataset.mode === 'live' && liveEditor && !['undo', 'redo'].includes(command)) liveEditor.command(command);
+      else commands[command]?.();
+      updateFormatState();
+    });
   });
+  function focusEditor() {
+    if (surface!.dataset.mode === 'live' && liveEditor) liveEditor.focus();
+    else view.focus();
+  }
+  function synchronizeLiveEditor() {
+    if (!liveEditor) return;
+    const snapshot = view.state.field(liveSnapshot);
+    if (snapshot) liveEditor.restore(snapshot, surface!.dataset.mode === 'live');
+    else liveEditor.setMarkdown(view.state.doc.toString());
+  }
+  function rememberLiveSelection() {
+    if (!liveEditor) return;
+    const snapshot = liveEditor.capture();
+    const previous = view.state.field(liveSnapshot);
+    const moved = JSON.stringify(snapshot.selection) !== JSON.stringify(previous?.selection);
+    view.dispatch({ effects: setLiveSnapshot.of(snapshot), annotations: [Transaction.addToHistory.of(false),
+      ...(moved ? [isolateHistory.of('before')] : [])] });
+  }
+  function receiveLiveInput(markdown: string, userEvent: string) {
+    if (!liveEditor) return;
+    const previous = view.state.doc.toString();
+    if (markdown === previous) { rememberLiveSelection(); return; }
+    const snapshot = liveEditor.capture();
+    const changes = markdownChange(previous, markdown);
+    receivingLiveInput = true;
+    try {
+      view.dispatch({ changes, effects: setLiveSnapshot.of(snapshot),
+        ...(userEvent === 'input.format' ? { annotations: isolateHistory.of('full') } : {}), userEvent });
+    } finally { receivingLiveInput = false; }
+  }
+  function flushLiveInput() {
+    if (surface!.dataset.mode === 'live' && liveEditor && !liveEditor.composing) receiveLiveInput(liveEditor.getMarkdown(), 'input');
+  }
   const setMode = (mode: string) => {
+    if (liveEditor?.composing || view.compositionStarted) return;
+    flushLiveInput();
+    const modeChanged = surface.dataset.mode !== mode;
+    if (modeChanged) view.dispatch({ annotations: [isolateHistory.of('full'), Transaction.addToHistory.of(false)] });
     surface.dataset.mode = mode;
-    setLiveMode(view, mode === 'live');
+    if (mode === 'live' && modeChanged) synchronizeLiveEditor();
+    liveEditor?.setActive(mode === 'live');
+    liveHost.hidden = mode !== 'live' || !liveEditor;
+    view.dom.hidden = mode === 'live' && Boolean(liveEditor);
+    if (modeChanged) {
+      clearTimeout(previewTimer);
+      controller?.abort();
+      if (previewVisible()) void render();
+      else { previewHtml = undefined; previewError = undefined; }
+    }
     paintPreview();
     surface.querySelectorAll<HTMLButtonElement>('button[data-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
-    if (mode !== 'preview') view.requestMeasure();
+    if (mode !== 'preview' && mode !== 'live') view.requestMeasure();
+    updateFormatState();
   };
   setMode(surface.dataset.mode || 'live');
-  surface.querySelectorAll<HTMLButtonElement>('button[data-mode]').forEach(button => button.addEventListener('click', () => setMode(button.dataset.mode!)));
+  documentProperties.addEventListener('click', () => {
+    setMode('write');
+    view.dispatch({ selection: EditorSelection.cursor(Math.min(4, view.state.doc.length)), scrollIntoView: true });
+    view.focus();
+  });
+  surface.querySelectorAll<HTMLButtonElement>('button[data-mode]').forEach(button => button.addEventListener('click', () => {
+    setMode(button.dataset.mode!);
+    if (button.dataset.mode !== 'preview') focusEditor();
+  }));
   const focusButton = surface.querySelector<HTMLButtonElement>('[data-focus-editor]')!;
   const setFocus = (active: boolean) => {
     document.body.classList.toggle('editor-focused', active);
@@ -395,7 +481,7 @@ export function mountEditor(preserveSelection = false) {
   focusButton.addEventListener('click', () => setFocus(!document.body.classList.contains('editor-focused')));
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') setFocus(false);
-    if (!event.defaultPrevented && !event.isComposing && !view.compositionStarted && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (!event.defaultPrevented && !event.isComposing && !view.compositionStarted && !liveEditor?.composing && (event.ctrlKey || event.metaKey) && ['s', 'enter'].includes(event.key.toLowerCase())) {
       event.preventDefault(); form.requestSubmit();
     }
   });
@@ -430,7 +516,7 @@ export function mountEditor(preserveSelection = false) {
     pending = pending.filter(candidate => candidate.id !== record.id && !consumed.has(candidate.id));
     recovered = true;
     applyDraft(record); persist(); updateNotice();
-    if (focus) view.focus();
+    if (focus) focusEditor();
   }
   restoreButton.addEventListener('click', () => {
     const record = pending.find(candidate => candidate.id === choices.value) ?? pending[0];
@@ -476,13 +562,19 @@ export function mountEditor(preserveSelection = false) {
     setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
   });
   window.addEventListener('beforeunload', event => {
+    flushLiveInput();
     if (dirty()) { persist(); event.preventDefault(); event.returnValue = ''; }
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && dirty()) persist(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    flushLiveInput();
+    if (dirty()) persist();
+  });
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (saving) return;
+    flushLiveInput();
     saving = true; saveButton.disabled = true;
     setBusy(form, true); setBusy(saveButton, true);
     if (!uri) form.inert = true;
@@ -524,6 +616,8 @@ export function mountEditor(preserveSelection = false) {
     } finally { saving = false; saveButton.disabled = false; form.inert = false; setBusy(form, false); setBusy(saveButton, false); }
   });
   surface.querySelectorAll<HTMLButtonElement>('.writing-toolbar button[disabled]').forEach(button => { button.disabled = false; });
+  const liveButton = surface.querySelector<HTMLButtonElement>('button[data-mode="live"]')!;
+  liveButton.disabled = true;
   updateFormatState();
   changed();
   if (pending.length === 1 && pending[0].version === (version?.value ?? '') && !dirty()) restoreDraft(pending[0], false);
@@ -531,4 +625,21 @@ export function mountEditor(preserveSelection = false) {
   clearTimeout(previewTimer);
   void render();
   if (focused) view.focus();
+  void mountVditorEditor(liveHost, { markdown: textarea.value, label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
+    renderContext: { vault, uri, contextUri: previewContextUri, language: () => language?.value },
+    onChange: receiveLiveInput, history: { undo: commands.undo, redo: commands.redo } }).then(async editor => {
+    while (view.compositionStarted) {
+      await new Promise<void>(resolve => view.contentDOM.addEventListener('compositionend', () => setTimeout(resolve, 0), { once: true }));
+    }
+    liveEditor = editor;
+    if (liveEditor.getMarkdown() !== textarea.value) liveEditor.setMarkdown(textarea.value);
+    rememberLiveSelection();
+    liveButton.disabled = false;
+    setMode(sourceTouched && surface.dataset.mode === 'live' ? 'write' : surface.dataset.mode || 'live');
+    document.addEventListener('selectionchange', updateFormatState);
+  }).catch(() => {
+    liveHost.remove();
+    setMode('write');
+    status.textContent = '实时编辑暂不可用，仍可书写和保存';
+  });
 }

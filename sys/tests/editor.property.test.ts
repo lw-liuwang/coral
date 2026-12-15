@@ -211,8 +211,8 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
           <button type="submit" form="editor-form">保存</button><form id="editor-form" action="/edit" method="post">
           <input name="title" value="Original"><input name="directory" value="notes"><input name="language" value="en"><input name="source_language" value="zh">
           <input name="uri" value="coral://vault/default/note.md"><input name="version" value="v1"><input id="preview-uri" value="coral://vault/default/note.md"><input id="preview-vault" value="default">
-          <section class="writing-surface"><div class="draft-notice" hidden><span data-draft-message></span><button type="button" data-restore-draft>恢复草稿</button><button type="button" data-discard-draft>丢弃草稿</button></div>
-          <div>${['bold', 'italic', 'link', 'code', 'heading', 'list', 'task', 'quote', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
+          <section class="writing-surface" data-mode="write"><div class="draft-notice" hidden><span data-draft-message></span><button type="button" data-restore-draft>恢复草稿</button><button type="button" data-discard-draft>丢弃草稿</button></div>
+          <div class="writing-toolbar"><button type="button" data-mode="write">源码</button><button type="button" data-mode="live" disabled>即时渲染</button>${['bold', 'italic', 'link', 'code', 'heading', 'list', 'task', 'quote', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
           <textarea id="editor" name="content"></textarea><div id="markdown-editor"></div><div id="preview"></div><button type="button" data-focus-editor>专注模式</button>
           <div id="save-status"></div><div id="word-count"></div><div id="save-error" hidden></div></section></form></body></html>`);
         await page.locator('textarea').evaluate((field: HTMLTextAreaElement, value) => { field.defaultValue = value; }, original);

@@ -14,16 +14,34 @@ async function expectCompositedMotion(page: Page, reduced: boolean) {
   const animations = await page.evaluate(() => document.getAnimations().filter(animation =>
     animation.playState === 'running' || animation.pending).map(animation => {
     const target = (animation.effect as KeyframeEffect | null)?.target;
+    const timing = animation.effect?.getTiming();
+    const keyframes = animation.effect?.getKeyframes() ?? [];
     return {
       cssTransition: animation instanceof CSSTransition,
+      caretBlink: animation instanceof CSSAnimation && ['cm-blink', 'cm-blink2'].includes(animation.animationName)
+        && target instanceof Element && target.matches('.cm-focused > .cm-scroller > .cm-cursorLayer'),
       smallControl: target instanceof Element && target.matches('.btn, .icon-btn, .drawer-controls button, .writing-modes button, .folder-tree summary, .sidebar-nav a, .folder-tree a, .note-list-scroll a, .article-toc-scroll a, .sidebar-trash, .reading-neighbor, #save-status'),
-      duration: Number(animation.effect?.getTiming().duration ?? 0),
-      properties: Array.from(new Set((animation.effect?.getKeyframes() ?? []).flatMap(frame => Object.keys(frame))))
+      duration: Number(timing?.duration ?? 0),
+      iterations: timing?.iterations ?? 0,
+      keyframes: keyframes.map(frame => ({ offset: frame.computedOffset, opacity: frame.opacity, easing: frame.easing })),
+      properties: Array.from(new Set(keyframes.flatMap(frame => Object.keys(frame))))
         .filter(key => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)),
     };
   }));
   if (reduced) expect(animations).toEqual([]);
   for (const animation of animations) {
+    if (animation.caretBlink) {
+      expect(animation.duration).toBe(1200);
+      expect(animation.iterations).toBe(Infinity);
+      expect(animation.properties).toEqual(['opacity']);
+      expect(animation.keyframes).toEqual([
+        { offset: 0, opacity: '1', easing: 'steps(1)' },
+        { offset: 0.5, opacity: '0', easing: 'steps(1)' },
+        { offset: 1, opacity: '1', easing: 'steps(1)' },
+      ]);
+      continue;
+    }
+    expect(animation.iterations).toBe(1);
     if (animation.cssTransition) {
       expect(animation.smallControl).toBeTruthy();
       expect(animation.duration).toBeLessThanOrEqual(100);

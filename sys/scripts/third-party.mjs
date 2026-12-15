@@ -15,6 +15,9 @@ async function licenseTexts(directory) {
 
 export async function thirdPartyNotices(cargo, rustc, target = 'x86_64-unknown-linux-musl') {
   const sections = ['Coral third-party notices\n\nThe following components are distributed in the application or used to build its browser resources.'];
+  sections.push('Vditor 4.0.1 (Coral fork)\n' + await readFile(join(root, 'vendor/vditor/LICENSE'), 'utf8'));
+  sections.push(await readFile(join(root, 'vendor/vditor/LUTE_THIRD_PARTY_NOTICES.txt'), 'utf8'));
+  sections.push('Vditor code highlighting\n' + await readFile(join(root, 'vendor/vditor/resources/js/highlight.js/LICENSE'), 'utf8'));
   const toolchain = spawnSync(rustc, ['--print', 'sysroot'], { encoding: 'utf8', env: process.env });
   if (toolchain.error) throw toolchain.error;
   if (toolchain.status !== 0) throw new Error('Cannot locate the Rust standard library licenses: ' + toolchain.stderr);

@@ -525,6 +525,29 @@ button[aria-busy="true"]::before { content: ''; position: absolute; inset-block-
 .writing-surface .editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; min-height: 0; height: 62vh; height: 62dvh; min-height: 360px; }
 .source-pane { min-width: 0; min-height: 0; overflow: hidden; }
 #markdown-editor { height: 100%; }
+#live-markdown-editor {
+  height: 100%; min-height: 0; border: 0; border-radius: 0; background: var(--card); color: var(--fg);
+  --border-color: var(--border); --second-color: var(--muted); --panel-background-color: var(--card);
+  --toolbar-background-color: var(--toolbar-bg); --toolbar-icon-color: var(--fg); --toolbar-icon-hover-color: var(--link);
+  --textarea-background-color: var(--card); --textarea-text-color: var(--fg); --heading-border-color: var(--border);
+  --blockquote-color: var(--quote-fg); --blockquote-border-color: var(--quote-border); --blockquote-text-color: var(--quote-fg);
+  --ir-heading-color: var(--syntax-keyword); --ir-title-color: var(--muted); --ir-bi-color: var(--muted);
+  --ir-link-color: var(--link); --ir-bracket-color: var(--link); --ir-paren-color: var(--muted);
+}
+#live-markdown-editor .vditor-toolbar { display: none; }
+#live-markdown-editor .vditor-content { min-height: 0; }
+#live-markdown-editor .vditor-reset { --blockquote-text-color: var(--quote-fg); --blockquote-border-color: var(--quote-border); --heading-border-color: var(--border); color: var(--fg); background: var(--card); font-family: inherit; font-size: 16px; line-height: 1.85; }
+#live-markdown-editor .vditor-ir { overflow: auto; }
+#live-markdown-editor .vditor-ir > .vditor-reset { max-width: 840px; min-height: 100%; margin-inline: auto; padding: 22px 28px 80px !important; box-sizing: border-box; }
+#live-markdown-editor :is(h1, h2) { border-color: var(--border); }
+#live-markdown-editor hr { background-color: var(--border); }
+#live-markdown-editor :is(pre, code) { color: var(--fg); background: var(--pre-bg); }
+#live-markdown-editor .vditor-ir__marker { color: var(--muted); }
+#live-markdown-editor tr { background: var(--card); border-color: var(--border); }
+#live-markdown-editor :is(td, th) { border-color: var(--border); min-width: 6em; max-width: 28em; white-space: pre-wrap; overflow-wrap: anywhere; }
+#live-markdown-editor th { background: var(--table-head); }
+#live-markdown-editor a { color: var(--link); }
+#live-markdown-editor .coral-editor-preview { max-width: none; font: inherit; }
 .writing-surface .cm-editor { height: 100%; font-size: 15px; }
 .writing-surface .cm-scroller { overflow: auto; font-family: ui-monospace, "SF Mono", Consolas, "Microsoft YaHei", monospace; line-height: 1.85; }
 .writing-surface .cm-content { padding: 22px 0 80px; caret-color: var(--accent-dark); }

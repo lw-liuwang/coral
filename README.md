@@ -114,9 +114,11 @@ Notes opened from results retain a return-to-search action with the original que
 
 New notes default to the current directory. Expand the location control to choose another folder. When adding a language to an ordinary note, confirm the source language and Coral selects the other language; an existing association identifies the missing version automatically.
 
-The editor starts in one writing pane. Headings, emphasis, links, lists, and tasks show their format as you write. Click formatted text to edit it. Click a table or another rendered block to edit its Markdown. Source, split, and preview views remain available.
+The editor starts in one writing pane. Headings, emphasis, links, lists, and tasks show their format as you write. Click formatted text or a table cell to edit it. Click a code, formula, or diagram preview to edit its Markdown. Use Document properties to edit frontmatter. Source, split, and preview views remain available.
 
-Document properties stay compact above the body. Select **文档属性** to edit them, then move the cursor into the body to close them. A note with only properties keeps its source visible. The heading and list buttons change existing markers and keep the text selection. Each format action has its own undo step.
+The writing pane uses a local [Vditor fork](sys/vendor/vditor/README.md). Live edits can change Markdown spacing. Source mode edits the Markdown text directly. The editor keeps the original Markdown until you edit it.
+
+Select **文档属性** to open source mode and edit frontmatter. Select **书写** to return to live editing. Each format action has its own undo step.
 
 Each editing page keeps its own local browser drafts. A single draft matching the current disk version is restored automatically; otherwise the editor offers recovery choices. Directory pages also list unsaved drafts. Discarding a draft can be undone, and the undo option survives a reload. Typing during a save leaves the newer text as an unsubmitted draft. If another program changes the disk version, saving stops and offers the latest version and a complete draft download for comparison. Older-format drafts retain a recovery path.
 

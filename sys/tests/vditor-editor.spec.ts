@@ -1,0 +1,1137 @@
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { createServer, type Server } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { buildVditor } from '../scripts/build-vditor.mjs';
+import type { mountVditorEditor } from '../src/vditor-editor.js';
+import { parser } from '@lezer/markdown';
+
+type MountedEditor = Awaited<ReturnType<typeof mountVditorEditor>>;
+
+interface BrowserDiagnostics {
+  errors: string[];
+  external: string[];
+  failedAssets: string[];
+}
+
+interface LuteSnapshot {
+  markdown: string;
+  fields: { kind: string; text: string; carets: number[] }[];
+  images: { source: string | null; title: string | null }[];
+  wiki: string[];
+  tables: string[][][];
+  leakedTokens: boolean;
+}
+
+declare global {
+  interface Window {
+    vditorEditorFixture: MountedEditor;
+    mountVditorFixture(markdown: string, renderContext?: boolean): Promise<void>;
+    vditorEditorChanges: string[];
+    vditorPolicyViolations: string[];
+    vditorPendingTimeouts(): number;
+    vditorHtmlExecutions: number;
+    vditorCopiedText: string[];
+    vditorLuteFixture(source: string, caret?: { selector: string; offset: number }): Promise<LuteSnapshot[]>;
+    vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
+    vditorNativeInputs: number;
+  }
+}
+
+let server: Server;
+let origin: string;
+let directory: string;
+const diagnostics = new WeakMap<Page, BrowserDiagnostics>();
+const contentTypes: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+};
+
+test.beforeAll(async () => {
+  const temporaryRoot = resolve(process.env.CORAL_TEST_TMP ?? '../tmp');
+  await mkdir(temporaryRoot, { recursive: true });
+  directory = await mkdtemp(resolve(temporaryRoot, 'vditor-browser-'));
+  await buildVditor(directory);
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(), loader: 'ts',
+      contents: `import { mountVditorEditor } from './src/vditor-editor.ts';
+        import { installVditorCompatibility } from './src/vditor-compat.ts';
+        window.mountVditorFixture = async (markdown, renderContext) => {
+          window.vditorEditorFixture?.destroy();
+          window.vditorEditorChanges = [];
+          window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
+            markdown, onChange: value => window.vditorEditorChanges.push(value),
+            renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
+          });
+        };
+        window.vditorLuteFixture = async (source, caret) => {
+          const moduleUrl = '/static/vditor/index.js';
+          const { default: Vditor } = await import(moduleUrl);
+          const host = document.createElement('div');
+          document.body.append(host);
+          const engine = new Vditor(host, { cdn: '/static/vditor', mode: 'ir', value: '', cache: { enable: false },
+            toolbar: [], toolbarConfig: { hide: true }, icon: '',
+            preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } } });
+          try {
+            await engine.ready;
+            const lute = engine.vditor.lute;
+            installVditorCompatibility(lute);
+            let html = lute.Md2VditorIRDOM(source);
+            const records = [];
+            for (let transition = 0; transition < 4; transition++) {
+              const template = document.createElement('template');
+              template.innerHTML = html;
+              if (transition === 0 && caret) {
+                const field = template.content.querySelector(caret.selector);
+                const text = field.textContent;
+                const offset = caret.offset + (text.startsWith(String.fromCharCode(0x200b)) ? 1 : 0);
+                field.replaceChildren(document.createTextNode(text.slice(0, offset)), document.createElement('wbr'), document.createTextNode(text.slice(offset)));
+                html = template.innerHTML;
+              }
+              const fields = Array.from(template.content.querySelectorAll('[data-type="code-block-info"], [data-type="link-ref-defs-block"]'), element => {
+                let text = '';
+                const carets = [];
+                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+                let node;
+                while ((node = walker.nextNode())) {
+                  if (node.nodeType === Node.TEXT_NODE) text += node.textContent;
+                  else if (node.nodeName === 'WBR') carets.push(text.length);
+                }
+                const prefix = text.startsWith(String.fromCharCode(0x200b)) ? 1 : 0;
+                return { kind: element.dataset.type, text: text.slice(prefix), carets: carets.map(offset => offset - prefix) };
+              });
+              records.push({ markdown: lute.VditorIRDOM2Md(html), fields,
+                images: Array.from(template.content.querySelectorAll('img'), image => ({ source: image.getAttribute('src'), title: image.getAttribute('title') })),
+                wiki: Array.from(template.content.querySelectorAll('[data-coral-wiki]'), element => element.textContent),
+                tables: Array.from(template.content.querySelectorAll('table'), table => Array.from(table.querySelectorAll('tr'), row => Array.from(row.querySelectorAll('th, td'), cell => { const clone = cell.cloneNode(true); clone.querySelectorAll('.vditor-ir__marker').forEach(marker => { if (!marker.closest('[data-coral-wiki]')) marker.remove(); }); return clone.textContent; }))),
+                leakedTokens: /coralcompat[0-9a-f]{32}/.test(html) });
+              if (transition < 3) html = lute.SpinVditorIRDOM(html);
+            }
+            return records;
+          } finally { engine.destroy(); host.remove(); }
+        };`,
+    },
+    bundle: true, format: 'esm', write: false,
+  });
+  const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="editor-style-nonce" content="vditor-test"><title>Coral Vditor editor</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/vditor/index.css"></head><body><main><h1>Coral</h1><div id="fixture-editor"></div></main><script type="module" src="/fixture.js"></script></body></html>';
+  server = createServer(async (request, response) => {
+    response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'report-sample'; style-src 'self' 'nonce-vditor-test' 'report-sample'; img-src 'self' https: http: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'");
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (path === '/') {
+      response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(html); return;
+    }
+    if (path === '/fixture.js') {
+      response.setHeader('Content-Type', 'text/javascript; charset=utf-8'); response.end(bundle.outputFiles[0].contents); return;
+    }
+    if (path === '/api/preview') {
+      let body = '';
+      for await (const part of request) body += part;
+      const source = JSON.parse(body).markdown as string;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ html: source.startsWith('![') ? '<p><img src="/fixture-image.svg" alt="Resolved"></p>' : '<p><a href="/fixture-wiki-target">Label</a></p>' })); return;
+    }
+    if (path === '/fixture-wiki-target') {
+      response.setHeader('Content-Type', 'text/html'); response.end('<p>Wiki destination</p>'); return;
+    }
+    if (path === '/fixture-image.svg') {
+      response.setHeader('Content-Type', 'image/svg+xml');
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>'); return;
+    }
+    const asset = resolve(directory, '.' + path.slice('/static'.length));
+    if (!['/static/vditor/', '/static/katex/'].some(prefix => path.startsWith(prefix)) || !asset.startsWith(directory + sep)) {
+      response.statusCode = 404; response.end(); return;
+    }
+    try {
+      const bytes = await readFile(asset);
+      response.setHeader('Content-Type', contentTypes[extname(path)] ?? 'application/octet-stream');
+      response.end(bytes);
+    } catch { response.statusCode = 404; response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Editor fixture has no TCP port');
+  origin = 'http://127.0.0.1:' + address.port;
+});
+
+test.afterAll(async () => {
+  if (server) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+test.beforeEach(async ({ page }) => {
+  const observed: BrowserDiagnostics = { errors: [], external: [], failedAssets: [] };
+  diagnostics.set(page, observed);
+  page.on('pageerror', error => observed.errors.push(error.message));
+  page.on('response', response => {
+    if (response.status() >= 400) observed.failedAssets.push(response.status() + ' ' + response.url());
+  });
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin || url.protocol === 'data:') return route.continue();
+    observed.external.push(url.href);
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    window.vditorPolicyViolations = [];
+    window.vditorHtmlExecutions = 0;
+    document.addEventListener('securitypolicyviolation', event => {
+      window.vditorPolicyViolations.push(event.violatedDirective + ': ' + event.blockedURI + ' at ' + event.sourceFile + ':' + event.lineNumber + ' ' + event.sample);
+    });
+    const scheduled = new Set<number>();
+    const schedule = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (typeof handler !== 'function') return schedule(handler, delay, ...args);
+      const stack = new Error().stack ?? '';
+      const tracked = stack.includes('/vditor/') || stack.includes('/fixture.js');
+      let id: number;
+      id = schedule(() => { scheduled.delete(id); handler(...args); }, delay);
+      if (tracked) scheduled.add(id);
+      return id;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = id => { if (id !== undefined) scheduled.delete(id); cancel(id); };
+    window.vditorPendingTimeouts = () => scheduled.size;
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  const observed = diagnostics.get(page)!;
+  const policies = await page.evaluate(() => window.vditorPolicyViolations ?? []).catch(() => []);
+  expect({ ...observed, policies }).toEqual({ errors: [], external: [], failedAssets: [], policies: [] });
+});
+
+async function openEditor(page: Page, markdown: string) {
+  await page.goto(origin);
+  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+  await page.evaluate(markdown => window.mountVditorFixture(markdown), markdown);
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  await expect(editor).toBeVisible();
+  await editor.focus();
+  return editor;
+}
+
+const value = (page: Page) => page.evaluate(() => window.vditorEditorFixture.getMarkdown());
+
+async function settleChanges(page: Page, markdown: string) {
+  await expect.poll(() => page.evaluate(() => window.vditorEditorChanges.at(-1))).toBe(markdown);
+}
+
+async function selectText(block: Locator, text: string) {
+  await block.evaluate((element, text) => {
+    element.closest<HTMLElement>('[contenteditable="true"]')!.focus();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes: Node[] = [];
+    let content = '';
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      nodes.push(node);
+      content += node.textContent;
+    }
+    const start = content.indexOf(text);
+    if (start < 0) throw new Error('Editable text was not found: ' + text);
+    const range = document.createRange();
+    let offset = 0;
+    let started = false;
+    for (const current of nodes) {
+      const length = current.textContent!.length;
+      if (!started && start >= offset && start < offset + length) {
+        range.setStart(current, start - offset);
+        started = true;
+      }
+      if (started && start + text.length <= offset + length) {
+        range.setEnd(current, start + text.length - offset);
+        break;
+      }
+      offset += length;
+    }
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, text);
+}
+
+async function renderedText(block: Locator) {
+  return block.evaluate(element => {
+    const clone = element.cloneNode(true) as Element;
+    clone.querySelectorAll('.vditor-ir__marker, .vditor-ir__preview').forEach(marker => marker.remove());
+    return clone.textContent!.replace(/\u200b/g, '').replace(/\n$/, '');
+  });
+}
+
+async function replaceText(page: Page, block: Locator, before: string, after: string) {
+  await selectText(block, before);
+  await page.keyboard.insertText(after);
+}
+
+async function appendToBlock(page: Page, block: Locator, text: string) {
+  await block.evaluate(element => {
+    element.closest<HTMLElement>('[contenteditable="true"]')!.focus();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.collapse(false);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.insertText(text);
+}
+
+function referenceContent(markdown: string) {
+  const definitions: { label: string; destination: string; title: string }[] = [];
+  const blocks: string[] = [];
+  parser.parse(markdown).iterate({
+    enter(node) {
+      if (node.name === 'LinkReference') {
+        const label = node.node.getChild('LinkLabel')!;
+        const destination = node.node.getChild('URL')!;
+        const title = node.node.getChild('LinkTitle')!;
+        definitions.push({
+          label: markdown.slice(label.from + 1, label.to - 1),
+          destination: markdown.slice(destination.from, destination.to),
+          title: markdown.slice(title.from + 1, title.to - 1),
+        });
+      } else if (node.node.parent?.name === 'Document') {
+        blocks.push(markdown.slice(node.from, node.to));
+      }
+    },
+  });
+  return { definitions, blocks };
+}
+
+async function verifyUndoRedo(page: Page, before: string, after: string) {
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(before);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(after);
+}
+
+function hardBreaks(markdown: string) {
+  let count = 0;
+  parser.parse(markdown).iterate({ enter(node) { if (node.name === 'HardBreak') count++; } });
+  return count;
+}
+
+test('continuous Markdown input creates an editable heading, emphasis and list', async ({ page }, testInfo) => {
+  const editor = await openEditor(page, '');
+  await page.keyboard.type('# ', { delay: 20 });
+  await page.keyboard.insertText('中文标题');
+  await expect(editor.locator('h1')).toContainText('中文标题');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('正文 ');
+  await page.keyboard.type('**', { delay: 20 });
+  await page.keyboard.insertText('重点');
+  await page.keyboard.type('**', { delay: 20 });
+  await page.keyboard.insertText('继续');
+  await expect(editor.locator('strong')).toHaveText('重点');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('- ', { delay: 20 });
+  await page.keyboard.insertText('First');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Second');
+  await expect(editor.locator('ul li')).toHaveCount(2);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('After');
+  const expected = '# 中文标题\n\n正文 **重点**继续\n\n- First\n- Second\n\nAfter';
+  expect(await value(page)).toBe(expected);
+  await settleChanges(page, expected);
+  await expect(editor.locator('p').last()).toHaveText('After');
+  await expect(editor.locator('strong')).toHaveText('重点');
+  await page.screenshot({ path: testInfo.outputPath('vditor-ir-typing.png') });
+});
+
+test('a table remains editable while Tab moves to the next real cell', async ({ page }) => {
+  const original = '| Name | Value |\n| --- | --- |\n| 中文 | cell |\n';
+  const editor = await openEditor(page, original);
+  await expect(editor.locator('table tbody td')).toHaveCount(2);
+  await editor.locator('tbody td').first().click();
+  await page.keyboard.press('Home');
+  await page.keyboard.insertText('改');
+  const firstEdit = await value(page);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(original);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(firstEdit);
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => {
+    const node = getSelection()?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest<HTMLTableCellElement>('td,th')?.cellIndex;
+  })).toBe(1);
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('cell');
+  await page.keyboard.insertText('new');
+  await expect(editor.locator('tbody td')).toHaveText(['改中文', 'new']);
+  await expect(editor.locator('tbody tr')).toHaveCount(1);
+  const edited = await value(page);
+  expect(edited).toContain('改中文');
+  expect(edited).toContain('new');
+  await settleChanges(page, edited);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(firstEdit);
+  await expect(editor.locator('tbody td')).toHaveText(['改中文', 'cell']);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(original);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(firstEdit);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(edited);
+  await expect(editor.locator('tbody td')).toHaveText(['改中文', 'new']);
+});
+
+test('immediate Markdown reads and undo retain the latest input', async ({ page }) => {
+  const original = 'Tail marker\n';
+  const editor = await openEditor(page, original);
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' 新增');
+  const edited = 'Tail marker 新增\n';
+  expect(await value(page)).toBe(edited);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(original);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(edited);
+  await editor.press('ControlOrMeta+z');
+  await expect.poll(() => value(page)).toBe(original);
+  await editor.press('ControlOrMeta+y');
+  await expect.poll(() => value(page)).toBe(edited);
+});
+
+test('Chromium composition commits inside emphasis and keeps continuous input', async ({ page, context }) => {
+  const editor = await openEditor(page, 'Start **bold** end\n\nStable **other** paragraph.\n');
+  await editor.locator('strong').first().click();
+  await page.evaluate(() => {
+    const text = document.querySelector('#fixture-editor strong')!.firstChild!;
+    getSelection()!.collapse(text, 2);
+  });
+  const session = await context.newCDPSession(page);
+  try {
+    const beforeFirst = await page.evaluate(() => window.vditorEditorChanges.length);
+    await session.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+    await session.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+    expect(await page.evaluate(() => window.vditorEditorChanges.length)).toBe(beforeFirst);
+    await session.send('Input.insertText', { text: '中文' });
+    await page.keyboard.insertText('继续');
+    const beforeSecond = await page.evaluate(() => window.vditorEditorChanges.length);
+    await session.send('Input.imeSetComposition', { text: '第', selectionStart: 1, selectionEnd: 1 });
+    await session.send('Input.imeSetComposition', { text: '第二次', selectionStart: 3, selectionEnd: 3 });
+    expect(await page.evaluate(() => window.vditorEditorChanges.length)).toBe(beforeSecond);
+    await session.send('Input.insertText', { text: '第二次' });
+    await page.keyboard.insertText('输入');
+    const expected = 'Start **bo中文继续第二次输入ld** end\n\nStable **other** paragraph.\n';
+    expect(await value(page)).toBe(expected);
+    await expect(editor.locator('strong')).toHaveText(['bo中文继续第二次输入ld', 'other']);
+    await expect(editor.locator('p').last()).toHaveText('Stable **other** paragraph.');
+    await settleChanges(page, expected);
+  } finally { await session.detach(); }
+});
+
+test('selected text replacement keeps emphasis, undo and composition intact', async ({ page, context }) => {
+  const original = 'Start **bold** end\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await replaceText(page, editor.locator('strong'), 'old', '新');
+  const replaced = 'Start **b新** end\n\nTail marker\n';
+  expect(await value(page)).toBe(replaced);
+  await verifyUndoRedo(page, original, replaced);
+  await selectText(editor.locator('strong'), 'b新');
+  const session = await context.newCDPSession(page);
+  try {
+    const before = await page.evaluate(() => window.vditorEditorChanges.length);
+    await session.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+    await session.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+    expect(await page.evaluate(() => window.vditorEditorChanges.length)).toBe(before);
+    await session.send('Input.insertText', { text: '中文' });
+    await page.keyboard.insertText('继续');
+    const composed = 'Start **中文继续** end\n\nTail marker\n';
+    expect(await value(page)).toBe(composed);
+    await expect(editor.locator('strong')).toHaveText('中文继续');
+    await settleChanges(page, composed);
+  } finally { await session.detach(); }
+});
+
+test('formatting selected literal HTML keeps text inert through history and reopening', async ({ page }, testInfo) => {
+  const literal = '<img src="https://external.invalid/format" onerror="window.vditorHtmlExecutions += 1">';
+  const original = 'Before \\' + literal + ' After\n\nTail marker\n';
+  for (const command of ['bold', 'italic', 'link', 'code']) {
+    await test.step(command, async () => {
+      const editor = await openEditor(page, original);
+      await selectText(editor.locator('p').filter({ hasText: 'Before' }), literal);
+      const before = await editor.evaluate(element => ({ html: element.innerHTML, selected: getSelection()?.toString(),
+        anchor: { name: getSelection()?.anchorNode?.parentElement?.outerHTML, offset: getSelection()?.anchorOffset },
+        focus: { name: getSelection()?.focusNode?.parentElement?.outerHTML, offset: getSelection()?.focusOffset } }));
+      await page.evaluate(command => window.vditorEditorFixture.command(command), command);
+      await testInfo.attach(command + '-format.json', { body: JSON.stringify({ before, after: await editor.innerHTML(), markdown: await value(page) }, null, 2), contentType: 'application/json' });
+      const edited = await value(page);
+      expect(edited).not.toBe(original);
+      if (command === 'bold') expect(edited).toContain('**\\' + literal + '**');
+      if (command === 'italic') expect(edited).toContain('*\\' + literal + '*');
+      const selector = command === 'bold' ? 'strong' : command === 'italic' ? 'em' : command === 'link' ? '[data-type="a"]' : '[data-type="code-block"] pre code';
+      await expect.poll(() => renderedText(editor.locator(selector).first())).toBe(literal);
+      await expect(editor.locator('img, script, [onerror]')).toHaveCount(0);
+      await expect(editor).toContainText('Before');
+      await expect(editor).toContainText('After');
+      expect(await page.evaluate(() => window.vditorHtmlExecutions)).toBe(0);
+      await verifyUndoRedo(page, original, edited);
+      await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+      await expect.poll(() => renderedText(editor.locator(selector).first())).toBe(literal);
+      await expect(editor.locator('img, script, [onerror]')).toHaveCount(0);
+      await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+      await expect.poll(() => renderedText(editor.locator(selector).first())).toBe(literal);
+      await expect(editor.locator('img, script, [onerror]')).toHaveCount(0);
+      expect(await value(page)).toContain('Tail marker reopened');
+    });
+  }
+});
+
+test('snapshots restore backward selections without changing live text nodes, input or undo', async ({ page }, testInfo) => {
+  const original = 'Start **bold** end\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' edited');
+  const edited = original.replace('Tail marker', 'Tail marker edited');
+  await verifyUndoRedo(page, original, edited);
+  const result = await editor.evaluate(element => {
+    window.vditorNativeInputs = 0;
+    element.addEventListener('input', () => window.vditorNativeInputs++);
+    const paragraph = element.querySelector('p')!;
+    const first = paragraph.firstChild as Text;
+    const split = first.splitText(2);
+    const last = paragraph.lastChild!;
+    const selection = getSelection()!;
+    selection.setBaseAndExtent(last, 3, split, 1);
+    const selected = selection.toString();
+    const nodes = () => Array.from(paragraph.childNodes, node => ({ type: node.nodeType, text: node.textContent }));
+    const beforeNodes = nodes();
+    const beforeHTML = element.innerHTML;
+    const changes = window.vditorEditorChanges.length;
+    const snapshot = window.vditorEditorFixture.capture();
+    const capturedNodes = nodes();
+    const capturedHTML = element.innerHTML;
+    selection.removeAllRanges();
+    window.vditorEditorFixture.restore(snapshot, true);
+    const focusedHTML = element.innerHTML;
+    const range = selection.getRangeAt(0);
+    const focused = { text: selection.toString(), collapsed: selection.isCollapsed,
+      backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset,
+      active: document.activeElement === element };
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    window.vditorEditorFixture.restore(snapshot);
+    const keptExternalFocus = document.activeElement === input;
+    input.remove();
+    return { selected, beforeNodes, capturedNodes, focused, keptExternalFocus, beforeHTML, capturedHTML, focusedHTML, restoredHTML: element.innerHTML, snapshot,
+      nativeInputs: window.vditorNativeInputs, changesBefore: changes, changesAfter: window.vditorEditorChanges.length };
+  });
+  await testInfo.attach('snapshot-state.json', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
+  expect(result.capturedNodes).toEqual(result.beforeNodes);
+  expect(result.focused).toEqual({ text: result.selected, collapsed: false, backward: true, active: true });
+  expect(result.keptExternalFocus).toBe(true);
+  expect(result.nativeInputs).toBe(0);
+  expect(result.changesAfter).toBe(result.changesBefore);
+  expect(await value(page)).toBe(edited);
+  await verifyUndoRedo(page, original, edited);
+});
+
+test('rich snapshots retain source selections before and after chart, HTML and code blocks', async ({ page }) => {
+  const original = '```echarts\n{"title":{"text":"Chart title"},"series":[]}\n```\n\n'
+    + '```html source full info\n<div>Code payload</div>\n```\n\n'
+    + '<img src="https://external.invalid/snapshot" onerror="window.vditorHtmlExecutions += 1">\n\n'
+    + 'After **strong** paragraph\n\nTail marker\n';
+  for (const target of [
+    { selector: '[data-type="code-block"] pre code', text: 'Chart title' },
+    { selector: 'p', text: 'After ' },
+  ]) {
+    await test.step(target.text, async () => {
+      const editor = await openEditor(page, original);
+      if (target.selector !== 'p') await editor.locator('pre.vditor-ir__preview').first().click();
+      const result = await editor.evaluate((element, target) => {
+        const block = Array.from(element.querySelectorAll(target.selector)).find(block => block.textContent!.includes(target.text))!;
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        let text: Text | null;
+        while ((text = walker.nextNode() as Text | null)) {
+          if (text.data.includes(target.text)) break;
+        }
+        if (!text) throw new Error('Snapshot text was not found');
+        const start = text.data.indexOf(target.text);
+        const split = text.splitText(start + 2);
+        const selection = getSelection()!;
+        selection.setBaseAndExtent(split, target.text.length - 2, text, start);
+        const selected = selection.toString();
+        const liveNodes = Array.from(block.childNodes);
+        const snapshot = window.vditorEditorFixture.capture();
+        const keptNodes = liveNodes.every((node, index) => block.childNodes[index] === node);
+        const changes = window.vditorEditorChanges.length;
+        window.vditorEditorFixture.restore(snapshot, true);
+        const range = selection.getRangeAt(0);
+        return { selected, restored: selection.toString(), keptNodes,
+          backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset,
+          changesBefore: changes, changesAfter: window.vditorEditorChanges.length };
+      }, target);
+      expect(result).toEqual({ selected: target.text, restored: target.text, keptNodes: true,
+        backward: true, changesBefore: result.changesBefore, changesAfter: result.changesBefore });
+      expect(await value(page)).toBe(original);
+      await expect(editor.locator('img, script, [onerror]')).toHaveCount(0);
+      await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' edited');
+      const edited = original.replace('Tail marker', 'Tail marker edited');
+      expect(await value(page)).toBe(edited);
+      await verifyUndoRedo(page, original, edited);
+      await expect(editor.locator('img, script, [onerror]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.vditorHtmlExecutions)).toBe(0);
+    });
+  }
+});
+
+test('opening and replacing Markdown retain exact source without a user edit', async ({ page }) => {
+  const original = '\ufeff---\r\ntitle: "中文😀"\r\ncustom: "001"\r\n---\r\n# Title\r\n\r\nLine one  \r\nLine two.\r\n\r\nTail marker';
+  await openEditor(page, original);
+  expect(await value(page)).toBe(original);
+  const replacement = '---\ncustom: keep\n---\n\nA ` spaced ` value and NBSP: left\u00a0right.\n\nTail marker';
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), replacement);
+  expect(await value(page)).toBe(replacement);
+  await expect(page.locator('#fixture-editor')).not.toContainText('custom: keep');
+});
+
+test('body edits preserve frontmatter bytes and replacement clears the previous note history', async ({ page }) => {
+  const prefix = '\ufeff---\r\ntitle: "Metadata only"\r\nflag: false\r\nid: "001"\r\n---\r\n';
+  const original = prefix + '# Body title\r\n\r\nTail marker';
+  const editor = await openEditor(page, original);
+  await expect(editor).not.toContainText('Metadata only');
+  await expect(editor).not.toContainText('flag: false');
+  await expect(editor).not.toContainText('id: "001"');
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' appended');
+  const appended = original + ' appended';
+  expect(await value(page)).toBe(appended);
+  expect((await value(page)).slice(0, prefix.length)).toBe(prefix);
+  await verifyUndoRedo(page, original, appended);
+  const replacement = '---\ncustom: "002"\n---\n\nOther note\n';
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), replacement);
+  expect(await value(page)).toBe(replacement);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  expect(await value(page)).toBe(replacement);
+  await expect(editor).not.toContainText('custom: "002"');
+  await expect(editor).not.toContainText('Tail marker');
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' changed');
+  await verifyUndoRedo(page, replacement, replacement.replace('Other note', 'Other note changed'));
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  expect(await value(page)).toBe(replacement);
+});
+
+test('NBSP survives appending and real edits inside prose and inline code', async ({ page }) => {
+  const original = 'NBSP: left\u00a0right.\n\nInline `code\u00a0gap`.\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' appended');
+  let expected = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('p').filter({ hasText: 'NBSP:' }), 'left', 'edited');
+  expected = expected.replace('left', 'edited');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('code').filter({ hasText: 'code\u00a0gap' }), 'gap', 'space');
+  expected = expected.replace('gap', 'space');
+  expect(await value(page)).toBe(expected);
+  await settleChanges(page, expected);
+});
+
+test('complete code info survives appending and edits inside the code block', async ({ page }) => {
+  const original = '```html source\n<button>Keep payload</button>\n```\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' appended');
+  let expected = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('[data-type="code-block-info"]'), 'html source', 'html source edited');
+  expected = expected.replace('html source', 'html source edited');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('[data-type="code-block"] pre code').first(), 'Keep payload', 'Changed payload');
+  expected = expected.replace('Keep payload', 'Changed payload');
+  expect(await value(page)).toBe(expected);
+  await settleChanges(page, expected);
+});
+
+test('reference titles and unused definitions survive appending and definition edits', async ({ page }) => {
+  const original = '[Reference][later]\n\nTail marker\n\n[later]: https://example.test/path "Reference title"\n[unused]: /unused "Keep definition"\n';
+  const editor = await openEditor(page, original);
+  expect(await value(page)).toBe(original);
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' appended');
+  let expected = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('[data-type="link-ref-defs-block"]').filter({ hasText: 'Reference title' }), 'Reference title', 'Edited title');
+  expected = expected.replace('Reference title', 'Edited title');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('[data-type="link-ref"]').first(), 'Reference', 'Changed reference');
+  expected = expected.replace('[Reference]', '[Changed reference]');
+  expect(await value(page)).toBe(expected);
+  expect(referenceContent(await value(page))).toEqual({
+    definitions: [
+      { label: 'later', destination: 'https://example.test/path', title: 'Edited title' },
+      { label: 'unused', destination: '/unused', title: 'Keep definition' },
+    ],
+    blocks: ['[Changed reference][later]', 'Tail marker appended'],
+  });
+  await settleChanges(page, expected);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), expected);
+  await expect(editor.locator('[data-type="link-ref-defs-block"]').filter({ hasText: '[later]' })).toContainText('Edited title');
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+  expect(referenceContent(await value(page))).toEqual({
+    definitions: [
+      { label: 'later', destination: 'https://example.test/path', title: 'Edited title' },
+      { label: 'unused', destination: '/unused', title: 'Keep definition' },
+    ],
+    blocks: ['[Changed reference][later]', 'Tail marker appended reopened'],
+  });
+});
+
+test('raw HTML stays editable without executing scripts or event handlers', async ({ page }) => {
+  const original = '<script>window.vditorHtmlExecutions += 1</script>\n\n<button id="coral-html-event" onclick="window.vditorHtmlExecutions += 1">Run HTML</button>\n\n<svg onload="window.vditorHtmlExecutions += 1"></svg>\n\n<div><img src="https://external.invalid/block" onerror="window.vditorHtmlExecutions += 1"></div>\n\nBefore <img src="https://external.invalid/inline" onerror="window.vditorHtmlExecutions += 1"> After\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await expect(editor).toContainText('Run HTML');
+  await expect(editor.locator('script, img, [onclick], [onload], [onerror]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.vditorHtmlExecutions)).toBe(0);
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' appended');
+  const expected = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(expected);
+  await editor.locator('p').filter({ hasText: 'Run HTML' }).click();
+  await replaceText(page, editor.locator('p').filter({ hasText: 'Run HTML' }), 'Run HTML', 'Edited HTML');
+  expect(await value(page)).toBe(expected.replace('Run HTML', 'Edited HTML'));
+  await expect(editor.locator('script, img, [onclick], [onload], [onerror]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.vditorHtmlExecutions)).toBe(0);
+});
+
+test('math source remains complete through edits without loading a renderer', async ({ page }) => {
+  const original = 'Inline $x^2 + y_1$ formula.\n\n$$\n\\frac{a}{b}\n$$\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  expect(await value(page)).toBe(original);
+  await expect(editor).toContainText('x^2 + y_1');
+  await expect(editor).toContainText('\\frac{a}{b}');
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' appended');
+  let expected = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(expected);
+  await replaceText(page, editor.locator('code[data-type="math-block"]'), '{a}', '{n}');
+  expected = expected.replace('\\frac{a}{b}', '\\frac{n}{b}');
+  expect(await value(page)).toBe(expected);
+  await settleChanges(page, expected);
+});
+
+test('image references retain the destination, title and usage through edits', async ({ page }) => {
+  const original = '![x][id]\n\nTail marker\n\n[id]: </fixture-image.svg?x=1&amp;y=2> "Image title"\n';
+  const editor = await openEditor(page, original);
+  expect(await value(page)).toBe(original);
+  await expect(editor.locator('img')).toHaveAttribute('src', '/fixture-image.svg?x=1&y=2');
+  await expect(editor.locator('img')).toHaveAttribute('title', 'Image title');
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' appended');
+  const appended = original.replace('Tail marker', 'Tail marker appended');
+  expect(await value(page)).toBe(appended);
+  await verifyUndoRedo(page, original, appended);
+  await replaceText(page, editor.locator('[data-type="link-ref-defs-block"]'), 'Image title', 'Edited image title');
+  const edited = appended.replace('Image title', 'Edited image title');
+  expect(await value(page)).toBe(edited);
+  await verifyUndoRedo(page, appended, edited);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+  await expect(editor.locator('img')).toHaveAttribute('src', '/fixture-image.svg?x=1&y=2');
+  await expect(editor.locator('img')).toHaveAttribute('title', 'Edited image title');
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+  expect(referenceContent(await value(page))).toEqual({
+    definitions: [{ label: 'id', destination: '</fixture-image.svg?x=1&amp;y=2>', title: 'Edited image title' }],
+    blocks: ['![x][id]', 'Tail marker appended reopened'],
+  });
+});
+
+test('hard breaks remain real line breaks through edits, history and reopening', async ({ page }) => {
+  const cases = [
+    { source: 'Line one  \nLine two\n\nTail marker\n', selector: 'p', first: 'Line one', before: 'Line two', after: 'Edited line', breaks: 1 },
+    { source: 'A\\\n\\\nB\n\nTail marker\n', selector: 'p', first: 'A', before: 'B', after: 'Edited B', breaks: 2 },
+    { source: '> A\\\n> B\n\nTail marker\n', selector: 'blockquote p', first: 'A', before: 'B', after: 'Edited B', breaks: 1 },
+    { source: '- A\\\n  B\n\nTail marker\n', selector: 'li', first: 'A', before: 'B', after: 'Edited B', breaks: 1 },
+  ];
+  for (const scenario of cases) {
+    await test.step(scenario.source, async () => {
+      const editor = await openEditor(page, scenario.source);
+      expect(await value(page)).toBe(scenario.source);
+      const block = editor.locator(scenario.selector).filter({ hasText: new RegExp('^' + scenario.first) });
+      await expect(block.locator('br')).toHaveCount(scenario.breaks);
+      await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' appended');
+      const appended = await value(page);
+      expect(hardBreaks(appended)).toBe(scenario.breaks);
+      expect(appended).toContain('Tail marker appended');
+      await verifyUndoRedo(page, scenario.source, appended);
+      await replaceText(page, block, scenario.before, scenario.after);
+      const edited = await value(page);
+      expect(edited).toBe(appended.replace(scenario.before, scenario.after));
+      expect(hardBreaks(edited)).toBe(scenario.breaks);
+      await expect(block.locator('br')).toHaveCount(scenario.breaks);
+      await verifyUndoRedo(page, appended, edited);
+      await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+      await expect(block.locator('br')).toHaveCount(scenario.breaks);
+      await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+      expect(hardBreaks(await value(page))).toBe(scenario.breaks);
+      expect(await value(page)).toContain('Tail marker appended reopened');
+    });
+  }
+});
+
+test('Shift Enter creates a persistent break and ignores an empty trailing placeholder', async ({ page }, testInfo) => {
+  const original = 'A\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await editor.evaluate(element => {
+    window.vditorBreakEvents = [];
+    const path = (node: Node | null) => {
+      const result: number[] = [];
+      while (node && node !== element) {
+        const parent: ParentNode | null = node.parentNode;
+        if (!parent) break;
+        result.unshift(Array.from(parent.childNodes).indexOf(node as ChildNode));
+        node = parent;
+      }
+      return result;
+    };
+    const record = (event: Event) => {
+      const selection = getSelection()!;
+      window.vditorBreakEvents.push({ type: event.type, inputType: (event as InputEvent).inputType ?? '', html: element.innerHTML,
+        anchorPath: path(selection.anchorNode), anchorOffset: selection.anchorOffset,
+        focusPath: path(selection.focusNode), focusOffset: selection.focusOffset });
+    };
+    element.addEventListener('beforeinput', record, true);
+    element.addEventListener('input', record, true);
+    element.addEventListener('keyup', record, true);
+  });
+  await editor.locator('p').filter({ hasText: /^A$/ }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Enter');
+  expect(await value(page)).not.toMatch(/^A\\(?:\n|$)/);
+  expect(hardBreaks(await value(page))).toBe(0);
+  await page.keyboard.insertText('B');
+  const edited = await value(page);
+  await testInfo.attach('line-break-events.json', { body: JSON.stringify({ markdown: edited, events: await page.evaluate(() => window.vditorBreakEvents) }, null, 2), contentType: 'application/json' });
+  expect(hardBreaks(edited), JSON.stringify(edited)).toBe(1);
+  expect(edited).toContain('A\\\nB');
+  await expect(editor.locator('p').filter({ hasText: /^A/ }).locator('br')).toHaveCount(1);
+  await verifyUndoRedo(page, original, edited);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+  await expect(editor.locator('p').filter({ hasText: /^A/ }).locator('br')).toHaveCount(1);
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+  expect(hardBreaks(await value(page))).toBe(1);
+  await page.evaluate(() => window.vditorEditorFixture.setMarkdown(''));
+  await page.keyboard.insertText('Empty note still accepts input');
+  expect(await value(page)).toBe('Empty note still accepts input');
+});
+
+test('Wiki links keep their editable fields and table cell boundaries', async ({ page }, testInfo) => {
+  const original = '| Name | Image |\n| --- | --- |\n| [[Target|中文]] | ![image](/fixture-image.svg) |\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  expect(await value(page)).toBe(original);
+  await expect(editor.locator('tbody td')).toHaveCount(2);
+  await expect(editor.locator('[data-coral-wiki]')).toHaveText('[[Target|中文]]');
+  await expect(editor.locator('tbody td').last().locator('img')).toHaveAttribute('src', '/fixture-image.svg');
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' appended');
+  const appended = await value(page);
+  await verifyUndoRedo(page, original, appended);
+  await replaceText(page, editor.locator('[data-coral-wiki]'), 'Target', 'Other');
+  let edited = await value(page);
+  expect(edited.match(/\[\[[^\]\n]*\]\]/g)).toEqual(['[[Other|中文]]']);
+  await verifyUndoRedo(page, appended, edited);
+  const targetEdit = edited;
+  await replaceText(page, editor.locator('[data-coral-wiki]'), '中文', '新标签');
+  edited = await value(page);
+  expect(edited.match(/\[\[[^\]\n]*\]\]/g)).toEqual(['[[Other|新标签]]']);
+  await verifyUndoRedo(page, targetEdit, edited);
+  await expect(editor.locator('tbody td')).toHaveCount(2);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+  await expect(editor.locator('tbody td')).toHaveCount(2);
+  await expect(editor.locator('tbody td').first()).toHaveText('[[Other|新标签]]');
+  await expect(editor.locator('tbody td').last().locator('img')).toHaveAttribute('src', '/fixture-image.svg');
+  await appendToBlock(page, editor.locator('tbody td').first(), ' ');
+  const afterSpace = await editor.evaluate(element => { const selection = getSelection();
+    const node = selection?.anchorNode; const parent = node instanceof Element ? node : node?.parentElement;
+    return { html: element.innerHTML, cell: parent?.closest<HTMLTableCellElement>('td')?.cellIndex, offset: selection?.anchorOffset }; });
+  await testInfo.attach('wiki-space.json', { body: JSON.stringify(afterSpace, null, 2), contentType: 'application/json' });
+  expect(afterSpace.cell).toBe(0);
+  await page.keyboard.type('[[New|', { delay: 20 });
+  await page.keyboard.insertText('新');
+  await page.keyboard.type(']]', { delay: 20 });
+  const withNewLink = await value(page);
+  await testInfo.attach('wiki-typed.json', { body: JSON.stringify({ markdown: withNewLink, html: await editor.innerHTML() }, null, 2), contentType: 'application/json' });
+  expect(withNewLink.match(/\[\[[^\]\n]*\]\]/g)).toEqual(['[[Other|新标签]]', '[[New|新]]']);
+  await expect(editor.locator('tbody td')).toHaveCount(2);
+  await expect(editor.locator('tbody td').first()).toHaveText('[[Other|新标签]] [[New|新]]');
+  await verifyUndoRedo(page, edited, withNewLink);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), withNewLink);
+  await expect(editor.locator('tbody td')).toHaveCount(2);
+  await expect(editor.locator('tbody td').first()).toHaveText('[[Other|新标签]] [[New|新]]');
+  await expect(editor.locator('tbody td').last().locator('img')).toHaveAttribute('src', '/fixture-image.svg');
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' reopened');
+  expect((await value(page)).match(/\[\[[^\]\n]*\]\]/g)).toEqual(['[[Other|新标签]]', '[[New|新]]']);
+  expect(await value(page)).toContain('Tail marker appended reopened');
+});
+
+test('CJK punctuation emphasis keeps its content through table edits and reopening', async ({ page }) => {
+  const prose = '这里是**“重点”**内容。 **参考答案：**不能。 这里是*“重点”*内容。';
+  const original = '**参考答案：**不能。这里是**“重点”**内容。\n\n| Value |\n| --- |\n| ' + prose + ' |\n\n`这里是**“代码”**内容。`\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  const checkMarks = async () => {
+    await expect(editor.locator('p').first().locator('strong')).toHaveText(['参考答案：', '“重点”']);
+    await expect(editor.locator('td strong')).toHaveText(['“重点”', '参考答案：']);
+    await expect(editor.locator('td em')).toHaveText('“重点”');
+    await expect(editor.locator('code strong')).toHaveCount(0);
+    expect(await editor.innerHTML()).not.toMatch(/coralcompat[0-9a-f]{32}/);
+  };
+  await checkMarks();
+  expect(await value(page)).toBe(original);
+  await replaceText(page, editor.locator('td strong').first(), '重点', '新重点🙂');
+  const edited = await value(page);
+  expect(edited).toContain(prose.replace('重点', '新重点🙂'));
+  expect(edited).toContain('`这里是**“代码”**内容。`');
+  await verifyUndoRedo(page, original, edited);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+  await expect(editor.locator('td strong')).toHaveText(['“新重点🙂”', '参考答案：']);
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' typed');
+  await expect(editor.locator('td strong')).toHaveText(['“新重点🙂”', '参考答案：']);
+  await expect(editor.locator('td em')).toHaveText('“重点”');
+  expect(await value(page)).toContain('Tail marker typed');
+});
+
+test('Wiki preview clicks stay in the editor before and after snapshot restoration', async ({ page }) => {
+  const original = '| Wiki |\n| --- |\n| [[Target|Label]] |\n\nTail marker\n';
+  await page.goto(origin);
+  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, true), original);
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  const preview = editor.locator('[data-coral-wiki] .vditor-ir__preview a');
+  await expect(preview).toHaveAttribute('href', '/fixture-wiki-target');
+  await preview.click();
+  await expect(page).toHaveURL(origin + '/');
+  expect(await value(page)).toBe(original);
+  await page.evaluate(() => {
+    const snapshot = window.vditorEditorFixture.capture();
+    window.vditorEditorFixture.restore(snapshot);
+    getSelection()?.removeAllRanges();
+  });
+  await editor.press('ControlOrMeta+End');
+  await expect(preview).toBeVisible();
+  await preview.click();
+  await expect(page).toHaveURL(origin + '/');
+  await replaceText(page, editor.locator('[data-coral-wiki] .vditor-ir__marker'), 'Target', 'Other');
+  expect(await value(page)).toContain('[[Other|Label]]');
+  await expect(editor.locator('td')).toHaveCount(1);
+});
+
+test('rich snapshots keep runtime styles outside content and resolve relative images before loading', async ({ page }) => {
+  const original = '- [ ] Pending task\n- [x] Done task\n\nInline $x^2$.\n\n![Relative](assets/pixel.svg)\n\n![Reference][pic]\n\n[pic]: assets/pixel.svg "Title"\n\n![Absolute](/fixture-image.svg)\n\n```html source\n<style style="">literal</style>\n```\n\nTail marker\n';
+  await page.goto(origin);
+  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, true), original);
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  await expect(editor.locator('.katex')).toBeVisible();
+  await expect(editor.locator('img')).toHaveCount(3);
+  for (const image of await editor.locator('img').all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg');
+  expect(await value(page)).toBe(original);
+  await expect(editor.locator('style')).toHaveCount(0);
+  await page.evaluate(() => {
+    const fixture = window.vditorEditorFixture;
+    for (const element of fixture.element.querySelectorAll<HTMLElement>('input,.vditor-ir__preview')) element.style.cssText = '';
+    const style = document.createElement('style');
+    style.nonce = document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content;
+    fixture.element.querySelector('.vditor-ir__preview')!.prepend(style);
+    const snapshot = fixture.capture();
+    const template = document.createElement('template');
+    template.innerHTML = snapshot.html;
+    if (template.content.querySelector('[style=""],style')) throw new Error('Snapshot retained runtime styles');
+    fixture.restore(snapshot);
+  });
+  await expect(editor.locator('.katex')).toBeVisible();
+  for (const image of await editor.locator('img').all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg');
+  expect(await value(page)).toBe(original);
+  await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' typed');
+  expect(await value(page)).toContain('<style style="">literal</style>');
+  expect(await value(page)).toContain('![Relative](assets/pixel.svg)');
+  expect(await value(page)).toContain('[pic]: assets/pixel.svg "Title"');
+  const edited = await value(page);
+  await verifyUndoRedo(page, original, edited);
+  await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), edited);
+  await expect(editor.locator('.katex')).toBeVisible();
+  for (const image of await editor.locator('img').all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg');
+  expect(await value(page)).toBe(edited);
+});
+
+test('direct Lute conversion keeps complete fields and caret offsets through three spins', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const code = '[data-type="code-block-info"]';
+  const references = '[data-type="link-ref-defs-block"]';
+  const cases = [
+    {
+      source: '~~~html source &amp; literal\nx\n~~~\n', selector: code, offset: 7,
+      fields: [{ kind: 'code-block-info', text: 'html source &amp; literal', carets: [7] }], images: [],
+    },
+    {
+      source: '> ```python\tfull info\n> x\n> ```\n', selector: code, offset: 8,
+      fields: [{ kind: 'code-block-info', text: 'python\tfull info', carets: [8] }], images: [],
+    },
+    {
+      source: '[中文标签]\n\n[中文标签]: <https://example.test/中文> "Line one\nline two"\n', selector: references, offset: 12,
+      fields: [{ kind: 'link-ref-defs-block', text: '[中文标签]: <https://example.test/中文> "Line one\nline two"\n', carets: [12] }], images: [],
+    },
+    {
+      source: '![image][id]\n\n[id]: </fixture-image.svg?x=1&amp;y=2> \'Title with "quotes"\'\n', selector: references, offset: 14,
+      fields: [{ kind: 'link-ref-defs-block', text: '[id]: </fixture-image.svg?x=1&amp;y=2> \'Title with "quotes"\'\n', carets: [14] }],
+      images: [{ source: '/fixture-image.svg?x=1&y=2', title: 'Title with "quotes"' }],
+    },
+    {
+      source: 'Note[^n].\n\n[^n]: /url "Footnote title"\n', selector: undefined, offset: 0,
+      fields: [], images: [],
+    },
+    {
+      source: '```coralcompatdeadbeefc0 user text\nx\n```\n\n[x]: https://coral.invalid/coralcompatold/r/0 "User title"\n', selector: code, offset: 3,
+      fields: [
+        { kind: 'code-block-info', text: 'coralcompatdeadbeefc0 user text', carets: [3] },
+        { kind: 'link-ref-defs-block', text: '[x]: https://coral.invalid/coralcompatold/r/0 "User title"\n', carets: [] },
+      ], images: [],
+    },
+  ];
+  for (const scenario of cases) {
+    await test.step(scenario.source, async () => {
+      const snapshots = await page.evaluate(({ source, selector, offset }) =>
+        window.vditorLuteFixture(source, selector ? { selector, offset } : undefined), scenario);
+      expect(snapshots).toHaveLength(4);
+      for (const snapshot of snapshots) {
+        expect(snapshot.markdown).toBe(scenario.source);
+        expect(snapshot.fields).toEqual(scenario.fields);
+        expect(snapshot.images).toEqual(scenario.images);
+        expect(snapshot.leakedTokens).toBe(false);
+      }
+    });
+  }
+});
+
+test('dense protected fields retain Wiki labels, pipes, breaks, code info and references', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const indexes = Array.from({ length: 24 }, (_, index) => index);
+  const prose = indexes.map(index => '[[Target' + index + '|Label' + index + ']] and pipe\\|' + index + '\\\nBreak' + index).join('\n\n');
+  const table = '| Wiki | Pipe |\n| --- | --- |\n' + indexes.map(index => '| [[Table' + index + '|Cell' + index + ']] | a' + index + '\\|b' + index + ' |').join('\n');
+  const code = indexes.map(index => '```lang' + index + ' full info\nPayload' + index + '\n```').join('\n\n');
+  const definitions = indexes.map(index => '[ref' + index + ']: /target' + index + ' "Title ' + index + '"\n').join('');
+  const source = prose + '\n\n' + table + '\n\n' + code + '\n\n' + definitions;
+  const snapshots = await page.evaluate(source => window.vditorLuteFixture(source), source);
+  expect(snapshots).toHaveLength(4);
+  for (const snapshot of snapshots) {
+    expect(snapshot.leakedTokens).toBe(false);
+    expect(snapshot.wiki).toEqual([
+      ...indexes.map(index => '[[Target' + index + '|Label' + index + ']]'),
+      ...indexes.map(index => '[[Table' + index + '|Cell' + index + ']]'),
+    ]);
+    expect(snapshot.tables).toEqual([[['Wiki', 'Pipe'], ...indexes.map(index => ['[[Table' + index + '|Cell' + index + ']]', 'a' + index + '|b' + index])]]);
+    expect(hardBreaks(snapshot.markdown)).toBe(24);
+    for (const index of indexes) expect(snapshot.markdown).toContain('pipe\\|' + index + '\\\nBreak' + index);
+    expect(snapshot.fields.filter(field => field.kind === 'code-block-info').map(field => field.text))
+      .toEqual(indexes.map(index => 'lang' + index + ' full info'));
+    expect(snapshot.fields.filter(field => field.kind === 'link-ref-defs-block').map(field => field.text).join('')).toBe(definitions);
+    expect(referenceContent(snapshot.markdown).definitions).toEqual(referenceContent(source).definitions);
+    expect(snapshot.images).toEqual([]);
+  }
+});
+
+test('code info round trips Unicode, punctuation, whitespace and backslashes through edits and history', async ({ page }) => {
+  const cases = ['html source 参数😀 --strict', 'js title="a:b" path=C:\\notes', 'plain café +,-_=', 'rust braces={x}  two spaces'];
+  for (const info of cases) {
+    await test.step(info, async () => {
+      const original = '```' + info + '\nKeep payload\n```\n\nTail marker\n';
+      const editor = await openEditor(page, original);
+      expect(await value(page)).toBe(original);
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.insertText(' appended');
+      const appended = original.replace('Tail marker', 'Tail marker appended');
+      expect(await value(page)).toBe(appended);
+      await verifyUndoRedo(page, original, appended);
+      await replaceText(page, editor.locator('[data-type="code-block-info"]'), info, info + ' edited');
+      const edited = appended.replace(info, info + ' edited');
+      expect(await value(page)).toBe(edited);
+      await verifyUndoRedo(page, appended, edited);
+      await page.evaluate(() => {
+        window.vditorCopiedText = [];
+        document.execCommand = command => {
+          if (command === 'copy') {
+            const textarea = document.activeElement as HTMLTextAreaElement;
+            window.vditorCopiedText.push(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd));
+          }
+          return true;
+        };
+      });
+      await editor.locator('pre.vditor-ir__preview').hover();
+      await editor.locator('.vditor-copy__button').click();
+      expect(await page.evaluate(() => window.vditorCopiedText)).toEqual(['Keep payload']);
+    });
+  }
+});
+
+test('reference titles round trip Unicode, punctuation, spaces and escapes through edits and history', async ({ page }) => {
+  const cases = ['中文 😀 title', 'punctuation : / ? = &', 'two  spaces', 'backslash \\\\ and \\"quote\\"'];
+  for (const title of cases) {
+    await test.step(title, async () => {
+      const original = '[Label][ref]\n\nTail marker\n\n[ref]: /target "' + title + '"\n[unused]: /spare "Keep"\n';
+      const editor = await openEditor(page, original);
+      expect(await value(page)).toBe(original);
+      await appendToBlock(page, editor.locator('p').filter({ hasText: 'Tail marker' }), ' appended');
+      const appended = original.replace('Tail marker', 'Tail marker appended');
+      expect(await value(page)).toBe(appended);
+      await verifyUndoRedo(page, original, appended);
+      await replaceText(page, editor.locator('[data-type="link-ref-defs-block"]'), title, title + ' edited');
+      const edited = appended.replace(title, title + ' edited');
+      expect(await value(page)).toBe(edited);
+      await verifyUndoRedo(page, appended, edited);
+    });
+  }
+});
+
+test('destroy cancels pending input work and does not call a detached editor', async ({ page }) => {
+  await openEditor(page, 'Tail marker\n');
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' pending');
+  const lifecycle = await page.evaluate(() => {
+    const pending = window.vditorPendingTimeouts();
+    const changes = window.vditorEditorChanges.length;
+    window.vditorEditorFixture.destroy();
+    return { pending, remaining: window.vditorPendingTimeouts(), changes };
+  });
+  expect(lifecycle.pending).toBeGreaterThan(0);
+  expect(lifecycle.remaining).toBe(0);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(page.locator('#fixture-editor [contenteditable]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.vditorEditorChanges.length)).toBe(lifecycle.changes);
+  expect(await page.evaluate(() => window.vditorPendingTimeouts())).toBe(0);
+});
+
+test('Tab from the final table cell adds an editable row that survives undo and reopening', async ({ page }) => {
+  const original = '| Name | Value |\n| --- | --- |\n| 中文🙂 | |\n\nTail marker\n';
+  const editor = await openEditor(page, original);
+  await editor.locator('tbody td').last().click();
+  await page.keyboard.insertText('新值');
+  await expect(editor.locator('tbody td')).toHaveText(['中文🙂', '新值']);
+  const typed = await value(page);
+  await verifyUndoRedo(page, original, typed);
+  await page.keyboard.press('Tab');
+  await expect(editor.locator('table tr')).toHaveCount(3);
+  expect(await page.evaluate(() => {
+    const node = getSelection()?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    const cell = element?.closest<HTMLTableCellElement>('td,th');
+    return cell && { row: (cell.parentElement as HTMLTableRowElement).rowIndex, column: cell.cellIndex };
+  })).toEqual({ row: 2, column: 0 });
+  const added = await value(page);
+  const rows = added.split('\n').filter(line => /^\|/.test(line)).filter((_line, index) => index !== 1)
+    .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+  expect(rows).toEqual([['Name', 'Value'], ['中文🙂', '新值'], ['', '']]);
+  await settleChanges(page, added);
+  await verifyUndoRedo(page, typed, added);
+  await expect(editor.locator('table tr')).toHaveCount(3);
+  await page.evaluate(markdown => window.mountVditorFixture(markdown), added);
+  await expect(editor.locator('table tr')).toHaveCount(3);
+  expect(await value(page)).toBe(added);
+  await editor.locator('tbody tr').last().locator('td').first().click();
+  await page.keyboard.insertText('新行');
+  await expect(editor.locator('tbody tr').last().locator('td')).toHaveText(['新行', '']);
+  expect(await value(page)).toContain('新行');
+});

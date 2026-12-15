@@ -485,6 +485,7 @@ test('navigate a dense directory and return from editing without losing the curr
   await page.getByRole('link', { name: '编辑', exact: true }).click();
   await expectSimpleWorkspace(page);
   await expect(page.getByRole('navigation', { name: '目录树', exact: true }).locator('[aria-current="page"]')).toHaveAttribute('href', /directory=/);
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   await page.locator('.cm-content').fill('---\ntitle: 第 10 节 · 长标题中的目录导航与笔记定位\n---\n# 更新后的正文\n\n已修改并保存。');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.locator('#save-status')).toHaveText('已保存');
@@ -2086,9 +2087,11 @@ for (const copied of [false, true]) for (const saverIndex of [0, 1]) {
         const target = applicationUrl + '/edit?' + new URLSearchParams({ uri: created.uri });
         await page.goto(target);
         await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+        await page.locator('button[data-mode="write"]').click();
         await expect(page).toHaveURL(/[?&]draft=[A-Za-z0-9_-]{8,100}(?:&|$)/);
         await second.goto(copied ? page.url() : target);
         await expect(second.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+        await second.locator('button[data-mode="write"]').click();
         await expect(second).toHaveURL(/[?&]draft=[A-Za-z0-9_-]{8,100}(?:&|$)/);
         const firstEditorId = new URL(page.url()).searchParams.get('draft');
         const secondEditorId = new URL(second.url()).searchParams.get('draft');
@@ -2281,6 +2284,7 @@ test('same-note tabs keep independent drafts and directory recovery preserves co
   const target = applicationUrl + '/edit?' + new URLSearchParams({ uri });
   await page.goto(target);
   await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  await page.locator('button[data-mode="write"]').click();
   await page.getByRole('textbox', { name: 'Markdown 正文', exact: true }).press('ControlOrMeta+A');
   await page.keyboard.insertText('First tab work');
   await expect(page.locator('#editor')).toHaveValue('First tab work');
@@ -2288,6 +2292,7 @@ test('same-note tabs keep independent drafts and directory recovery preserves co
   const second = await context.newPage();
   await second.goto(target);
   await expect(second.locator('button[data-mode="live"]')).toBeEnabled();
+  await second.locator('button[data-mode="write"]').click();
   await expect(second.locator('#editor')).toHaveValue('First tab work');
   await expect(second.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toHaveText('First tab work');
   await second.getByRole('textbox', { name: 'Markdown 正文', exact: true }).press('ControlOrMeta+A');
@@ -2569,20 +2574,21 @@ for (const sample of [
   { name: 'ascii', source: 'left Select me right', selected: 'Select me', from: 5, to: 14, replaced: 'left 替换 right' },
   { name: 'chinese', source: '鼠标拖选这段文字，应该能看到清晰的选区。', selected: '鼠标拖选这段文字', from: 0, to: 8, replaced: '替换，应该能看到清晰的选区。' },
   { name: 'unicode', source: 'left 😀中文 right', selected: '😀中文', from: 5, to: 9, replaced: 'left 替换 right' },
-]) for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) for (const reverse of [false, true]) {
-  test(`generated mouse selection paint keeps copy and replace for ${sample.name} at ${width}px in ${colorScheme} ${reverse ? 'backward' : 'forward'}`, async ({ page, applicationUrl }, testInfo) => {
+]) for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) for (const reverse of [false, true]) for (const mode of ['write', 'live']) {
+  test(`generated ${mode} mouse selection paint keeps copy and replace for ${sample.name} at ${width}px in ${colorScheme} ${reverse ? 'backward' : 'forward'}`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme });
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: applicationUrl });
     await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: 'coral://vault/default/项目设计.md' }));
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-    await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await page.locator(`button[data-mode="${mode}"]`).click();
     await editor.click();
     await editor.press('ControlOrMeta+a');
     await page.keyboard.insertText(sample.source);
     await expect(editor).toHaveText(sample.source);
     await editor.press('Home');
-    const endpoints = await editor.locator('.cm-line').first().evaluate((line, offsets) => offsets.map(offset => {
+    const endpoints = await editor.locator(mode === 'live' ? 'p' : '.cm-line').first().evaluate((line, offsets) => offsets.map(offset => {
       const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const length = node.textContent!.length;
@@ -2602,9 +2608,9 @@ for (const sample of [
     await page.mouse.down();
     await page.mouse.move(endpoints[1].x, endpoints[1].y, { steps: 15 });
     await page.mouse.up();
-    const selection = await page.evaluate(() => {
+    const selection = await page.evaluate(mode => {
       const selected = window.getSelection()!;
-      const content = document.querySelector('.cm-content')!;
+      const content = document.querySelector(mode === 'live' ? '#live-markdown-editor .vditor-ir [contenteditable="true"]' : '.cm-content')!;
       const offsets = [[selected.anchorNode!, selected.anchorOffset], [selected.focusNode!, selected.focusOffset]] as const;
       return { text: selected.toString(), offsets: offsets.map(([node, offset]) => {
         const range = document.createRange();
@@ -2612,15 +2618,19 @@ for (const sample of [
         range.setEnd(node, offset);
         return range.toString().length;
       }) };
-    });
+    }, mode);
     expect(selection.text.length).toBeGreaterThan(3);
     expect(selection).toEqual({ text: sample.selected, offsets: reverse ? [sample.to, sample.from] : [sample.from, sample.to] });
-    const highlight = page.locator('.cm-selectionBackground').first();
-    await expect(highlight).toBeVisible();
-    const box = (await highlight.boundingBox())!;
-    const point = { x: Math.floor(box.x + box.width / 2), y: Math.ceil(box.y) + 1 };
+    const box = mode === 'live'
+      ? await page.evaluate(() => {
+        const bounds = getSelection()!.getRangeAt(0).getBoundingClientRect();
+        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+      })
+      : (await page.locator('.cm-selectionBackground').first().boundingBox())!;
+    expect(box.width).toBeGreaterThan(0);
+    const points = [-2, -1, 0, 1, 2].map(offset => ({ x: Math.floor(box.x + box.width / 2) + offset, y: Math.floor(box.y + box.height) - 2 }));
     const after = await page.screenshot({ path: testInfo.outputPath('editor-mouse-selection.png') });
-    const pixels = await page.evaluate(async ({ screenshots, point }) => {
+    const pixels = await page.evaluate(async ({ screenshots, points }) => {
       return Promise.all(screenshots.map(async data => {
         const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))], { type: 'image/png' }));
         const canvas = document.createElement('canvas');
@@ -2628,11 +2638,15 @@ for (const sample of [
         const context = canvas.getContext('2d')!;
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
-        return Array.from(context.getImageData(point.x, point.y, 1, 1).data).slice(0, 3);
+        return points.map(point => Array.from(context.getImageData(point.x, point.y, 1, 1).data).slice(0, 3));
       }));
-    }, { screenshots: [before.toString('base64'), after.toString('base64')], point });
+    }, { screenshots: [before.toString('base64'), after.toString('base64')], points });
+    const differences = points.map((_, point) => pixels[0][point].reduce((difference, value, index) => difference + Math.abs(value - pixels[1][point][index]), 0));
+    const samplesPath = testInfo.outputPath('selection-paint-samples.json');
+    writeFileSync(samplesPath, JSON.stringify({ box, points, pixels, differences }, null, 2));
+    await testInfo.attach('selection-paint-samples', { path: samplesPath, contentType: 'application/json' });
     // Check the painted background, since an opaque active line can hide a valid selection layer.
-    expect(pixels[0].reduce((difference, value, index) => difference + Math.abs(value - pixels[1][index]), 0)).toBeGreaterThan(30);
+    expect(differences.filter(difference => difference > 30).length).toBeGreaterThan(points.length / 2);
     await editor.press('ControlOrMeta+c');
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sample.selected);
     await page.keyboard.insertText('替换');
@@ -2902,6 +2916,7 @@ test('bilingual notes add and edit a language while browsing and search show one
   await page.keyboard.press('Enter');
   await expect(page.locator('article')).toHaveAttribute('lang', 'en');
   await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
   await page.getByRole('textbox', { name: 'Markdown 正文', exact: true }).fill('# KV Cache\n\n## Bandwidth\n\nKV Cache bandwidth was updated.');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.locator('#save-status')).toHaveText('已保存');
@@ -3274,6 +3289,145 @@ test('editing todo dates preserves multiline task text from MCP', async ({ page,
   } finally { await client.close(); }
 });
 
+test('live and source edits share undo, redo and a new history branch', async ({ page, applicationUrl }) => {
+  const response = await page.request.post(applicationUrl + '/new', {
+    form: { vault: 'default', title: 'Shared editor history', content: 'Before 中文😀\n\nTail' }, headers: { Accept: 'application/json' },
+  });
+  expect(response.ok()).toBeTruthy();
+  const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
+  const original = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text();
+  await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+  const content = page.locator('#editor');
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText('A');
+  await expect(content).toHaveValue(original + 'A');
+  await page.locator('button[data-mode="write"]').click();
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText('B');
+  await expect(content).toHaveValue(original + 'AB');
+  await page.locator('button[data-mode="live"]').click();
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText('C');
+  await expect(content).toHaveValue(original + 'ABC');
+  for (const ending of ['AB', 'A', '']) {
+    await editor.press('ControlOrMeta+z');
+    await expect(content).toHaveValue(original + ending);
+    await expect(editor.locator('p').last()).toHaveText('Tail' + ending);
+  }
+  for (const ending of ['A', 'AB', 'ABC']) {
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(content).toHaveValue(original + ending);
+  }
+  await editor.press('ControlOrMeta+z');
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText('D');
+  await editor.press('ControlOrMeta+Shift+z');
+  await expect(content).toHaveValue(original + 'ABD');
+  await editor.press('ControlOrMeta+s');
+  await expect(page.locator('#save-status')).toHaveText('已保存');
+  expect(await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text()).toBe(original + 'ABD');
+});
+
+for (const sample of [
+  { name: 'ASCII', characters: ['A', 'B'] },
+  { name: 'CJK', characters: ['中', '文'] },
+  { name: 'emoji', characters: ['😀', '🙂'] },
+]) for (const reverse of [false, true]) {
+  test(`live typing groups ${sample.name} characters and a quick native selection starts independent history ${reverse ? 'backward' : 'forward'}`, async ({ page, applicationUrl }, testInfo) => {
+    const response = await page.request.post(applicationUrl + '/new', {
+      form: { vault: 'default', title: 'Live selection history', content: 'left Select me right' }, headers: { Accept: 'application/json' },
+    });
+    expect(response.ok()).toBeTruthy();
+    const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
+    const original = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text();
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+    const content = page.locator('#editor');
+    await editor.press('ControlOrMeta+End');
+    await editor.evaluate(element => {
+      const inputTimes: number[] = [];
+      (element as HTMLElement & { inputTimes: number[] }).inputTimes = inputTimes;
+      element.addEventListener('beforeinput', event => {
+        if ((event as InputEvent).inputType === 'insertText') inputTimes.push(event.timeStamp);
+      }, true);
+    });
+    await page.keyboard.insertText(sample.characters[0]);
+    await page.keyboard.insertText(sample.characters[1]);
+    const typed = sample.characters.join('');
+    expect(await editor.locator('p').last().evaluate((paragraph, { typed, reverse }) => {
+      const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const offset = node.textContent!.lastIndexOf(typed);
+        if (offset === -1) continue;
+        const selection = getSelection()!;
+        selection.setBaseAndExtent(node, offset + (reverse ? typed.length : 0), node, offset + (reverse ? 0 : typed.length));
+        return selection.toString();
+      }
+      throw new Error('Typed characters are not in the live editor');
+    }, { typed, reverse })).toBe(typed);
+    await page.keyboard.insertText('替换');
+    const inputTimes = await editor.evaluate(element => (element as HTMLElement & { inputTimes: number[] }).inputTimes);
+    const timingPath = testInfo.outputPath('history-input-times.json');
+    writeFileSync(timingPath, JSON.stringify({ sample: sample.name, reverse, inputTimes }, null, 2));
+    await testInfo.attach('history-input-times', { path: timingPath, contentType: 'application/json' });
+    expect(inputTimes).toHaveLength(3);
+    expect(inputTimes[1] - inputTimes[0]).toBeLessThan(500);
+    expect(inputTimes[2] - inputTimes[1]).toBeLessThan(500);
+    await expect(content).toHaveValue(original + '替换');
+    await editor.press('ControlOrMeta+z');
+    await expect(content).toHaveValue(original + typed);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(typed);
+    await editor.press('ControlOrMeta+z');
+    await expect(content).toHaveValue(original);
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(content).toHaveValue(original + typed);
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(content).toHaveValue(original + '替换');
+    await editor.press('ControlOrMeta+z');
+    await expect(content).toHaveValue(original + typed);
+    await page.keyboard.insertText('分支');
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(content).toHaveValue(original + '分支');
+    await editor.press('ControlOrMeta+s');
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).body()).toEqual(Buffer.from(original + '分支', 'utf8'));
+  });
+}
+
+test('live composition commits once and undo never restores a partial composition', async ({ page, context, applicationUrl }) => {
+  const response = await page.request.post(applicationUrl + '/new', {
+    form: { vault: 'default', title: 'Live composition history', content: 'Before\n\nTail' }, headers: { Accept: 'application/json' },
+  });
+  expect(response.ok()).toBeTruthy();
+  const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
+  const original = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text();
+  await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+  await editor.press('ControlOrMeta+End');
+  const session = await context.newCDPSession(page);
+  try {
+    await session.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+    await session.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await session.send('Input.insertText', { text: '中文' });
+    await expect(page.locator('#editor')).toHaveValue(original + '中文');
+    await editor.press('ControlOrMeta+z');
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect(editor.locator('p').last()).toHaveText('Tail');
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(page.locator('#editor')).toHaveValue(original + '中文');
+    await expect(editor.locator('p').last()).toHaveText('Tail中文');
+    await editor.press('ControlOrMeta+s');
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    const downloaded = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    expect(await downloaded.body()).toEqual(Buffer.from(original + '中文', 'utf8'));
+  } finally { await session.detach(); }
+});
+
 test('todo conflicts retain the latest tasks and exact unsaved text without JavaScript', async ({ browser, applicationUrl }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
@@ -3305,4 +3459,86 @@ test('todo conflicts retain the latest tasks and exact unsaved text without Java
     expect(read.isError).not.toBe(true);
     expect(read.structuredContent).toEqual(updated.structuredContent);
   } finally { await client.close(); await context.close(); }
+});
+
+test('full preview runs only in visible preview modes and live links still follow language changes', async ({ page, applicationUrl }) => {
+  const source = 'Preview scheduling sentinel\n\n[[开发记录]]\n\nTail';
+  const fullRequests: string[] = [];
+  const linkLanguages: string[] = [];
+  let holdNextPreview = false;
+  let releasePreview: (() => void) | undefined;
+  let previewAborted = false;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname !== '/api/preview') return;
+    const body = request.postDataJSON() as { markdown: string; language?: string };
+    if (body.markdown === '[[开发记录]]') linkLanguages.push(body.language ?? '');
+    else fullRequests.push(body.markdown);
+  });
+  page.on('requestfailed', request => {
+    if (new URL(request.url()).pathname === '/api/preview'
+      && request.postDataJSON()?.markdown === source + 'LS') previewAborted = true;
+  });
+  await page.route('**/api/preview', async route => {
+    if (holdNextPreview && route.request().postDataJSON()?.markdown === source + 'LS') {
+      holdNextPreview = false;
+      await new Promise<void>(resolve => { releasePreview = resolve; });
+      await route.fulfill({ json: { html: '<p>Late hidden preview</p>' } });
+    } else await route.continue();
+  });
+  try {
+    const created = await page.request.post(applicationUrl + '/new', {
+      form: { vault: 'default', title: 'Preview scheduling source', content: '原文正文' }, headers: { Accept: 'application/json' },
+    });
+    expect(created.ok()).toBeTruthy();
+    const uri = new URL((await created.json()).url, applicationUrl).searchParams.get('uri')!;
+    await page.goto(applicationUrl + '/languages/new?' + new URLSearchParams({ uri, source_language: 'zh', language: 'en' }));
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await page.locator('button[data-mode="write"]').click();
+    const editor = page.getByRole('textbox', { name: '新版本正文', exact: true });
+    await editor.fill(source);
+    await expect(page.locator('#editor')).toHaveValue(source);
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    expect(fullRequests).toEqual([]);
+
+    await page.locator('button[data-mode="live"]').click();
+    await expect(editor.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
+    await expect.poll(() => linkLanguages).toContain('en');
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('L');
+    await expect(page.locator('#editor')).toHaveValue(source + 'L');
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    expect(fullRequests).toEqual([]);
+
+    await page.getByRole('combobox', { name: '原文语言', exact: true }).selectOption('en');
+    await expect(page.locator('input[name="language"]')).toHaveValue('zh');
+    await expect.poll(() => linkLanguages).toContain('zh');
+    await expect(editor.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    expect(fullRequests).toEqual([]);
+
+    await page.locator('button[data-mode="split"]').click();
+    await expect(page.locator('#preview')).toContainText('TailL');
+    expect(fullRequests).toEqual([source + 'L']);
+    holdNextPreview = true;
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('S');
+    await expect.poll(() => Boolean(releasePreview)).toBeTruthy();
+    await page.locator('button[data-mode="live"]').click();
+    releasePreview!();
+    await expect.poll(() => previewAborted).toBeTruthy();
+    await expect(page.locator('#preview')).toBeEmpty();
+    await expect(editor.locator('p').last()).toHaveText('TailLS');
+
+    await page.locator('button[data-mode="preview"]').click();
+    await expect(page.locator('#preview')).toContainText('TailLS');
+    await expect(page.locator('#preview')).not.toContainText('Late hidden preview');
+    expect(fullRequests).toEqual([source + 'L', source + 'LS', source + 'LS']);
+    await page.locator('button[data-mode="write"]').click();
+    await expect(page.locator('#preview')).toBeEmpty();
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('W');
+    await expect(page.locator('#editor')).toHaveValue(source + 'LSW');
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    expect(fullRequests).toHaveLength(3);
+  } finally { releasePreview?.(); }
 });

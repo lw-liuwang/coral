@@ -1,0 +1,86 @@
+# Coral editor source
+
+This directory contains a local fork of Vditor 4.0.1.
+The npm release source is the base for the fork.
+`UPSTREAM.json` records its package checksum and source file hashes.
+The application uses this fork for live editing.
+`sys/src/vditor-editor.ts` is the host adapter.
+The browser fixture tests the adapter and the source build.
+
+The build uses esbuild and Less.
+It does not use the upstream webpack build.
+Run `node scripts/build-vditor.mjs <web-output-directory>` from `sys`.
+The script also exports `buildVditor(outputDirectory)`.
+It writes `vditor/index.js`, `vditor/index.css`, local library files, and notices.
+The JavaScript module exports the editor class as its default export.
+The host must load the CSS before it shows the editor.
+
+Use `await editor.ready` to wait for the language file and Lute.
+The promise rejects if a required library does not load.
+`destroy()` stops the stored editor timers and removes the input callback.
+
+`captureIRSnapshot()` returns IR HTML and optional selection endpoints.
+Each endpoint uses a child-node path and a node offset.
+The capture does not change the live DOM or insert a marker.
+It omits empty style attributes and host preview style elements.
+`restoreIRSnapshot(snapshot, {focus: true})` also restores selection direction.
+The default is `focus: false`. It does not set browser selection or move focus.
+The restore rebinds code copy buttons and rebuilds pending previews.
+It does not add a native undo entry or call the input callback.
+The host must keep the snapshot with the matching Markdown state.
+Set `nativeHistory: false` when the host owns undo and redo.
+The default is `true`.
+Native history ignores selection changes that leave Markdown unchanged.
+
+The fork uses local library URLs under `/static/vditor`.
+It has no default toolbar, icon request, browser cache, or media embed.
+Scripts use external script elements.
+The loader does not use synchronous XHR or inline script text.
+It rejects script URLs from other origins.
+
+Raw HTML does not run in the editable document.
+Code highlighting uses the local release library.
+Without a host renderer, math and diagram blocks show source text.
+The custom renderer runs before the built-in code renderer.
+The `previewRender(element)` option lets the host replace a block preview.
+Return `true` when the host handles the preview.
+Coral uses `sys/src/vditor-render.ts` for math, Mermaid, HTML, and Wiki previews.
+HTML and Mermaid use the existing sandbox frames.
+The preview API resolves Wiki links and relative images in the current note.
+Relative image URLs load only after that resolution.
+Clicks on Wiki previews stay in the editor.
+Preview output does not replace editable source markers.
+Runtime preview style sheets stay outside the editable document.
+Pause or destroy the host renderer to stop jobs and remove its preview DOM.
+
+The Markdown export does not replace non-breaking spaces.
+The source mode returns its exact text value.
+The host keeps unchanged Markdown as source.
+Its codec keeps code info strings and reference titles in editable source fields.
+The codec preserves hard breaks and Wiki pipes in table cells.
+It retains emphasis next to Chinese text and punctuation.
+Browser tests cover these conversions and continuous input.
+The full application checks are separate from the source-fork fixture.
+
+`LICENSE` contains the Vditor MIT license.
+`LUTE_THIRD_PARTY_NOTICES.txt` contains the Lute and runtime notices.
+Lute is JavaScript compiled from Go.
+This directory has no native Go source or Go toolchain.
+
+The build copies the original Lute runtime, then patches the output copy.
+The original resource and its `UPSTREAM.json` hash stay unchanged.
+`patchVditorLute` in `build-vditor.mjs` checks the complete source SHA-256
+and requires exactly one match for the compiled traversal before it patches it.
+An unknown runtime fails the build.
+
+The patch changes one call site in
+[`adjustVditorDOM`](https://github.com/88250/lute/blob/b24d536d2061516457e3aeb57982e3c96082bdb2/vditor_wysiwyg.go#L175).
+The original loop calls `removeWbr` for each root child.
+[`removeWbr`](https://github.com/88250/lute/blob/b24d536d2061516457e3aeb57982e3c96082bdb2/vditor_wysiwyg.go#L686)
+already visits that child and all later siblings.
+Its first call removes all matching `wbr` nodes in those subtrees.
+Later calls repeat the scan without removing more nodes.
+The output copy calls it once with the first child.
+An empty root still does no work.
+This removes the repeated suffix scans from that step.
+It does not replace the parser or alter the other adjustment steps.

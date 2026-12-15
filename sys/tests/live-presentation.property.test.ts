@@ -36,7 +36,7 @@ test('generated live presentation analysis matches full recomputation through sy
       import { EditorSelection, EditorState, RangeSet } from '@codemirror/state';
       import { EditorView, WidgetType } from '@codemirror/view';
       import { history, isolateHistory, undo, redo } from '@codemirror/commands';
-      import { forceParsing, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
+      import { forceParsing, LanguageSupport, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
       import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
       import { yamlFrontmatter } from '@codemirror/lang-yaml';
       import { liveMarkdown, setLiveBlocks, setLiveMode, presentation, syntaxPresentation,
@@ -73,14 +73,27 @@ test('generated live presentation analysis matches full recomputation through sy
       function totals() {
         return { checks: 0, histories: 0, compositions: 0, shared: 0, shifted: 0, partial: 0 };
       }
-      function mount(source) {
+      function mount(source, completeParsing = false) {
+        let language = yamlFrontmatter({ content: markdown({ base: markdownLanguage }) });
+        if (completeParsing) {
+          language = new LanguageSupport(language.language.configure({ wrap: inner => ({
+            advance() {
+              let tree;
+              while (!(tree = inner.advance())) {}
+              return tree;
+            },
+            get parsedPos() { return inner.parsedPos; },
+            get stoppedAt() { return inner.stoppedAt; },
+            stopAt(position) { inner.stopAt(position); },
+          }) }), language.support);
+        }
         const host = document.createElement('div');
         host.className = 'writing-surface';
         host.dataset.mode = 'live';
         document.body.append(host);
         const view = new EditorView({ parent: host, state: EditorState.create({
           doc: source, selection: { anchor: source.length }, extensions: [
-            yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveMarkdown, history(),
+            language, liveMarkdown, history(),
             EditorState.allowMultipleSelections.of(true), EditorView.lineWrapping,
           ],
         }) });
@@ -229,13 +242,14 @@ test('generated live presentation analysis matches full recomputation through sy
           const result = totals();
           let source = Array.from({ length: 24 }, (_, index) => '# Stable ' + index + '\n\n**keep ' + index + '** '
             + 'padding '.repeat(24)).join('\n\n') + '\n\n| H | V |\n| --- | --- |\n| plain | b |\n\nTail marker';
-          const { view, host } = mount(source);
+          const { view, host } = mount(source, true);
           try {
             await settle(view, source, 'reuse initial', result);
             const before = view.state.field(presentation);
             const from = source.indexOf('Tail marker');
             source = source.slice(0, from) + 'Tail change';
             view.dispatch({ changes: { from, to: from + 11, insert: 'Tail change' } });
+            require(syntaxTreeAvailable(view.state), 'reuse tail replacement has a complete parse');
             checkFresh(view, source, 'reuse tail replacement', result);
             const after = view.state.field(presentation);
             require(before.cache && after.cache, 'reuse complete block cache exists');
@@ -246,6 +260,7 @@ test('generated live presentation analysis matches full recomputation through sy
             const prior = after.cache;
             source = '前😀\n\n' + source;
             view.dispatch({ changes: { from: 0, insert: '前😀\n\n' } });
+            require(syntaxTreeAvailable(view.state), 'reuse shifted prefix has a complete parse');
             checkFresh(view, source, 'reuse shifted prefix', result);
             const shiftedValue = view.state.field(presentation);
             require(shiftedValue.tableLayout !== after.tableLayout, 'prefix edit rebuilds shifted table decorations');

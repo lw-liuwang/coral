@@ -1,0 +1,235 @@
+import { installVditorCompatibility } from './vditor-compat.js';
+import type { LiveEditorSnapshot } from './editor-history.js';
+import { createVditorRenderer } from './vditor-render.js';
+
+interface VditorState {
+  lute: Parameters<typeof installVditorCompatibility>[0];
+  ir: { element: HTMLElement; composingLock: boolean; processTimeoutId: number };
+  toolbar: { elements: Record<string, HTMLElement> };
+  undo: {
+    addToUndoStack(state: VditorState): void;
+    undo(state: VditorState): void;
+    redo(state: VditorState): void;
+  };
+}
+
+interface VditorInstance {
+  ready: Promise<void>;
+  vditor: VditorState;
+  getValue(): string;
+  setValue(markdown: string, clearStack: boolean): void;
+  captureIRSnapshot(): Pick<LiveEditorSnapshot, 'html' | 'selection'>;
+  restoreIRSnapshot(snapshot: Pick<LiveEditorSnapshot, 'html' | 'selection'>, options?: { focus?: boolean }): void;
+  focus(): void;
+  destroy(): void;
+}
+
+interface VditorModule {
+  default: new (host: HTMLElement, options: Record<string, unknown>) => VditorInstance;
+}
+
+export function splitEditorMarkdown(markdown: string) {
+  const frontmatter = markdown.match(/^\uFEFF?---[\t ]*(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)---[\t ]*(?:(?:\r\n|\n|\r)|$)/);
+  let prefix = frontmatter?.[0] ?? (markdown.startsWith('\uFEFF') ? '\uFEFF' : '');
+  if (frontmatter) prefix += markdown.slice(prefix.length).match(/^(?:[\t ]*(?:\r\n|\n|\r))*/)?.[0] ?? '';
+  return { prefix, body: markdown.slice(prefix.length) };
+}
+
+let stylesheet: Promise<void> | undefined;
+function loadStylesheet() {
+  return stylesheet ??= new Promise<void>((resolve, reject) => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/static/vditor/index.css';
+    link.addEventListener('load', () => resolve(), { once: true });
+    link.addEventListener('error', () => { stylesheet = undefined; link.remove(); reject(new Error('无法加载编辑器样式')); }, { once: true });
+    document.head.append(link);
+  });
+}
+
+export async function mountVditorEditor(host: HTMLElement, options: {
+  markdown: string;
+  label?: string;
+  onChange?: (markdown: string, userEvent: string) => void;
+  beforeChange?: () => void;
+  history?: { undo(): void; redo(): void };
+  renderContext?: Parameters<typeof createVditorRenderer>[0];
+}) {
+  const moduleUrl = '/static/vditor/index.js';
+  const [module] = await Promise.all([import(moduleUrl) as Promise<VditorModule>, loadStylesheet()]);
+  let original = options.markdown;
+  let source = splitEditorMarkdown(original);
+  let previous = original;
+  let baseline = '';
+  let destroyed = false;
+  let initialized = false;
+  let restoring = false;
+  const renderer = options.renderContext && createVditorRenderer(options.renderContext);
+  if (host.hidden) renderer?.setActive(false, host);
+  const engine = new module.default(host, {
+    cdn: '/static/vditor', mode: 'ir', value: '', height: '100%', minHeight: 300,
+    cache: { enable: false }, toolbar: ['headings', 'bold', 'italic', 'link', 'code', 'list', 'check', 'quote'],
+    nativeHistory: !options.history,
+    previewRender: renderer?.previewRender,
+    toolbarConfig: { hide: true }, icon: '',
+    preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
+    input: () => emit(),
+  });
+  try { await engine.ready; }
+  catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
+  installVditorCompatibility(engine.vditor.lute);
+  const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md.bind(engine.vditor.lute);
+  let exportedHTML: string | undefined;
+  let exportedMarkdown = '';
+  engine.vditor.lute.VditorIRDOM2Md = html => {
+    if (html !== exportedHTML) {
+      const markdown = exportMarkdown(html);
+      exportedHTML = html;
+      exportedMarkdown = markdown;
+    }
+    return exportedMarkdown;
+  };
+  engine.setValue(source.body, true);
+  baseline = engine.getValue();
+  initialized = true;
+  const element = engine.vditor.ir.element;
+  element.setAttribute('role', 'textbox');
+  element.setAttribute('aria-label', options.label ?? 'Markdown 正文');
+  element.setAttribute('aria-multiline', 'true');
+  host.classList.add('coral-vditor');
+  renderer?.render(element);
+
+  function getMarkdown() {
+    const value = engine.getValue();
+    if (value === baseline) return original;
+    const ending = source.body.match(/(?:\r\n|\n|\r)$/)?.[0];
+    let body = ending ? value : value.replace(/\n$/, '');
+    const newline = original.match(/\r\n|\n|\r/)?.[0];
+    if (newline && newline !== '\n') body = body.replace(/\n/g, newline);
+    return source.prefix + body;
+  }
+
+  function emit(userEvent = 'input') {
+    if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
+    renderer?.render(element);
+    const markdown = getMarkdown();
+    if (markdown === previous) return;
+    previous = markdown;
+    options.onChange?.(markdown, userEvent);
+  }
+
+  const input = (event: Event) => {
+    const inputType = event instanceof InputEvent ? event.inputType : '';
+    const userEvent = inputType.startsWith('delete') ? 'delete' : inputType.startsWith('insertFrom') ? 'input.paste' : 'input.type';
+    queueMicrotask(() => emit(userEvent));
+  };
+  const beforeInput = (event: InputEvent) => {
+    if (event.isComposing || engine.vditor.ir.composingLock) return;
+    if (options.history && ['historyUndo', 'historyRedo'].includes(event.inputType)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (event.inputType === 'historyRedo') options.history.redo();
+      else options.history.undo();
+      return;
+    }
+    options.beforeChange?.();
+  };
+  const compositionStart = () => options.beforeChange?.();
+  const clipboardInput = (event: Event) => {
+    if (engine.vditor.ir.composingLock) return;
+    options.beforeChange?.();
+    queueMicrotask(() => emit(event.type === 'cut' ? 'delete.cut' : 'input.paste'));
+  };
+  const checkpoint = () => {
+    if (engine.vditor.ir.composingLock) return;
+    clearTimeout(engine.vditor.ir.processTimeoutId);
+    engine.vditor.undo.addToUndoStack(engine.vditor);
+  };
+  const keydown = (event: KeyboardEvent) => {
+    if (event.isComposing || engine.vditor.ir.composingLock) return;
+    if (['Enter', 'Tab', 'Backspace', 'Delete'].includes(event.key)) {
+      options.beforeChange?.();
+      queueMicrotask(() => emit(['Backspace', 'Delete'].includes(event.key) ? 'delete' : 'input.type'));
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (options.history && (key === 'z' || key === 'y')) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (key === 'y' || event.shiftKey) options.history.redo();
+      else options.history.undo();
+      return;
+    }
+    if (key === 'z' && !event.shiftKey) checkpoint();
+    if (['b', 'i', 'k', 'u', 'l', 'j'].includes(key)) {
+      options.beforeChange?.();
+      queueMicrotask(() => emit('input.format'));
+    }
+  };
+  element.addEventListener('beforeinput', beforeInput, true);
+  element.addEventListener('compositionstart', compositionStart, true);
+  for (const name of ['paste', 'cut', 'drop']) element.addEventListener(name, clipboardInput, true);
+  element.addEventListener('input', input);
+  element.addEventListener('compositionend', input);
+  element.addEventListener('keydown', keydown, true);
+
+  return {
+    element,
+    getMarkdown,
+    get composing() { return engine.vditor.ir.composingLock; },
+    capture(): LiveEditorSnapshot {
+      return { ...engine.captureIRSnapshot(), original, baseline };
+    },
+    restore(snapshot: LiveEditorSnapshot, focus = false) {
+      restoring = true;
+      try {
+        original = snapshot.original;
+        source = splitEditorMarkdown(original);
+        baseline = snapshot.baseline;
+        engine.restoreIRSnapshot(snapshot, { focus });
+        renderer?.render(element);
+        previous = getMarkdown();
+      } finally { restoring = false; }
+    },
+    command(command: string) {
+      options.beforeChange?.();
+      const name = command === 'task' ? 'check' : command === 'heading' ? 'headings' : command;
+      const selector = name === 'headings' ? 'button[data-tag="h2"]' : 'button';
+      const button = engine.vditor.toolbar.elements[name]?.querySelector<HTMLElement>(selector);
+      const eventName = navigator.userAgent.includes('iPhone') ? 'touchstart' : 'click';
+      button?.dispatchEvent(new Event(eventName, { bubbles: true, cancelable: true }));
+      emit('input.format');
+    },
+    isActive(command: string) {
+      const selection = getSelection();
+      const node = selection?.anchorNode;
+      const parent = node instanceof Element ? node : node?.parentElement;
+      if (!parent || !element.contains(parent)) return false;
+      const selector: Record<string, string> = { bold: '[data-type="strong"]', italic: '[data-type="em"]', link: '[data-type="a"]', code: '[data-type="code-block"]' };
+      return Boolean(selector[command] && parent.closest(selector[command]));
+    },
+    setMarkdown(markdown: string) {
+      original = markdown;
+      source = splitEditorMarkdown(markdown);
+      previous = markdown;
+      engine.setValue(source.body, true);
+      baseline = engine.getValue();
+      renderer?.render(element);
+    },
+    setActive(active: boolean) { renderer?.setActive(active, element); },
+    render() { renderer?.render(element); },
+    focus() { engine.focus(); },
+    undo() { checkpoint(); engine.vditor.undo.undo(engine.vditor); emit(); },
+    redo() { engine.vditor.undo.redo(engine.vditor); emit(); },
+    destroy() {
+      destroyed = true;
+      element.removeEventListener('input', input);
+      element.removeEventListener('beforeinput', beforeInput, true);
+      element.removeEventListener('compositionstart', compositionStart, true);
+      for (const name of ['paste', 'cut', 'drop']) element.removeEventListener(name, clipboardInput, true);
+      element.removeEventListener('compositionend', input);
+      element.removeEventListener('keydown', keydown, true);
+      host.classList.remove('coral-vditor');
+      renderer?.destroy();
+      engine.destroy();
+    },
+  };
+}

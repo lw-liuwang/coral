@@ -18,6 +18,7 @@ interface FormattingCase {
   emphasis?: boolean;
   codeBlock?: { from: number; to: number; text: string };
   fencedParent?: string;
+  existingMarkup?: { name: string; from: number; to: number };
 }
 
 interface PrefixCase extends FormattingCase {
@@ -91,6 +92,32 @@ for (const word of ['plain', '中文😀', 'e\u0301']) {
       command: 'italic', formatted: '***' + word + '***', formattedSelection: [1, 5 + word.length], emphasis: true },
   );
 }
+for (const [syntaxIndex, syntax] of [
+  { command: 'bold', name: 'StrongEmphasis', before: '__', after: '__' },
+  { command: 'bold', name: 'StrongEmphasis', before: '**', after: '**' },
+  { command: 'italic', name: 'Emphasis', before: '_', after: '_' },
+  { command: 'italic', name: 'Emphasis', before: '*', after: '*' },
+  { command: 'link', name: 'Link', before: '[', after: '](https://example.com/path?q=value#part)' },
+  { command: 'link', name: 'Link', before: '[', after: '](../target.md "A title")' },
+  { command: 'link', name: 'Link', before: '[', after: '](<target with spaces.md> \'A title\')' },
+].entries()) {
+  const words = syntax.command === 'bold' ? ['plain', '中文😀', 'e\u0301', 'a *b* c']
+    : syntax.command === 'italic' ? ['plain', '中文😀', 'e\u0301', 'a **b** c']
+    : ['plain', '中文😀', 'e\u0301', '**label**'];
+  for (const [wordIndex, word] of words.entries()) {
+    for (const [contextIndex, context] of [{ before: '', after: '' }, { before: '前😀 **保留**\n\n', after: '\n\n後e\u0301 [stay](../stay.md "Keep")' }].entries()) {
+      const from = context.before.length, contentFrom = from + syntax.before.length;
+      const to = contentFrom + word.length + syntax.after.length;
+      const selections: [number, number][] = [[contentFrom, contentFrom + word.length], [from, to], [contentFrom - 1, contentFrom + 1]];
+      for (const [selectionIndex, selection] of selections.entries()) formattingCases.push({
+        label: `existing/${syntaxIndex}/${wordIndex}/${contextIndex}/${selectionIndex}`,
+        source: context.before + syntax.before + word + syntax.after + context.after,
+        selection, command: syntax.command, formatted: context.before + word + context.after,
+        formattedSelection: [from, from + word.length], existingMarkup: { name: syntax.name, from, to },
+      });
+    }
+  }
+}
 
 const prefixCases: PrefixCase[] = [];
 for (const [markerIndex, marker] of [
@@ -161,7 +188,7 @@ for (const [command, marker] of Object.entries({ heading: '## ', list: '- ', tas
 prefixCases.push({ label: 'prefix/task/empty-checked', command: 'task', source: '- [X]', selection: [5, 5],
   formatted: '', formattedSelection: [0, 0], again: '- [ ] ', againSelection: [6, 6] });
 
-const editorGroups = ['edits', 'wrapping', 'heading', 'list', 'task', 'quote', 'history'] as const;
+const editorGroups = ['edits', 'wrapping', 'wrapping bold', 'wrapping italic', 'wrapping link', 'heading', 'list', 'task', 'quote', 'history'] as const;
 for (const group of editorGroups) test(`generated editor ${group}: counts, content and dirty state stay in sync`, { skip: !existsSync(executablePath), timeout: 30000 }, async () => {
   const built = await build({ stdin: {
     contents: 'export { mountEditor } from "./editor.ts"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands"; export { syntaxTree } from "@codemirror/language";',
@@ -272,6 +299,17 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
               const label = `${scenario.label}/${reverse ? 'reverse' : 'forward'}`;
               formatting.setup(scenario, reverse);
               formatting.check(label + '/initial', scenario.source, scenario.selection, reverse);
+              if (scenario.existingMarkup) {
+                let matched = false;
+                clients.syntaxTree(view.state).iterate({ enter(node) {
+                  const expected = scenario.existingMarkup!;
+                  if (node.name === expected.name && node.from === expected.from && node.to === expected.to) matched = true;
+                } });
+                if (!matched) failures.push(label + ': parsed existing markup');
+                if (document.querySelector(`[data-editor-command="${scenario.command}"]`)!.getAttribute('aria-pressed') !== 'true') {
+                  failures.push(label + ': existing format state');
+                }
+              }
               if (scenario.fencedParent) {
                 let matched = false;
                 clients.syntaxTree(view.state).iterate({ enter(node) {
@@ -283,6 +321,9 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
                 formatting.command(scenario.command);
                 formatting.check(label + '/toggle-' + step, step % 2 ? scenario.formatted : scenario.source,
                   step % 2 ? scenario.formattedSelection : scenario.selection, step % 2 ? undefined : reverse);
+                if (scenario.existingMarkup && document.querySelector(`[data-editor-command="${scenario.command}"]`)!.getAttribute('aria-pressed') !== String(step % 2 === 0)) {
+                  failures.push(label + '/toggle-' + step + ': format state');
+                }
                 if (scenario.codeBlock && step % 2) formatting.code(label + '/toggle-' + step, scenario.codeBlock);
                 if (scenario.emphasis && step % 2) for (const command of ['bold', 'italic']) {
                   if (document.querySelector(`[data-editor-command="${command}"]`)!.getAttribute('aria-pressed') !== 'true') {
@@ -383,7 +424,8 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
           }
           return failures;
         }, { original, length, propertiesEnd: original.startsWith(longProperties) ? longProperties.length : 0,
-          formattingCases: group === 'wrapping' ? formattingCases : [], prefixCases: prefixCases.filter(scenario => scenario.command === group), wrappingCommands, group });
+          formattingCases: formattingCases.filter(scenario => scenario.existingMarkup ? group === `wrapping ${scenario.command}` : group === 'wrapping'),
+          prefixCases: prefixCases.filter(scenario => scenario.command === group), wrappingCommands, group });
         assert.deepEqual(result, [], `length=${length}`);
       } finally { await context.close(); }
     }

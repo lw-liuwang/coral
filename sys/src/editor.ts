@@ -240,7 +240,7 @@ export function mountEditor(preserveSelection = false) {
     let expanded = from !== to;
     while (expanded) {
       expanded = false;
-      syntaxTree(view.state).iterate({ enter(node) {
+      syntaxTree(view.state).iterate({ from, to, enter(node) {
         if (!['EmphasisMark', 'LinkMark', 'CodeMark'].includes(node.name) || node.from >= to || node.to <= from) return;
         const parent = node.node.parent;
         if (!parent || !Object.values(markupTypes).includes(parent.name) || from <= parent.from && to >= parent.to) return;
@@ -266,6 +266,14 @@ export function mountEditor(preserveSelection = false) {
     }
     const selected = view.state.sliceDoc(from, to) || (removeCodeFence ? '' : fallback);
     const marked = activeMarkup(command, from, to);
+    if (marked && command !== 'code' && (command !== 'link' || marked.getChild('URL'))) {
+      const marks = marked.getChildren(command === 'link' ? 'LinkMark' : 'EmphasisMark');
+      if (marks.length >= 2 && (marked.from === from && marked.to === to
+        || marks[0].to === from && marks[1].from === to)) {
+        before = view.state.sliceDoc(marked.from, marks[0].to);
+        after = view.state.sliceDoc(marks[1].from, marked.to);
+      }
+    }
     const surrounded = from >= before.length && view.state.sliceDoc(from - before.length, from) === before
       && view.state.sliceDoc(to, to + after.length) === after
       && marked?.from === from - before.length && marked.to === to + after.length;

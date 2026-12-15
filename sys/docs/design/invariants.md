@@ -1392,3 +1392,47 @@ These are finite tests. They do not prove all mixed-parser behavior or
 the third-party parser. The existing solver formulas do not model this
 cursor or its mounts. Records remain in workspace
 `tmp/parser-fragments-20261215/`.
+
+## Existing format markers and selection expansion
+
+For a complete inline content or construct selection, a format command
+must use the markers in the parsed node. The source can use `__` or `_`,
+and a link can have a URL and title. Fixed default markers do not identify
+all these forms. On the previous source, cancelling these formats added
+another wrapper. The generated editor properties and three application
+cases reproduce this counterexample.
+
+The command now reads direct EmphasisMark children, or LinkMark children
+of a Link with a URL. It removes the selected construct's actual wrapper.
+Nested content and other source bytes stay unchanged. An immediate second
+toggle uses the inverse edit to restore the original wrapper and selection.
+Reference links, Wiki links, partial content selections, and whitespace
+rules are outside this change.
+
+Each marker expansion pass visits only the current selection range.
+The following argument assumes a fixed finite tree and a nonempty selection.
+A marker interval
+M=[a,b] strictly overlaps I=[f,t] when a<t and b>f. A rule replaces I with
+the smallest interval that contains I and the marker's supported parent.
+The rule applies only if I does not already contain that parent.
+
+Every rule moves an endpoint outwards to a tree boundary. There are finitely
+many such boundaries, so expansion ends. Lezer 1.5.7 visits nodes whose
+intervals overlap the requested range, including its endpoints. A final
+pass with no expansion therefore checks every applicable marker rule.
+Its result is closed under all these rules.
+
+Let J be any closed interval that contains the initial selection. Suppose
+the current I is contained in J. Any marker that strictly overlaps I also
+overlaps J. Because J is closed, it contains that marker's supported parent.
+The next expansion is thus contained in J. Induction shows that the result
+is contained in every such J. Both the full-tree scan and the bounded scan
+therefore reach the same least closed interval.
+
+The requested bounds are fixed at the start of each pass. If a pass expands
+the selection, the next pass visits the new range. This repeated pass is
+required. An empty selection skips expansion, as before. This argument is
+about expansion on the supplied tree. It does not prove the parser, format
+rendering, or the whole editor. It also does not establish an input latency
+gain. Diagnostic and verification records remain in workspace
+`tmp/editor-format-20261215/`.

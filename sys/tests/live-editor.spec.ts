@@ -103,6 +103,43 @@ for (const sample of [
   });
 }
 
+for (const sample of [
+  { command: 'bold', source: '__Bold 中文😀 with *emphasis*__', text: 'Bold 中文😀 with *emphasis*' },
+  { command: 'italic', source: '_Italic 中文😀_', text: 'Italic 中文😀' },
+  { command: 'link', source: '[**Label 中文😀**](https://example.org/page "Keep this title")', text: '**Label 中文😀**' },
+]) {
+  test(`existing ${sample.command} markers can be removed with history, drafts and saved bytes`, async ({ page, applicationUrl }) => {
+    const { uri, original } = await openEditor(page, applicationUrl, 'Keep this paragraph unchanged.\n\n' + sample.source);
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+    await editor.press('ControlOrMeta+End');
+    await editor.press('Home');
+    await editor.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(sample.source);
+    const command = page.locator(`[data-editor-command="${sample.command}"]`);
+    await expect(command).toHaveAttribute('aria-pressed', 'true');
+    await command.click();
+    const updated = original.slice(0, -sample.source.length) + sample.text;
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await command.click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await command.click();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    const bytes = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).body();
+    expect(bytes.equals(Buffer.from(updated, 'utf8'))).toBeTruthy();
+  });
+}
+
 for (const width of [1280, 390]) {
   test(`document properties stay compact and can be edited without changing the body at ${width}px`, async ({ page, applicationUrl }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });

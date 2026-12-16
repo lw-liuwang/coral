@@ -1719,3 +1719,30 @@ checks the frozen bindings. The final result and limits remain in workspace
 measure native Windows IME, physical input or display delay, every cursor
 position, or production notes. This is no whole-application or 100-fold
 speed result. The four broad goals remain open.
+
+## Rejected direct live DOM export and mutation cache
+
+Candidate F added direct live DOM reads and a mutation cache to accepted
+candidate E. In its frozen application A1/B1/B2/A2 series, the six primary
+median ratios have a geometric mean of 0.913679, below the 0.95 limit.
+Both long-table canonical medians also passed their strict improvement
+gates. Nine of the 80 fixed controls failed, all at p95. For 1,600 plain
+sections, insertion canonical p95 rose from 131.00 to 154.40 ms against a
+146.10 ms limit. For 100 sections with an early unsupported block,
+deletion canonical p95 rose from 21.20 to 42.90 ms against a 25.32 ms
+limit. F is rejected. These Linux Chromium samples do not establish the
+cause of the tail increases. The series was not rerun and its gates were
+not changed.
+
+An independent reader reproduced the decision from all raw records and
+verified the frozen source, assets, output bytes, responses, and exit
+records. The separate static engine-read series passed its evidence
+checks. It has no numeric acceptance gate and does not override the
+application rejection.
+
+F passed the standard checks before timing. After rejection, the source
+was restored to E. Checks matched all 341 source files. A fresh build
+matched all 111 generated assets, the installed manifest, and E's retained
+executable byte for byte. The full test suite was not rerun after
+restoration. The rejected source, raw samples, and validation records
+remain in workspace `tmp/vditor-direct-dom/`. No new speed gain is retained.

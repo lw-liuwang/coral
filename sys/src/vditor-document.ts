@@ -75,8 +75,7 @@ export function irDocumentMarkdown(state: IRDocumentState) {
 export class IRDocument {
   private readonly observer: MutationObserver;
   private pending: MutationRecord[] = [];
-  private units?: Unit[];
-  private state?: IRDocumentState;
+  private accepted?: { units: Unit[]; indices: Map<Node, number>; state: IRDocumentState };
   private destroyed = false;
 
   constructor(private readonly root: HTMLElement) {
@@ -88,34 +87,6 @@ export class IRDocument {
     if (this.destroyed) return undefined;
     const records = this.pending.splice(0);
     records.push(...this.observer.takeRecords());
-    const previous = this.units;
-    let nodes: Node[];
-    const dirty = new Set<Node>();
-    if (!previous) {
-      nodes = Array.from(this.root.childNodes);
-      for (const node of nodes) dirty.add(node);
-    } else {
-      nodes = previous.map(unit => unit.node);
-      for (const record of records) {
-        if (record.type === 'childList' && record.target === this.root) {
-          const from = record.previousSibling ? nodes.indexOf(record.previousSibling) + 1 : 0;
-          const removed = Array.from(record.removedNodes);
-          if (record.previousSibling && from === 0 || removed.some((node, index) => nodes[from + index] !== node)
-            || nodes[from + removed.length] !== (record.nextSibling ?? undefined)) {
-            this.units = undefined;
-            this.state = undefined;
-            return this.read();
-          }
-          const added = Array.from(record.addedNodes);
-          nodes.splice(from, removed.length, ...added);
-          for (const node of added) dirty.add(node);
-        } else {
-          let node = record.target;
-          while (node.parentNode && node.parentNode !== this.root) node = node.parentNode;
-          if (node.parentNode === this.root) dirty.add(node);
-        }
-      }
-    }
     const captures = new Map<Node, { clone: Element; anchor?: Range; focus?: Range }>();
     const selection = this.root.ownerDocument.getSelection()!;
     const inside = selection.rangeCount > 0 && this.root.contains(selection.anchorNode) && this.root.contains(selection.focusNode);
@@ -141,15 +112,65 @@ export class IRDocument {
       captures.set(node, value);
       return value;
     };
-    const known = new Map(previous?.map(unit => [unit.node, unit]));
+    const selectionPoints = (indices: Map<Node, number>): IRDocumentState['selection'] => {
+      if (!inside) return undefined;
+      const point = (node: Node, offset: number, endpoint: 'anchor' | 'focus'): Point => {
+        if (node === this.root) return { path: [], offset };
+        let block = node;
+        while (block.parentNode !== this.root) block = block.parentNode!;
+        const index = indices.get(block)!;
+        const captured = capture(block);
+        const range = captured[endpoint]!;
+        return { path: [index, ...pathTo(captured.clone, range.startContainer)], offset: range.startOffset };
+      };
+      return {
+        anchor: point(selection.anchorNode!, selection.anchorOffset, 'anchor'),
+        focus: point(selection.focusNode!, selection.focusOffset, 'focus'),
+      };
+    };
+    const accepted = this.accepted;
+    const before = accepted?.state;
+    if (accepted && records.length === 0) {
+      const state = { ...accepted.state, selection: selectionPoints(accepted.indices) };
+      this.accepted = { ...accepted, state };
+      return { before, state, sourceChanges: ChangeSet.empty(state.rawSource.length), displayChanges: ChangeSet.empty(state.display.length) };
+    }
+    const previous = accepted?.units;
+    let nodes: Node[];
+    const dirty = new Set<Node>();
+    if (!previous) {
+      nodes = Array.from(this.root.childNodes);
+      for (const node of nodes) dirty.add(node);
+    } else {
+      nodes = previous.map(unit => unit.node);
+      for (const record of records) {
+        if (record.type === 'childList' && record.target === this.root) {
+          const from = record.previousSibling ? nodes.indexOf(record.previousSibling) + 1 : 0;
+          const removed = Array.from(record.removedNodes);
+          if (record.previousSibling && from === 0 || removed.some((node, index) => nodes[from + index] !== node)
+            || nodes[from + removed.length] !== (record.nextSibling ?? undefined)) {
+            this.accepted = undefined;
+            return this.read();
+          }
+          const added = Array.from(record.addedNodes);
+          nodes.splice(from, removed.length, ...added);
+          for (const node of added) dirty.add(node);
+        } else {
+          let node = record.target;
+          while (node.parentNode && node.parentNode !== this.root) node = node.parentNode;
+          if (node.parentNode === this.root) dirty.add(node);
+        }
+      }
+    }
     const units: Unit[] = [];
+    const indices = new Map<Node, number>();
     for (const [index, node] of nodes.entries()) {
-      let unit = known.get(node);
+      const oldIndex = accepted?.indices.get(node);
+      let unit = oldIndex === undefined ? undefined : accepted!.units[oldIndex];
       if (!unit || dirty.has(node)) {
         const body = node instanceof Element ? projectIRTextBlock(node) : undefined;
         if (body === undefined) {
-          this.units = undefined;
-          this.state = undefined;
+          this.accepted = undefined;
           return undefined;
         }
         const display = capture(node).clone.outerHTML;
@@ -159,24 +180,9 @@ export class IRDocument {
       }
       const source = sourceUnit(unit.body, index === 0);
       units.push(unit.source === source ? unit : { ...unit, source });
+      indices.set(node, index);
     }
-    let points: IRDocumentState['selection'];
-    if (inside) {
-      const point = (node: Node, offset: number, endpoint: 'anchor' | 'focus'): Point => {
-        if (node === this.root) return { path: [], offset };
-        let block = node;
-        while (block.parentNode !== this.root) block = block.parentNode!;
-        const index = nodes.indexOf(block);
-        const captured = capture(block);
-        const range = captured[endpoint]!;
-        return { path: [index, ...pathTo(captured.clone, range.startContainer)], offset: range.startOffset };
-      };
-      points = {
-        anchor: point(selection.anchorNode!, selection.anchorOffset, 'anchor'),
-        focus: point(selection.focusNode!, selection.focusOffset, 'focus'),
-      };
-    }
-    const before = this.state;
+    const points = selectionPoints(indices);
     const sourceChanges = unitChanges(previous ?? [], units, 'source');
     const displayChanges = unitChanges(previous ?? [], units, 'display');
     const state = {
@@ -184,8 +190,7 @@ export class IRDocument {
       display: displayChanges.apply(before?.display ?? Text.empty),
       selection: points,
     };
-    this.units = units;
-    this.state = state;
+    this.accepted = { units, indices, state };
     return { before, state, sourceChanges, displayChanges };
   }
 
@@ -193,7 +198,6 @@ export class IRDocument {
     this.destroyed = true;
     this.observer.disconnect();
     this.pending.length = 0;
-    this.units = undefined;
-    this.state = undefined;
+    this.accepted = undefined;
   }
 }

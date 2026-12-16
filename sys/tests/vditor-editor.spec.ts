@@ -65,10 +65,18 @@ interface DocumentCheck {
   hadBefore?: boolean;
   sourceRanges?: number;
   displayRanges?: number;
+  freshState?: boolean;
+  beforeIsPrevious?: boolean;
+  sourceIsBefore?: boolean;
+  displayIsBefore?: boolean;
+  selection?: ReturnType<MountedEditor['capture']>['selection'];
   rootClones: number;
   rootHTMLReads: number;
   rootChildReads: number;
   blockClones: number;
+  unitListReads: number;
+  nodeListReads: number;
+  fullIndexMaps: number;
 }
 
 interface DisplayCaptureCheck {
@@ -142,7 +150,7 @@ declare global {
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
     nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
-    irDocumentFixture: { start(): void; read(): DocumentCheck; destroy(): void };
+    irDocumentFixture: { start(): void; read(observeWork?: boolean): DocumentCheck; destroy(): boolean };
     displayCaptureFixture: { start(): void; capture(commit?: boolean): DisplayCaptureCheck };
     inputCaptureFixture: { start(): void; capture(commit?: boolean): InputCaptureCheck };
     outlineFixture: {
@@ -191,7 +199,7 @@ test.beforeAll(async () => {
             irDocument = new IRDocument(window.vditorEditorFixture.element);
             documentStates = [];
           },
-          read() {
+          read(observeWork = false) {
             const root = window.vditorEditorFixture.element;
             const nodes = () => {
               const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
@@ -206,7 +214,39 @@ test.beforeAll(async () => {
             const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
               ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
             const beforeSelection = selected();
-            const work = { rootClones: 0, rootHTMLReads: 0, rootChildReads: 0, blockClones: 0 };
+            const work = { rootClones: 0, rootHTMLReads: 0, rootChildReads: 0, blockClones: 0,
+              unitListReads: 0, nodeListReads: 0, fullIndexMaps: 0 };
+            const blockCount = root.childNodes.length;
+            const firstBlock = root.firstChild;
+            const lastBlock = root.lastChild;
+            const nativeMap = window.Map;
+            const arrayMethods = ['map', 'reduce', 'entries', Symbol.iterator, 'indexOf', 'findIndex', 'forEach']
+              .map(key => [key, Object.getOwnPropertyDescriptor(Array.prototype, key)]);
+            let tracking = false;
+            const listKind = value => {
+              if (!value || !blockCount || value.length !== blockCount) return undefined;
+              if (value[0] === firstBlock && value[blockCount - 1] === lastBlock) return 'nodeListReads';
+              if (value[0]?.node === firstBlock && value[blockCount - 1]?.node === lastBlock) return 'unitListReads';
+              return undefined;
+            };
+            if (observeWork) {
+              for (const [key, descriptor] of arrayMethods) {
+                Object.defineProperty(Array.prototype, key, { ...descriptor, value: function(...args) {
+                  const kind = tracking ? listKind(this) : undefined;
+                  const receiver = kind ? new Proxy(this, { get(target, property, receiver) {
+                    if (tracking && typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) work[kind]++;
+                    return Reflect.get(target, property, receiver);
+                  } }) : this;
+                  return Reflect.apply(descriptor.value, receiver, args);
+                } });
+              }
+              window.Map = new Proxy(nativeMap, { construct(target, args, newTarget) {
+                const value = Reflect.construct(target, args, newTarget);
+                if (tracking && blockCount && value.size === blockCount &&
+                  nativeMap.prototype.has.call(value, firstBlock) && nativeMap.prototype.has.call(value, lastBlock)) work.fullIndexMaps++;
+                return value;
+              } });
+            }
             const cloneNode = Node.prototype.cloneNode;
             const childNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');
             const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
@@ -227,8 +267,16 @@ test.beforeAll(async () => {
               } });
             }
             let update;
-            try { update = irDocument.read(); }
+            try {
+              tracking = true;
+              update = irDocument.read();
+            }
             finally {
+              tracking = false;
+              if (observeWork) {
+                window.Map = nativeMap;
+                for (const [key, descriptor] of arrayMethods) Object.defineProperty(Array.prototype, key, descriptor);
+              }
               Node.prototype.cloneNode = cloneNode;
               Object.defineProperty(Node.prototype, 'childNodes', childNodes);
               Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
@@ -247,11 +295,26 @@ test.beforeAll(async () => {
             const { before, state, sourceChanges, displayChanges } = update;
             const oldSource = before?.rawSource ?? Text.empty;
             const oldDisplay = before?.display ?? Text.empty;
+            const previous = documentStates.at(-1)?.state;
+            if (state === before || before && before !== previous) throw new Error('Document state did not advance from its previous accepted state');
+            if (sourceChanges.length !== oldSource.length || sourceChanges.newLength !== state.rawSource.length ||
+              displayChanges.length !== oldDisplay.length || displayChanges.newLength !== state.display.length) {
+              throw new Error('Document patch length does not match its states');
+            }
             if (!sourceChanges.apply(oldSource).eq(state.rawSource) || !displayChanges.apply(oldDisplay).eq(state.display)) {
               throw new Error('Document patch did not produce current state');
             }
-            if (!sourceChanges.invert(oldSource).apply(state.rawSource).eq(oldSource) ||
-              !displayChanges.invert(oldDisplay).apply(state.display).eq(oldDisplay)) throw new Error('Document inverse did not restore before state');
+            const sourceInverse = sourceChanges.invert(oldSource);
+            const displayInverse = displayChanges.invert(oldDisplay);
+            if (sourceInverse.length !== state.rawSource.length || sourceInverse.newLength !== oldSource.length ||
+              displayInverse.length !== state.display.length || displayInverse.newLength !== oldDisplay.length ||
+              !sourceInverse.apply(state.rawSource).eq(oldSource) || !displayInverse.apply(state.display).eq(oldDisplay)) {
+              throw new Error('Document inverse did not restore before state');
+            }
+            if (sourceChanges.empty && (state.rawSource !== oldSource || sourceInverse.apply(state.rawSource) !== oldSource) ||
+              displayChanges.empty && (state.display !== oldDisplay || displayInverse.apply(state.display) !== oldDisplay)) {
+              throw new Error('Empty document patch replaced its immutable Text');
+            }
             const expected = window.vditorEditorFixture.capture();
             const actual = { html: state.display.toString(), selection: state.selection };
             if (JSON.stringify(actual) !== JSON.stringify({ html: expected.html, selection: expected.selection })) {
@@ -266,9 +329,17 @@ test.beforeAll(async () => {
             sourceChanges.iterChanges(() => sourceRanges++);
             displayChanges.iterChanges(() => displayRanges++);
             return { accepted: true, markdown, rawSource: state.rawSource.toString(), sourceChanged: !sourceChanges.empty, displayChanged: !displayChanges.empty,
-              hadBefore: Boolean(before), sourceRanges, displayRanges, ...work };
+              hadBefore: Boolean(before), sourceRanges, displayRanges, freshState: state !== before, beforeIsPrevious: before === previous,
+              sourceIsBefore: before ? state.rawSource === before.rawSource : undefined,
+              displayIsBefore: before ? state.display === before.display : undefined, selection: state.selection, ...work };
           },
-          destroy() { irDocument?.destroy(); irDocument = undefined; documentStates = []; }
+          destroy() {
+            const destroyed = irDocument;
+            destroyed?.destroy();
+            irDocument = undefined;
+            documentStates = [];
+            return destroyed?.read() === undefined;
+          }
         };
         let displayCaptureState;
         const sourceVersions = new WeakMap();
@@ -2297,6 +2368,117 @@ test('table structure and rich cells keep complete conversion', async ({ page })
   }
 });
 
+test('empty-record model reads avoid full unit scans', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const results = await editor.evaluate(root => {
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    const results: { blocks: number; point: string; clones: number; actual: DocumentCheck }[] = [];
+    for (const blocks of [16, 128]) {
+      root.innerHTML = Array.from({ length: blocks }, (_, index) => `<p>Block ${index} 😀</p>`).join('');
+      selection.removeAllRanges();
+      fixture.start();
+      if (!fixture.read().accepted) throw new Error('Initial document read was refused');
+      const first = root.firstChild!.firstChild!;
+      const last = root.lastChild!.firstChild!;
+      for (const { point, select, clones } of [
+        { point: 'last block', select: () => selection.setBaseAndExtent(last, 2, last, 2), clones: 1 },
+        { point: 'first to last', select: () => selection.setBaseAndExtent(first, 1, last, 3), clones: 2 },
+        { point: 'last to first', select: () => selection.setBaseAndExtent(last, 3, first, 1), clones: 2 },
+        { point: 'root boundary', select: () => selection.setBaseAndExtent(root, blocks, root, 0), clones: 0 },
+        { point: 'no selection', select: () => selection.removeAllRanges(), clones: 0 },
+      ]) {
+        select();
+        results.push({ blocks, point, clones, actual: fixture.read(true) });
+      }
+      fixture.destroy();
+    }
+    return results;
+  });
+  for (const { blocks, point, clones, actual } of results) {
+    expect(actual, `${blocks} blocks, ${point}`).toMatchObject({
+      accepted: true, hadBefore: true, sourceChanged: false, displayChanged: false,
+      freshState: true, beforeIsPrevious: true, sourceIsBefore: true, displayIsBefore: true,
+      sourceRanges: 0, displayRanges: 0, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0,
+      blockClones: clones, unitListReads: 0, nodeListReads: 0, fullIndexMaps: 0,
+    });
+  }
+});
+
+test('empty-record model reads preserve queue ordering node identity and lifecycle boundaries', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(async root => {
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    root.replaceChildren();
+    selection.setBaseAndExtent(root, 0, root, 0);
+    fixture.start();
+    const firstEmpty = fixture.read();
+    const repeatedEmpty = fixture.read();
+    root.innerHTML = '<p>A</p><p>B</p><p>C</p>';
+    const populated = fixture.read();
+    const first = root.firstChild!.firstChild as Text;
+    const last = root.lastChild!.firstChild as Text;
+    first.appendData('😀');
+    await Promise.resolve();
+    last.appendData('中');
+    selection.setBaseAndExtent(last, 2, first, 3);
+    const bothQueues = fixture.read();
+    const cleanAfterQueues = fixture.read();
+    const split = first.splitText(1);
+    const marker = document.createElement('wbr');
+    split.before(marker);
+    marker.remove();
+    selection.setBaseAndExtent(split, 1, split, 1);
+    const temporaryMarker = fixture.read();
+    selection.setBaseAndExtent(split, 2, first, 0);
+    const cleanAfterMarker = fixture.read();
+    const replacement = root.children[1].cloneNode(true);
+    root.children[1].replaceWith(replacement);
+    selection.setBaseAndExtent(replacement.firstChild!, 1, replacement.firstChild!, 1);
+    const identicalReplacement = fixture.read();
+    (replacement.firstChild as Text).appendData('x');
+    const editedReplacement = fixture.read();
+    selection.setBaseAndExtent(replacement.firstChild!, 2, last, 1);
+    const cleanAfterReplacement = fixture.read();
+    root.append(replacement);
+    const movedReplacement = fixture.read();
+    selection.setBaseAndExtent(replacement.firstChild!, 1, replacement.firstChild!, 1);
+    const cleanAfterMove = fixture.read();
+    const destroyedReadRefused = fixture.destroy();
+    fixture.start();
+    const restarted = fixture.read();
+    const cleanAfterRestart = fixture.read();
+    const restartedDestroyRefused = fixture.destroy();
+    return { firstEmpty, repeatedEmpty, populated, bothQueues, cleanAfterQueues, temporaryMarker, cleanAfterMarker,
+      identicalReplacement, editedReplacement, cleanAfterReplacement, movedReplacement, cleanAfterMove,
+      destroyedReadRefused, restarted, cleanAfterRestart, restartedDestroyRefused };
+  });
+  expect(checks.firstEmpty).toMatchObject({ accepted: true, hadBefore: false, rawSource: '', markdown: '\n', freshState: true });
+  expect(checks.repeatedEmpty).toMatchObject({ accepted: true, hadBefore: true, rawSource: '', markdown: '\n',
+    sourceIsBefore: true, displayIsBefore: true, rootChildReads: 0, blockClones: 0 });
+  expect(checks.populated).toMatchObject({ accepted: true, hadBefore: true, markdown: 'A\n\nB\n\nC\n' });
+  expect(checks.bothQueues).toMatchObject({ accepted: true, markdown: 'A😀\n\nB\n\nC中\n', sourceChanged: true,
+    selection: { anchor: { path: [2, 0], offset: 2 }, focus: { path: [0, 0], offset: 3 } } });
+  expect(checks.temporaryMarker).toMatchObject({ accepted: true, sourceChanged: false, displayChanged: false,
+    selection: { anchor: { path: [0, 0], offset: 2 }, focus: { path: [0, 0], offset: 2 } } });
+  expect(checks.cleanAfterMarker.selection).toEqual({ anchor: { path: [0, 0], offset: 3 }, focus: { path: [0, 0], offset: 0 } });
+  expect(checks.identicalReplacement).toMatchObject({ accepted: true, sourceChanged: false, displayChanged: false,
+    selection: { anchor: { path: [1, 0], offset: 1 }, focus: { path: [1, 0], offset: 1 } } });
+  expect(checks.editedReplacement).toMatchObject({ accepted: true, sourceChanged: true, markdown: 'A😀\n\nBx\n\nC中\n' });
+  expect(checks.cleanAfterReplacement.selection).toEqual({ anchor: { path: [1, 0], offset: 2 }, focus: { path: [2, 0], offset: 1 } });
+  expect(checks.movedReplacement).toMatchObject({ accepted: true, markdown: 'A😀\n\nC中\n\nBx\n' });
+  expect(checks.cleanAfterMove.selection).toEqual({ anchor: { path: [2, 0], offset: 1 }, focus: { path: [2, 0], offset: 1 } });
+  expect(checks.restarted).toMatchObject({ accepted: true, hadBefore: false, markdown: 'A😀\n\nC中\n\nBx\n' });
+  for (const clean of [checks.repeatedEmpty, checks.cleanAfterQueues, checks.cleanAfterMarker, checks.cleanAfterReplacement,
+    checks.cleanAfterMove, checks.cleanAfterRestart]) {
+    expect(clean).toMatchObject({ accepted: true, freshState: true, beforeIsPrevious: true,
+      sourceChanged: false, displayChanged: false, sourceIsBefore: true, displayIsBefore: true, sourceRanges: 0, displayRanges: 0 });
+  }
+  expect(checks.destroyedReadRefused).toBe(true);
+  expect(checks.restartedDestroyRefused).toBe(true);
+});
+
 test('document units reconcile mutations and selections with complete source and snapshot oracles', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   await editor.evaluate(async root => {
@@ -2506,7 +2688,10 @@ test('document units preserve Unicode partitions at every paragraph position', a
           const read = (changed: boolean, initial = false) => {
             const result = fixture.read();
             if (!result.accepted || result.rootClones || result.rootHTMLReads || !initial && result.rootChildReads ||
-              result.sourceChanged !== changed && !initial) throw new Error(`${partition}/${includeEmpty}/${position}: ${JSON.stringify(result)}`);
+              !result.freshState || result.sourceChanged !== changed && !initial ||
+              !initial && (!result.beforeIsPrevious || !changed && (!result.sourceIsBefore || !result.displayIsBefore))) {
+              throw new Error(`${partition}/${includeEmpty}/${position}: ${JSON.stringify(result)}`);
+            }
             checks++;
           };
           const last = segments.at(-1)!.node;
@@ -3277,6 +3462,51 @@ test('legacy space input keeps its callback reference across synchronous style c
       legacySpaceCalls: { old: number; replacement: number; cleanup: number };
     }).legacySpaceCalls);
     expect(counts).toEqual({ old: 1, replacement: 0, cleanup: 1 });
+  }
+});
+
+test('empty-record input captures publish current Unicode selections without replacing source identity', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(root => {
+    const fixture = window.inputCaptureFixture;
+    const selection = getSelection()!;
+    root.innerHTML = '<p>A😀é中</p><p>Last中文</p>';
+    const first = root.firstChild!.firstChild as Text;
+    const tail = first.splitText(3);
+    root.firstChild!.insertBefore(document.createTextNode(''), first);
+    const last = root.lastChild!.firstChild!;
+    selection.removeAllRanges();
+    fixture.start();
+    const initial = fixture.capture();
+    const results: { capture: InputCaptureCheck; expected: InputCaptureCheck['selection'] }[] = [];
+    for (let offset = 0; offset <= 6; offset++) {
+      const node = offset <= 3 ? first : tail;
+      const local = offset <= 3 ? offset : offset - 3;
+      const start = { path: [0, 0], offset };
+      const end = { path: [1, 0], offset: 3 };
+      if (offset % 2) selection.setBaseAndExtent(last, 3, node, local);
+      else selection.setBaseAndExtent(node, local, last, 3);
+      results.push({ capture: fixture.capture(), expected: offset % 2 ? { anchor: end, focus: start } : { anchor: start, focus: end } });
+    }
+    selection.setBaseAndExtent(root, 2, root, 0);
+    results.push({ capture: fixture.capture(), expected: { anchor: { path: [], offset: 2 }, focus: { path: [], offset: 0 } } });
+    selection.removeAllRanges();
+    results.push({ capture: fixture.capture(), expected: undefined });
+    const outside = document.createTextNode('Outside');
+    document.body.append(outside);
+    try {
+      selection.setBaseAndExtent(first, 1, outside, 1);
+      results.push({ capture: fixture.capture(), expected: undefined });
+    } finally { outside.remove(); }
+    return { initial, results };
+  });
+  expect(checks.initial.sourceVersion).toEqual(expect.any(Number));
+  for (const { capture, expected } of checks.results) {
+    expect(capture).toMatchObject({ markdown: 'A😀é中\n\nLast中文\n', sourceVersion: checks.initial.sourceVersion,
+      modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0, baseMatches: true,
+      baseLengthMatches: true, displayIsSupplied: true });
+    expect(capture.html).toBe(checks.initial.html);
+    expect(capture.selection).toEqual(expected);
   }
 });
 

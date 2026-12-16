@@ -29,6 +29,16 @@ It replays root insertions and removals in order. It refreshes blocks
 changed through descendant mutations. If root replay cannot establish
 the order, it reads the full root again.
 
+The model keeps accepted units, their node-to-index map, and their current
+state together. It publishes that group only after a complete accepted
+read. Rejection, failed root replay, and destroy clear the group.
+
+When both consumed record queues are empty and that group exists, a read
+reuses the source and display Text objects. It returns empty ChangeSets
+with their current lengths and a new state object. Selection is read
+again through the same normalized clones. Endpoint blocks use the retained
+index map. An empty accepted root is eligible; a new model is not.
+
 Each accepted read returns separate source and display ChangeSets. An
 unchanged node and field value can anchor a patch. An equal replacement
 region produces no change. Changing only expansion classes on retained
@@ -145,8 +155,11 @@ effects, render drift, source edits, initializers, and history branches.
 The model work probe runs only during model reads. The checked mutations with
 a retained baseline avoid root clone, root HTML reads, and root child-list
 reads. Fresh capture and root replay fallback can read the full child
-list. The model still scans unit metadata and can clone selected blocks.
-These counts do not prove constant work or a speed improvement.
+list. Reads with mutation records still scan unit metadata and build an
+index map. An accepted read with no records avoids those full lists and
+maps. It still clones selected blocks and calculates current paths.
+The work in a large selected block can depend on that block's size.
+These counts do not prove constant total work or a speed improvement.
 
 Input-capture probes end before complete getter and snapshot oracles.
 The checked examples avoid root clone and root HTML reads during capture.

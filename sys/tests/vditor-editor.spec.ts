@@ -83,10 +83,16 @@ interface DisplayCaptureCheck {
 
 interface InputCaptureCheck extends DisplayCaptureCheck {
   markdown: string;
+  sourceVersion?: number;
+  modelReads: number;
+  rawStringifications: number;
+  html: string;
+  selection: ReturnType<MountedEditor['capture']>['selection'];
 }
 
 interface InputTransactionCheck {
   markdown: string;
+  sourceVersion?: number;
   userEvent: string;
   html: string;
   selection: ReturnType<MountedEditor['capture']>['selection'];
@@ -265,6 +271,13 @@ test.beforeAll(async () => {
           destroy() { irDocument?.destroy(); irDocument = undefined; documentStates = []; }
         };
         let displayCaptureState;
+        const sourceVersions = new WeakMap();
+        let nextSourceVersion = 1;
+        const sourceVersionID = version => {
+          if (!version) return undefined;
+          if (!sourceVersions.has(version)) sourceVersions.set(version, nextSourceVersion++);
+          return sourceVersions.get(version);
+        };
         const captureLiveFixture = (input, commit) => {
           const editor = window.vditorEditorFixture;
           const root = editor.element;
@@ -282,13 +295,26 @@ test.beforeAll(async () => {
           const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
             ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
           const beforeSelection = selected();
-          const work = { rootClones: 0, rootHTMLReads: 0 };
+          const work = { rootClones: 0, rootHTMLReads: 0, modelReads: 0, rawStringifications: 0 };
           const cloneNode = Node.prototype.cloneNode;
+          const modelRead = IRDocument.prototype.read;
+          const stringify = Text.prototype.toString;
+          const rawSources = new WeakSet();
           const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
           const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
           Node.prototype.cloneNode = function(deep) {
             if (this === root) work.rootClones++;
             return cloneNode.call(this, deep);
+          };
+          IRDocument.prototype.read = function() {
+            work.modelReads++;
+            const update = modelRead.call(this);
+            if (update) rawSources.add(update.state.rawSource);
+            return update;
+          };
+          Text.prototype.toString = function() {
+            if (rawSources.has(this)) work.rawStringifications++;
+            return stringify.call(this);
           };
           for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
             Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
@@ -303,6 +329,8 @@ test.beforeAll(async () => {
               annotations: Transaction.addToHistory.of(false) }).state;
           } finally {
             Node.prototype.cloneNode = cloneNode;
+            IRDocument.prototype.read = modelRead;
+            Text.prototype.toString = stringify;
             Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
             Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
           }
@@ -336,7 +364,8 @@ test.beforeAll(async () => {
           }
           const displayIsSupplied = commit && value
             ? liveSnapshotDisplay(displayCaptureState.field(liveSnapshot)) === value.snapshot.display : undefined;
-          return { kind, baseMatches, baseLengthMatches, displayIsSupplied, markdown, emptyStylesAfterCapture, ...work };
+          return { kind, baseMatches, baseLengthMatches, displayIsSupplied, markdown, emptyStylesAfterCapture,
+            sourceVersion: sourceVersionID(captured.sourceVersion), html: actual.html, selection: captured.selection, ...work };
         };
         const startCaptureFixture = () => {
           displayCaptureState = EditorState.create({ extensions: liveSnapshotHistory });
@@ -454,7 +483,7 @@ test.beforeAll(async () => {
               transactionState = transactionState.update({ effects: captured.effect,
                 annotations: Transaction.addToHistory.of(false) }).state;
               const snapshot = transactionState.field(liveSnapshot);
-              window.vditorInputTransactions.push({ markdown: captured.markdown, userEvent,
+              window.vditorInputTransactions.push({ markdown: captured.markdown, sourceVersion: sourceVersionID(captured.sourceVersion), userEvent,
                 html: snapshot.html, selection: snapshot.selection });
               window.vditorTransactionAction?.();
             } : undefined,
@@ -2699,24 +2728,32 @@ test('input capture preserves exact originals and maps edited BOM frontmatter an
       fixture.start();
       const saved = adapter.capture();
       const original = fixture.capture();
-      if (original.markdown !== example.original || original.kind !== 'replace' || original.rootClones || original.rootHTMLReads) {
+      if (original.markdown !== example.original || original.kind !== 'replace' || original.rootClones || original.rootHTMLReads ||
+        original.sourceVersion === undefined) {
         throw new Error(example.label + ' original: ' + JSON.stringify(original));
       }
       adapter.element.innerHTML = '<p>\u00a0Changed\u00a0中😀</p><p>Last</p>';
       getSelection()!.setBaseAndExtent(adapter.element.lastChild!.firstChild!, 3, adapter.element.firstChild!.firstChild!, 2);
       const edited = fixture.capture();
-      if (edited.markdown !== example.edited || edited.kind !== 'patch' || edited.rootClones || edited.rootHTMLReads) {
+      if (edited.markdown !== example.edited || edited.kind !== 'patch' || edited.rootClones || edited.rootHTMLReads ||
+        edited.sourceVersion === undefined || edited.sourceVersion === original.sourceVersion) {
         throw new Error(example.label + ' edited: ' + JSON.stringify({ actual: edited, expected: example.edited }));
       }
       adapter.element.innerHTML = saved.html;
       const editedBack = fixture.capture();
-      if (editedBack.markdown !== example.original || editedBack.kind !== 'patch' || !editedBack.baseMatches) {
+      if (editedBack.markdown !== example.original || editedBack.kind !== 'patch' || !editedBack.baseMatches ||
+        editedBack.sourceVersion === undefined || editedBack.sourceVersion === edited.sourceVersion) {
         throw new Error(example.label + ' edited back without reset: ' + JSON.stringify(editedBack));
       }
       adapter.restore(saved);
       const restored = fixture.capture();
-      if (restored.markdown !== example.original || restored.kind !== 'replace') {
+      if (restored.markdown !== example.original || restored.kind !== 'replace' || restored.sourceVersion === undefined ||
+        restored.sourceVersion === editedBack.sourceVersion) {
         throw new Error(example.label + ' restored: ' + JSON.stringify(restored));
+      }
+      const repeated = fixture.capture();
+      if (repeated.markdown !== example.original || repeated.sourceVersion !== restored.sourceVersion || repeated.rawStringifications !== 0) {
+        throw new Error(example.label + ' repeated after restore: ' + JSON.stringify(repeated));
       }
     }
     return examples.length;
@@ -3241,4 +3278,138 @@ test('legacy space input keeps its callback reference across synchronous style c
     }).legacySpaceCalls);
     expect(counts).toEqual({ old: 1, replacement: 0, cleanup: 1 });
   }
+});
+
+test('source identity memo reuses only current immutable source across display and discarded captures', async ({ page }) => {
+  const editor = await openEditor(page, 'First😀\n\nLast中文\n');
+  const checks = await editor.evaluate(root => {
+    const adapter = window.vditorEditorFixture;
+    const fixture = window.inputCaptureFixture;
+    root.innerHTML = '<p>First😀</p><p>Last中文</p>';
+    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 2, root.firstChild!.firstChild!, 2);
+    fixture.start();
+    const first = fixture.capture();
+    const repeated = fixture.capture();
+    root.firstElementChild!.classList.add('vditor-ir__node--expand');
+    const displayOnly = fixture.capture();
+    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
+    const selectionOnly = fixture.capture();
+    (root.firstChild!.firstChild as Text).appendData('x');
+    const consumedDisplay = window.displayCaptureFixture.capture();
+    const consumedSource = fixture.capture();
+    (root.lastChild!.firstChild as Text).appendData('x');
+    const discarded = fixture.capture(false);
+    const afterDiscard = fixture.capture();
+    (root.firstChild!.firstChild as Text).appendData('y');
+    const publicSource = adapter.getMarkdown();
+    adapter.capture();
+    const afterPublic = fixture.capture();
+    (root.firstChild!.firstChild as Text).insertData(0, ' ');
+    const trimmedSourceChange = fixture.capture();
+    return { first, repeated, displayOnly, selectionOnly, consumedDisplay, consumedSource, discarded, afterDiscard,
+      publicSource, afterPublic, trimmedSourceChange };
+  });
+  expect(checks.first.sourceVersion).toEqual(expect.any(Number));
+  for (const capture of [checks.first, checks.repeated, checks.displayOnly, checks.selectionOnly]) {
+    expect(capture.markdown).toBe('First😀\n\nLast中文\n');
+    expect(capture.sourceVersion).toBe(checks.first.sourceVersion);
+  }
+  expect(checks.displayOnly.html).not.toBe(checks.first.html);
+  expect(checks.selectionOnly.html).toBe(checks.displayOnly.html);
+  expect(checks.selectionOnly.selection).toEqual({ anchor: { path: [1, 0], offset: 3 }, focus: { path: [0, 0], offset: 2 } });
+  expect(checks.consumedSource.markdown).toBe('First😀x\n\nLast中文\n');
+  expect(checks.consumedSource.sourceVersion).not.toBe(checks.first.sourceVersion);
+  expect(checks.discarded.markdown).toBe('First😀x\n\nLast中文x\n');
+  expect(checks.discarded.sourceVersion).not.toBe(checks.consumedSource.sourceVersion);
+  expect(checks.afterDiscard).toMatchObject({ markdown: 'First😀x\n\nLast中文x\n', sourceVersion: checks.discarded.sourceVersion,
+    baseMatches: false, displayIsSupplied: true });
+  expect(checks.publicSource).toBe('First😀xy\n\nLast中文x\n');
+  expect(checks.afterPublic.markdown).toBe(checks.publicSource);
+  expect(checks.afterPublic.sourceVersion).not.toBe(checks.afterDiscard.sourceVersion);
+  expect(checks.trimmedSourceChange.markdown).toBe(checks.publicSource);
+  expect(checks.trimmedSourceChange.sourceVersion).not.toBe(checks.afterPublic.sourceVersion);
+  for (const capture of [checks.first, checks.consumedSource, checks.discarded, checks.afterPublic, checks.trimmedSourceChange]) {
+    expect(capture.sourceVersion).toEqual(expect.any(Number));
+    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 1, rootClones: 0, rootHTMLReads: 0 });
+  }
+  for (const capture of [checks.repeated, checks.displayOnly, checks.selectionOnly, checks.afterDiscard]) {
+    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0 });
+  }
+});
+
+test('source identity memo invalidates on input and display refusal and across empty import lifetimes', async ({ page }) => {
+  const editor = await openEditor(page, 'Plain\n');
+  const checks = await editor.evaluate(root => {
+    const adapter = window.vditorEditorFixture;
+    const fixture = window.inputCaptureFixture;
+    root.innerHTML = '<p>Plain</p>';
+    fixture.start();
+    const first = fixture.capture();
+    const quote = document.createElement('blockquote');
+    quote.innerHTML = '<p>Quoted</p>';
+    root.append(quote);
+    const inputRefusal = fixture.capture();
+    quote.remove();
+    const inputReentry = fixture.capture();
+    root.append(quote);
+    const displayRefusal = window.displayCaptureFixture.capture();
+    quote.remove();
+    const displayReentry = fixture.capture();
+    adapter.setMarkdown('');
+    const emptySnapshot = adapter.capture();
+    const empty = fixture.capture();
+    adapter.setMarkdown('\uFEFF');
+    const bom = fixture.capture();
+    const repeatedBOM = fixture.capture();
+    adapter.restore(emptySnapshot);
+    const restoredEmpty = fixture.capture();
+    const repeatedEmpty = fixture.capture();
+    return { first, inputRefusal, inputReentry, displayRefusal, displayReentry, empty, bom, repeatedBOM, restoredEmpty, repeatedEmpty };
+  });
+  expect(checks.inputRefusal).toMatchObject({ kind: 'fallback', markdown: 'Plain\n\n> Quoted\n' });
+  expect(checks.inputRefusal.sourceVersion).toBeUndefined();
+  expect(checks.displayRefusal.kind).toBe('fallback');
+  for (const capture of [checks.inputReentry, checks.displayReentry]) {
+    expect(capture).toMatchObject({ kind: 'replace', markdown: 'Plain\n', modelReads: 1, rawStringifications: 1 });
+    expect(capture.sourceVersion).toEqual(expect.any(Number));
+  }
+  expect(checks.inputReentry.sourceVersion).not.toBe(checks.first.sourceVersion);
+  expect(checks.displayReentry.sourceVersion).not.toBe(checks.inputReentry.sourceVersion);
+  expect(checks.empty.markdown).toBe('');
+  expect(checks.bom.markdown).toBe('\uFEFF');
+  expect(checks.restoredEmpty.markdown).toBe('');
+  expect(checks.empty.sourceVersion).toEqual(expect.any(Number));
+  expect(checks.bom.sourceVersion).toEqual(expect.any(Number));
+  expect(checks.restoredEmpty.sourceVersion).toEqual(expect.any(Number));
+  expect(checks.bom.sourceVersion).not.toBe(checks.empty.sourceVersion);
+  expect(checks.restoredEmpty.sourceVersion).not.toBe(checks.bom.sourceVersion);
+  expect(checks.restoredEmpty.sourceVersion).not.toBe(checks.empty.sourceVersion);
+  expect(checks.repeatedBOM.sourceVersion).toBe(checks.bom.sourceVersion);
+  expect(checks.repeatedEmpty.sourceVersion).toBe(checks.restoredEmpty.sourceVersion);
+});
+
+test('source identity memo keeps a reentrant same-body reset outside the published version', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorFixture('', false, true, true);
+    window.vditorTransactionAction = () => {
+      window.vditorTransactionAction = undefined;
+      window.vditorEditorFixture.setMarkdown('\uFEFF');
+    };
+    const capturedBody = window.dispatchVendorInput();
+    const published = window.vditorInputTransactions.at(-1)!;
+    window.inputCaptureFixture.start();
+    const next = window.inputCaptureFixture.capture();
+    const repeated = window.inputCaptureFixture.capture();
+    return { capturedBody, published, next, repeated };
+  });
+  expect(checks.capturedBody).toBe('\n');
+  expect(checks.published.markdown).toBe('');
+  expect(checks.published.sourceVersion).toEqual(expect.any(Number));
+  expect(checks.next.markdown).toBe('\uFEFF');
+  expect(checks.next.sourceVersion).toEqual(expect.any(Number));
+  expect(checks.next.sourceVersion).not.toBe(checks.published.sourceVersion);
+  expect(checks.repeated.markdown).toBe('\uFEFF');
+  expect(checks.repeated.sourceVersion).toBe(checks.next.sourceVersion);
 });

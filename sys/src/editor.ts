@@ -428,10 +428,21 @@ export function mountEditor(preserveSelection = false) {
     view.dispatch({ effects: capture.effect, annotations: [Transaction.addToHistory.of(false),
       ...(moved ? [isolateHistory.of('before')] : [])] });
   }
+  let equalLiveSource: { version: object; document: EditorState['doc'] } | undefined;
   function receiveLiveInput(capture: LiveInputCapture, userEvent: string) {
     if (!liveEditor || surface!.dataset.mode !== 'live') return;
-    const previous = view.state.doc.toString();
-    if (capture.markdown === previous) { commitLiveSelection(capture); return; }
+    const document = view.state.doc;
+    if (capture.sourceVersion && equalLiveSource?.version === capture.sourceVersion && equalLiveSource.document === document) {
+      commitLiveSelection(capture);
+      return;
+    }
+    equalLiveSource = undefined;
+    const previous = document.toString();
+    if (capture.markdown === previous) {
+      commitLiveSelection(capture);
+      if (capture.sourceVersion && view.state.doc === document) equalLiveSource = { version: capture.sourceVersion, document };
+      return;
+    }
     const changes = markdownChange(previous, capture.markdown);
     receivingLiveInput = true;
     try {

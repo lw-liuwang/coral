@@ -2,6 +2,91 @@ import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { build } from 'esbuild';
+import { readFile } from 'node:fs/promises';
+
+declare global {
+  interface Window {
+    liveSourceMemo: {
+      retain(): { markdown: string; version: number };
+      deliver(): { canonicalReads: number; dispatches: number; documentChanged: boolean };
+      setMarkdown(markdown: string): void;
+      replaceCanonical(markdown: string): void;
+      filterNextDisplay(): void;
+      document(): string;
+      snapshot(): { html: string; selection: unknown; expectedSelection: unknown };
+    };
+  }
+}
+
+let sourceMemoModule: Promise<string> | undefined;
+async function probeSourceMemo(page: Page) {
+  sourceMemoModule ??= build({
+    stdin: { resolveDir: resolve('src'), contents: `
+      import { Text, Transaction, StateEffect, EditorState } from '@codemirror/state';
+      import { EditorView } from '@codemirror/view';
+      import { liveSnapshot } from './editor-history.ts';
+      export { mountEditor } from './editor.ts';
+      const view = () => EditorView.findFromDOM(document.querySelector('.cm-editor'));
+      let held;
+      const versions = new Map();
+      window.liveSourceMemo = {
+        retain() {
+          held = window.liveSourceMemoAdapter.captureInput();
+          if (held.sourceVersion && !versions.has(held.sourceVersion)) versions.set(held.sourceVersion, versions.size + 1);
+          return { markdown: held.markdown, version: versions.get(held.sourceVersion) ?? 0 };
+        },
+        deliver() {
+          const editor = view();
+          const document = editor.state.doc;
+          const stringify = Text.prototype.toString;
+          const dispatch = editor.dispatch;
+          let canonicalReads = 0, dispatches = 0;
+          Text.prototype.toString = function() { if (this === document) canonicalReads++; return stringify.call(this); };
+          editor.dispatch = function(...specs) { dispatches++; return dispatch.apply(this, specs); };
+          try {
+            window.liveSourceMemoReceive(held, 'input');
+            return { canonicalReads, dispatches, documentChanged: editor.state.doc !== document };
+          } finally { Text.prototype.toString = stringify; editor.dispatch = dispatch; }
+        },
+        setMarkdown(markdown) { window.liveSourceMemoAdapter.setMarkdown(markdown); },
+        replaceCanonical(markdown) {
+          const editor = view();
+          editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: markdown },
+            annotations: Transaction.addToHistory.of(false) });
+        },
+        filterNextDisplay() {
+          let armed = true;
+          view().dispatch({ effects: StateEffect.appendConfig.of(EditorState.transactionFilter.of(transaction => {
+            if (!armed || transaction.docChanged) return transaction;
+            armed = false;
+            return [transaction, { changes: { from: 0, insert: 'FILTER' }, sequential: true }];
+          })) });
+        },
+        document() { return view().state.doc.toString(); },
+        snapshot() {
+          const snapshot = view().state.field(liveSnapshot);
+          return { html: snapshot?.html, selection: snapshot?.selection, expectedSelection: held.selection };
+        },
+      };`,
+    },
+    bundle: true, format: 'esm', write: false,
+    plugins: [{ name: 'observe-live-source', setup(builder) {
+      builder.onLoad({ filter: /[/\\]vditor-editor\.ts$/ }, async args => ({
+        contents: (await readFile(args.path, 'utf8')).replace('export async function mountVditorEditor(', 'async function mountVditorEditorActual(') + `
+          export async function mountVditorEditor(host, options) {
+            window.liveSourceMemoReceive = options.onTransaction;
+            const editor = await mountVditorEditorActual(host, options);
+            window.liveSourceMemoAdapter = editor;
+            return editor;
+          }`,
+        loader: 'ts', resolveDir: resolve('src'),
+      }));
+    } }],
+  }).then(result => result.outputFiles[0].text);
+  const contents = await sourceMemoModule;
+  await page.route('**/chunks/editor-*.js', route => route.fulfill({ contentType: 'text/javascript', body: contents }));
+}
 
 const test = base.extend<{ applicationUrl: string }>({
   applicationUrl: async ({}, use) => {
@@ -60,6 +145,104 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 const editorValue = (page: Page) => page.locator('#editor').inputValue();
+
+test('generated source-equal captures skip canonical strings and still commit every display and selection', async ({ page, applicationUrl }) => {
+  await probeSourceMemo(page);
+  const { uri, original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+  await expect(editor).toBeVisible();
+  const trace = await page.evaluate(original => {
+    const probe = window.liveSourceMemo;
+    probe.setMarkdown(original);
+    const first = probe.retain();
+    const cold = probe.deliver();
+    const root = document.querySelector('#live-markdown-editor .vditor-ir [contenteditable="true"]')!;
+    const paragraph = root.lastElementChild!;
+    const text = paragraph.firstChild!;
+    const rows = [];
+    for (let seed = 1; seed <= 24; seed++) {
+      paragraph.classList.toggle('vditor-ir__node--expand', seed % 2 === 0);
+      const from = seed % (text.textContent!.length + 1);
+      const to = (seed * 7) % (text.textContent!.length + 1);
+      getSelection()!.setBaseAndExtent(text, from, text, to);
+      const captured = probe.retain();
+      const work = probe.deliver();
+      const snapshot = probe.snapshot();
+      rows.push({ captured, work, selection: snapshot.selection, expectedSelection: snapshot.expectedSelection,
+        expanded: snapshot.html.includes('vditor-ir__node--expand') });
+    }
+    return { first, cold, rows, source: probe.document() };
+  }, original);
+  expect(trace.first).toMatchObject({ markdown: original });
+  expect(trace.first.version).toBeGreaterThan(0);
+  expect(trace.cold).toEqual({ canonicalReads: 1, dispatches: 1, documentChanged: false });
+  for (const [index, row] of trace.rows.entries()) {
+    expect(row.captured).toEqual(trace.first);
+    expect(row.work).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
+    expect(row.selection).toEqual(row.expectedSelection);
+    expect(row.expanded).toBe((index + 1) % 2 === 0);
+  }
+  expect(trace.source).toBe(original);
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' EDIT');
+  await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(original + ' EDIT');
+});
+
+test('canonical replacement and a transaction filter invalidate source equality witnesses', async ({ page, applicationUrl }) => {
+  await probeSourceMemo(page);
+  const { original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');
+  await expect(page.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toBeVisible();
+  const trace = await page.evaluate(original => {
+    const probe = window.liveSourceMemo;
+    probe.setMarkdown(original);
+    probe.retain();
+    const seed = probe.deliver();
+    probe.replaceCanonical('Replacement source');
+    const changedDocument = probe.deliver();
+    const restored = probe.document();
+    probe.setMarkdown(original);
+    probe.retain();
+    probe.filterNextDisplay();
+    const filtered = probe.deliver();
+    const filterSource = probe.document();
+    const afterFilter = probe.deliver();
+    return { seed, changedDocument, restored, filtered, filterSource, afterFilter, final: probe.document() };
+  }, original);
+  expect(trace.seed).toEqual({ canonicalReads: 1, dispatches: 1, documentChanged: false });
+  expect(trace.changedDocument).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
+  expect(trace.restored).toBe(original);
+  expect(trace.filtered).toMatchObject({ dispatches: 1, documentChanged: true });
+  expect(trace.filterSource).toBe('FILTER' + original);
+  expect(trace.afterFilter).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
+  expect(trace.final).toBe(original);
+});
+
+test('CRLF and CR captures do not gain an equality witness from a changed dispatch', async ({ page, applicationUrl }) => {
+  await probeSourceMemo(page);
+  await openEditor(page, applicationUrl, 'Initial note');
+  await expect(page.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toBeVisible();
+  const traces = await page.evaluate(() => {
+    const probe = window.liveSourceMemo;
+    return ['A\r\n\r\nB\r\n', 'A\r\rB\r', '\uFEFF---\r\nkind: memo\r\n---\r\n\r\nA\r\n'].map(markdown => {
+      probe.replaceCanonical(markdown);
+      probe.setMarkdown(markdown);
+      const captured = probe.retain();
+      const rows = Array.from({ length: 3 }, () => probe.deliver());
+      return { markdown, captured, rows, canonical: probe.document() };
+    });
+  });
+  for (const [index, trace] of traces.entries()) {
+    expect(trace.captured.markdown).toBe(trace.markdown);
+    expect(trace.captured.version).toBeGreaterThan(0);
+    for (const row of trace.rows) expect(row).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
+    expect(trace.canonical).toBe(['A\n\nB\n\n', 'A\n\nB\n', '\uFEFF---\nkind: memo\n---\n\nA\n\n'][index]);
+  }
+});
 
 for (const boundary of ['mode', 'save'] as const) {
   test(`live DOM changes without input flush at the ${boundary} boundary with shared history`, async ({ page, applicationUrl }) => {

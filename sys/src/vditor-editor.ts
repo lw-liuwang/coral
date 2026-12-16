@@ -6,6 +6,7 @@ import { createVditorRenderer } from './vditor-render.js';
 
 export interface LiveInputCapture {
   markdown: string;
+  sourceVersion?: object;
   selection?: LiveEditorSnapshot['selection'];
   effect: StateEffect<LiveDisplayEffect> | StateEffect<LiveEditorSnapshot | null>;
 }
@@ -109,7 +110,14 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   host.classList.add('coral-vditor');
   renderer?.render(element);
   let irDocument: IRDocument | undefined;
+  let sourceMemo: {
+    rawSource: IRDocumentUpdate['state']['rawSource'];
+    normalizedBody: string;
+    markdown: string;
+    sourceVersion: object;
+  } | undefined;
   const resetDocument = () => {
+    sourceMemo = undefined;
     irDocument?.destroy();
     irDocument = undefined;
   };
@@ -128,7 +136,9 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   }
 
   function readDocument() {
-    return (irDocument ??= new IRDocument(element)).read();
+    const update = (irDocument ??= new IRDocument(element)).read();
+    if (!update) sourceMemo = undefined;
+    return update;
   }
 
   function captureDocumentDisplay(update: IRDocumentUpdate | undefined) {
@@ -146,8 +156,16 @@ export async function mountVditorEditor(host: HTMLElement, options: {
 
   function captureDocumentInput() {
     const update = readDocument();
-    const normalizedBody = update ? irDocumentMarkdown(update.state) : engine.getValue();
-    const capture: LiveInputCapture = { markdown: importedMarkdown(normalizedBody), ...captureDocumentDisplay(update) };
+    if (update && sourceMemo?.rawSource !== update.state.rawSource) {
+      const normalizedBody = irDocumentMarkdown(update.state);
+      sourceMemo = { rawSource: update.state.rawSource, normalizedBody, markdown: importedMarkdown(normalizedBody), sourceVersion: {} };
+    }
+    const normalizedBody = sourceMemo?.normalizedBody ?? engine.getValue();
+    const capture: LiveInputCapture = {
+      markdown: sourceMemo?.markdown ?? importedMarkdown(normalizedBody),
+      sourceVersion: sourceMemo?.sourceVersion,
+      ...captureDocumentDisplay(update),
+    };
     return { normalizedBody, capture };
   }
 
@@ -275,6 +293,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     redo() { engine.vditor.undo.redo(engine.vditor); emit(); },
     destroy() {
       destroyed = true;
+      sourceMemo = undefined;
       irDocument?.destroy();
       element.removeEventListener('input', input);
       element.removeEventListener('beforeinput', beforeInput, true);

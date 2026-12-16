@@ -91,6 +91,24 @@ while uninitialized, destroyed, restoring, or composing. Native history,
 counter, cache, and DevTools configurations keep the ordinary complete
 path. Input-disabled work also keeps that path. Destroy removes the hook.
 
+Accepted input captures retain one source result for the same immutable
+raw-source Text object. That result contains the normalized body, imported
+Markdown, and an opaque `sourceVersion`. A hit still reads the model and
+builds the current display effect and selection. It skips only source
+string assembly and import mapping. A changed Text is a miss, even if its
+final Markdown is equal. Refusal, replacement, restore, and destroy clear
+the result. Every new result gets a new version object, including for the
+shared empty Text. Public getters and string snapshots keep their paths.
+
+The application can skip its canonical string read after an exact source
+comparison. It retains the compared document object and source version
+only if the display commit leaves that document object unchanged. Both
+identities must match on a later capture. The application still commits
+the current display and selection. Changed input uses the existing full
+comparison and contiguous replacement. A successful changed dispatch does
+not establish equality: CodeMirror can normalize CRLF and CR to LF.
+The live-mode guard runs before this shortcut.
+
 History keeps a historical HTML base H, a current display D, and a patch
 F from H to D. A display patch E extends F with `F.compose(E)`.
 A historical update commits that result into H. A nonhistorical capture

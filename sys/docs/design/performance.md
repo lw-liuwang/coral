@@ -1792,3 +1792,48 @@ trace, and validation records remain in workspace
 `tmp/vditor-definition-guard/`. No new speed gain is retained. These finite
 Linux Chromium tail edits do not establish native Windows IME behavior,
 physical display delay, arbitrary latency bounds, or a 100-fold gain.
+
+## Rejected source view lifecycle candidate
+
+Candidate H kept the complete canonical EditorState and history in one
+transaction owner. It removed the hidden source EditorView in ready live
+and preview modes. Write, split, and loading fallback modes created a
+source view from that same state. H changed only `src/editor.ts` at runtime.
+The history reducer, Markdown exporter, live adapter, and backend stayed fixed.
+
+H passed build, unit tests, all 351 browser cases, formatting, Clippy, and
+the existing solver checks. The solver models do not cover the new state
+owner or source view lifecycle. Source review and finite lifecycle cases
+do not prove a memory bound or native Windows IME behavior.
+
+One frozen A1/B1/B2/A2 series retained 2,240 input records and 960 mode
+switch records. All 112 input controls, 24 mode controls, and four strict
+primary median gates passed numerically. The four primary median ratios
+have a geometric mean of 0.7270521073, below the fixed 0.90 limit. These
+numbers do not qualify H for acceptance.
+
+In 183 mode records, both animation-frame timestamps were equal. This
+violates the frozen evidence rule. Both variants
+and all four phases contain such records. The actual callback times from
+`performance.now()` stayed ordered, and their elapsed values matched the
+recorded differences. This distinction does not repair the failed rule
+or establish its cause.
+
+Both the aggregate and the independent reader rejected the evidence.
+H is rejected. The series was not rerun, and no gate or frozen tool was
+changed. The numeric results are retained as diagnostics only. No speed
+gain from H is kept.
+
+The rejected source, tests, complete records, and failed checks remain in
+workspace `tmp/vditor-state-view/`. The earlier full browser failure also
+remains. Its search test added native DOM focus after selecting a match.
+A separate E/H diagnostic found selection loss after that action on both
+versions. The final test checks the selected match and exact replace,
+undo, and save results. H does not repair the native focus behavior.
+
+After rejection, both changed source files were restored to the accepted
+E runtime and tests. All 341 source files matched the baseline before this
+report changed. A fresh build matched the retained E executable, all 111
+generated assets, and the installed manifest. The full test suite was not
+repeated for the same restored inputs.
+Production remains 3.4.1. The four broad goals remain open.

@@ -1837,3 +1837,31 @@ report changed. A fresh build matched the retained E executable, all 111
 generated assets, and the installed manifest. The full test suite was not
 repeated for the same restored inputs.
 Production remains 3.4.1. The four broad goals remain open.
+
+## Rejected parsed IR traversal candidate
+
+Candidate I removed temporary attribute, child-node, and filtered class
+arrays from the parsed IR exporter. It kept the same grammar and fallback.
+Its final build, unit, browser, formatting, Clippy, differential, and
+existing solver checks passed before timing. The solver models do not
+prove the exporter or the whole editor.
+
+The one frozen performance series stopped in A1. All fourteen cases failed
+the fixture source check before any input sample. The endpoint preflight
+created notes with an `Endpoint` title. The formal tool used `Timing`.
+Coral writes that title into frontmatter. The input body files match, but
+the complete note hashes differ. The failed tool did not save its downloaded
+notes before the check. The diagnosis distinguishes that missing observation
+from the title difference established by source and retained preflight files.
+
+A1 and the series exited with code one. B1, B2, and A2 did not start.
+The independent reader also rejected the incomplete evidence. No speed
+ratio was calculated. The series was not rerun, and the frozen method and
+tools were not changed. I is rejected; no speed gain is retained.
+
+The rejected source, checks, failed series, and diagnosis remain in workspace
+`tmp/vditor-iterator-export/`. Both changed files were first restored to E.
+All 341 baseline source files matched. A fresh build matched all 111 assets,
+the installed manifest, and the retained E executable. The new boundary
+properties are verified separately on E. They do not retain the rejected
+runtime change. Production remains 3.4.1.

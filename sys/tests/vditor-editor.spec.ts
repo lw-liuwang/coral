@@ -42,6 +42,18 @@ interface NativeIRResult {
   unchanged: boolean;
 }
 
+interface NativeIRCase {
+  source?: string;
+  html?: string;
+  namespace?: { selector: string; uri: string };
+}
+
+interface NativeIRBoundaryCase extends NativeIRCase {
+  group: 'attributes' | 'children' | 'namespace';
+  supported: boolean;
+  expectedProjection?: string;
+}
+
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
@@ -54,7 +66,7 @@ declare global {
     vditorLuteFixture(source: string, caret?: { selector: string; offset: number }, initialHTML?: string): Promise<LuteSnapshot[]>;
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
-    nativeIRFixture(cases: { source?: string; html?: string }[]): NativeIRResult[];
+    nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
     outlineFixture: {
       mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -104,10 +116,19 @@ test.beforeAll(async () => {
             const html = example.html ?? lute.Md2VditorIRDOM(example.source);
             const template = document.createElement('template');
             template.innerHTML = html;
+            if (example.namespace) {
+              const original = template.content.querySelector(example.namespace.selector);
+              if (!original) throw new Error('Native IR namespace target was not found');
+              const replacement = document.createElementNS(example.namespace.uri, original.tagName);
+              for (const attribute of original.attributes) replacement.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
+              replacement.append(...original.childNodes);
+              original.replaceWith(replacement);
+            }
             const before = template.innerHTML;
+            const beforeTree = template.content.cloneNode(true);
             const expected = complete(before);
             const projected = projectIRMarkdown(template.content);
-            const unchanged = template.innerHTML === before;
+            const unchanged = template.innerHTML === before && template.content.isEqualNode(beforeTree);
             fullExports = 0;
             const actual = lute.VditorIRDOM2Md(html);
             return { html, projected, expected, actual, fullExports, unchanged };
@@ -1516,6 +1537,130 @@ test('native IR projection matches complete Lute for generated text and inline t
     expect(result.unchanged, result.html).toBe(true);
   }
 });
+
+function generatedIRBoundaryCases(): NativeIRBoundaryCase[] {
+  const cases: NativeIRBoundaryCase[] = [];
+  const surround = (body: string) => '<p>Before</p>' + body + '<p>After</p>';
+  const classTokens = [
+    'vditor-ir__node', 'vditor-ir__node--expand', 'vditor-ir__marker', 'vditor-ir__marker--bi',
+    'vditor-ir__marker--bracket', 'vditor-ir__marker--paren', 'vditor-ir__marker--link',
+    'vditor-ir__marker--title', 'vditor-ir__marker--heading', 'vditor-ir__marker--pre', 'vditor-ir__link',
+  ];
+  const classSpaces = [
+    '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004',
+    '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff',
+  ];
+  const allowedClasses = ['', ...classTokens, classTokens[0] + ' ' + classTokens[0], ...classSpaces.map(space => space.repeat(3)),
+    ...classSpaces.map(space => space + classTokens.join(space) + space)];
+  const refusedClasses = ['other', 'vditor-ir__preview', 'vditor-ir__node--expanded', 'vditor-ir__marker--',
+    'vditor-ir__nodevditor-ir__link', 'vditor-ir__node other vditor-ir__link'];
+  for (const separator of ['\u0085', '\u180e', '\u200b', '\u2060', '\u001c', '\u001f']) {
+    refusedClasses.push(separator, separator + classTokens[0], classTokens[0] + separator,
+      classTokens[0] + separator + classTokens[1]);
+  }
+  const classWrappers = [
+    (attributes: string) => '<p ' + attributes + '>Body 中文😀</p>',
+    (attributes: string) => '<p><span data-type="strong" ' + attributes + '><strong>Body 中文😀</strong></span></p>',
+    (attributes: string) => '<h2 data-marker="#" ' + attributes + '><span data-type="heading-marker">## </span>Body 中文😀</h2>',
+  ];
+  for (const [supported, values] of [[true, allowedClasses], [false, refusedClasses]] as const) {
+    for (const value of values) for (const wrap of classWrappers) {
+      cases.push({ group: 'attributes', supported, html: surround(wrap('class="' + value + '"')) });
+    }
+  }
+  const table = (attributes: string) => '<table ' + attributes + '><thead><tr><th>Header</th></tr></thead>'
+    + '<tbody><tr><td>Cell</td></tr></tbody></table>';
+  const attributeLayouts = [
+    { attributes: ['data-block="0"', 'class="vditor-ir__node"', 'data-newline="1"'], wrap: classWrappers[0] },
+    { attributes: ['class="vditor-ir__node"', 'data-newline="1"', 'data-type="strong"'],
+      wrap: (attributes: string) => '<p><span ' + attributes + '><strong>Body</strong></span></p>' },
+    { attributes: ['id="heading"', 'data-block="0"', 'data-marker="#"', 'class="vditor-ir__node"'],
+      wrap: (attributes: string) => '<h2 ' + attributes + '><span data-type="heading-marker">## </span>Heading</h2>' },
+    { attributes: ['data-block="0"', 'data-type="table"'], wrap: table },
+  ];
+  for (const { attributes, wrap } of attributeLayouts) {
+    for (let offset = 0; offset < attributes.length; offset++) {
+      const ordered = [...attributes.slice(offset), ...attributes.slice(0, offset)];
+      cases.push({ group: 'attributes', supported: true, html: surround(wrap(ordered.join(' '))) });
+      for (let position = 0; position <= ordered.length; position++) {
+        const invalid = [...ordered.slice(0, position), 'title="unexpected"', ...ordered.slice(position)];
+        cases.push({ group: 'attributes', supported: false, html: surround(wrap(invalid.join(' '))) });
+      }
+    }
+  }
+  for (const attributes of ['id="paragraph"', 'data-block="1"', 'data-newline="0"', 'data-type="heading-marker"']) {
+    cases.push({ group: 'attributes', supported: false, html: surround(classWrappers[0](attributes)) });
+  }
+  for (const attributes of ['', 'data-block="0"', 'data-type="table"']) {
+    cases.push({ group: 'attributes', supported: true, html: surround(table(attributes)) });
+  }
+  for (const attributes of ['class=""', 'data-block="1"', 'data-type="other"', 'data-newline="1"']) {
+    cases.push({ group: 'attributes', supported: false, html: surround(table(attributes)) });
+  }
+  const markerAttributes = ['', 'data-v-caret', 'data-v-=""', 'DATA-V-CARET="one"',
+    'title="unused" data-v-caret="one" class="other"', 'data-v-first="one" data-other="unused" data-v-last="two"',
+    'data-other="unused" data-v-last=""'];
+  const textPairs = [['', 'Alpha'], ['Alpha', ''], ['Alpha', 'Beta'], ['', ''],
+    ['\u200b', '\u200bAlpha'], ['left ', ' right'], ['中文', '😀e\u0301']];
+  for (const attributes of markerAttributes) for (const [left, right] of textPairs) {
+    const body = left + '<wbr ' + attributes + '>' + right;
+    for (const block of ['<p>' + body + '</p>', '<p><span data-type="strong"><strong>' + body + '</strong></span></p>']) {
+      cases.push({ group: 'children', supported: true, html: surround(block) });
+    }
+  }
+  for (const body of ['left\t<wbr>\nright', 'left\t<wbr><wbr>\nright', 'left\t\u200b<wbr>\u200b\nright',
+    'left  <wbr>  \nright', '<wbr>Alpha<wbr><wbr>Beta<wbr>']) {
+    cases.push({ group: 'children', supported: true, html: surround('<p>' + body + '</p>') });
+  }
+  for (const body of ['left\t<wbr data-v-caret>\nright', 'Alpha<!-- retained -->Beta',
+    ...['data-other="keep"', 'class="other"', 'title="keep"', 'data-v=""', 'data-x-v-caret=""']
+      .map(attributes => 'Alpha<wbr ' + attributes + '>Beta')]) {
+    cases.push({ group: 'children', supported: false, html: surround('<p>' + body + '</p>') });
+  }
+  const namespaceTargets = [
+    { html: '<p>Body</p>', selector: 'p:nth-of-type(2)', supported: false },
+    { html: '<p><span data-type="strong"><strong>Body</strong></span></p>', selector: 'span', supported: false },
+    { html: '<p><span data-type="strong"><strong>Body</strong></span></p>', selector: 'strong', supported: false },
+    { html: '<h2 data-marker="#"><span data-type="heading-marker">## </span>Heading</h2>', selector: 'h2', supported: false },
+    { html: '<h2 data-marker="#"><span data-type="heading-marker">## </span>Heading</h2>', selector: 'h2 > span', supported: false },
+    ...['table', 'thead', 'tbody', 'tr', 'th', 'td'].map(selector => ({ html: table(''), selector, supported: false })),
+    { html: '<p>Alpha<wbr>Beta</p>', selector: 'wbr', supported: true },
+    { html: '<p>Alpha<wbr title="unused" data-v-caret>Beta</p>', selector: 'wbr', supported: true },
+    { html: '<p>Alpha<wbr data-other="keep">Beta</p>', selector: 'wbr', supported: false },
+    { html: table('').replace('Cell', 'Alpha<wbr>Beta'), selector: 'wbr', supported: false },
+  ];
+  for (const uri of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML', 'urn:coral-fixture']) {
+    for (const target of namespaceTargets) {
+      cases.push({ group: 'namespace', supported: target.supported, html: surround(target.html),
+        namespace: { selector: target.selector, uri },
+        expectedProjection: target.supported ? 'Before\n\nAlphaBeta\n\nAfter\n' : undefined });
+    }
+  }
+  return cases;
+}
+
+for (const group of ['attributes', 'children', 'namespace'] as const) {
+  test(`generated IR ${group === 'namespace' ? 'synthetic namespace' : group} boundaries preserve exact projection, refusal and DOM`, async ({ page }) => {
+    await openEditor(page, 'Projection host\n');
+    const cases = generatedIRBoundaryCases().filter(example => example.group === group);
+    const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+    expect(results).toHaveLength(cases.length);
+    for (const [index, result] of results.entries()) {
+      const example = cases[index];
+      const label = JSON.stringify(example);
+      if (example.supported) {
+        const expected = example.namespace ? example.expectedProjection : result.expected;
+        expect(expected, label).toBeDefined();
+        expect(result.projected, label).toBe(expected);
+      } else expect(result.projected, label).toBeUndefined();
+      if (!example.namespace) {
+        expect(result.actual, label).toBe(result.expected);
+        expect(result.fullExports, label).toBe(example.supported ? 0 : 1);
+      }
+      expect(result.unchanged, label).toBe(true);
+    }
+  });
+}
 
 test('unsupported IR retains complete conversion and known formatting-space boundaries', async ({ page }) => {
   await openEditor(page, 'Projection host\n');

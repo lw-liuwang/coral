@@ -1724,3 +1724,48 @@ grammar and fixed configuration. The table properties compare complete
 mixed documents, adjacent tables, empty paragraphs, Unicode cells, and WBR
 boundaries against the pinned complete exporter. They do not prove arbitrary
 HTML repair, other engine options, native IME, or the whole editor.
+
+### Attribute and DOM input boundaries
+
+Class validation uses JavaScript `split(/\s+/).filter(Boolean)`. Its whitespace
+set has 25 characters: U+0009 through U+000D, U+0020, U+00A0, U+1680,
+U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, and U+FEFF.
+Empty tokens do not count. An empty class, whitespace-only class, and
+duplicate allowed tokens therefore pass. Each nonempty token must match
+the fixed class pattern. Attribute order does not grant extra permissions.
+Unknown attributes still cause refusal.
+
+`classList` has different separator rules. For example,
+`vditor-ir__node\u00a0vditor-ir__marker` contains two accepted tokens under
+the current rule. A class-list scan sees one token with NBSP and rejects it.
+U+0085 is not a JavaScript whitespace separator, while U+FEFF is one.
+A Unicode whitespace property is therefore not a replacement either.
+
+The production entry parses an HTML string into a private, detached
+template fragment. Projection reads that fragment synchronously. It does
+not change the DOM or call application code. These conditions and the
+pinned Lute options define the source argument. They do not describe every
+DOM that application code can construct.
+
+Ordinary element validation requires the HTML namespace. WBR cleanup has
+two exceptions before that validation: a bare element with `tagName` equal
+to `WBR`, and such an element with an attribute name that starts with
+`data-v-`. These checks do not inspect the namespace. The table-cell check
+still rejects a foreign WBR.
+
+A counterexample uses `createElementNS` with SVG, MathML, or
+`urn:coral-fixture` and the uppercase name `WBR`. The name is uppercase
+because the fixture copies an HTML element's `tagName`. When a bare node
+is placed between `Alpha` and `Beta`, the projector joins them as
+`AlphaBeta`. Complete Lute conversion of the serialized artificial tree
+retains an HTML `<wbr/>` fragment. Serialization and HTML parsing do not
+preserve this artificial tree's namespace and name. Thus serialized Lute
+output is not an oracle for every synthetic DOM.
+
+The [boundary tests](../../tests/vditor-editor.spec.ts) use real complete
+Lute output and fallback-call checks for HTML inputs. Synthetic namespace
+cases use fixed expected projection or refusal, plus unchanged-tree checks.
+The class cases include every whitespace character above, empty and
+duplicate tokens, and separators that JavaScript does not accept. These
+finite cases support the stated boundaries. They are not a formal proof
+of the HTML parser, arbitrary DOM trees, or the whole editor.

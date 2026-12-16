@@ -379,6 +379,7 @@ The 2026-12-01 audit of public history through `5aa06f6` recorded **47 active re
 | Move/trash/restore ownership: `80d2dae`, `fe0c841`, current counterexample fixes | [lifecycle properties](../../tests/lifecycle_properties.rs) for plain-note lifecycles; [recovery tests](../../rust/recovery_tests.rs) for transfer, wrapper, and batch recovery | Selected replacement/rollback schedules and private-namespace assumptions, not all interruptions or power failures. The removed Go concurrent-editor fuzz domain is not fully reproduced. |
 | Offline package contents and usable interface URLs: `a89a545` | [archives.property.test.ts](../../tests/archives.property.test.ts): tar/ar checks, whitelist, determinism, and structural ELF rejection; [Rust CLI properties](../../tests/runtime_properties.rs) and private URL-set properties | Current Rust checks empty discovery, duplicates, permutations, and a fixed address catalog. Rust and former Go rules differ for broadcast, mapped IPv6, and adapter state. These checks do not establish executable loading, systemd installation state, arbitrary network discovery, or full former Go fuzz coverage. |
 | Cache freshness, Git staging, forms/import outcomes, and service startup: `816e59a`, `217e2f3`, `a89a545` | Current cache/snapshot and Git properties, regression and browser scenarios, finite real-binary help/version and occupied-port properties, cross-platform server cancellation properties, native stdio EOF lifecycle properties, and one Unix HTTP SIGTERM lifecycle case | Full generated coverage remains incomplete. Desktop initialization, SIGINT, stdio signal shutdown, Windows console signals, active connection-drain schedules, and arbitrary filesystem schedules remain outside these checks. Release-language/branding requirements from `5aa06f6` also require editorial review. |
+| Linux new-file sharing permissions: `af819863` | [stdio properties](../../tests/stdio_transport_properties.rs) create notes and directories under the packaged mask and the historical private mask | Finite Unix creation inputs, exact permission bits, owner IDs, group IDs, and bytes. No separate-user read, installed systemd service, ACL, or mount-policy check. |
 
 Seven retired families concern the removed Python/LLM wiki, journals/jobs, templates/pins, old editor routes, and Docker build path. Their removal was recorded in the earlier rebuilds, including `c651c5c` and `3bca84a`; it is not code reduction achieved by this iteration. Remaining reference-only TypeScript tests do not by themselves validate Rust. Native HTTP scenarios in that directory exercise Rust directly.
 
@@ -1769,3 +1770,30 @@ The class cases include every whitespace character above, empty and
 duplicate tokens, and separators that JavaScript does not accept. These
 finite cases support the stated boundaries. They are not a formal proof
 of the HTML parser, arbitrary DOM trees, or the whole editor.
+
+## Linux service creation mask
+
+Historical commit `af819863` changed the Linux service mask from `0077` to
+`0022`. The [stdio properties](../../tests/stdio_transport_properties.rs)
+now bind the current contract to the packaged service's unique `UMask`
+setting. A shell sets that mask only in the real Coral child process.
+The test process does not change its own mask.
+
+Each mask uses the same generated domain: three names, three directory
+depths, two bodies, and two creations with the same name. Unicode names
+and bodies, explicit directories, implicit parent creation, and the `-2`
+collision suffix are included. After clean stdio EOF, all 36 files and
+42 new directories must have the fixture owner's user and group IDs.
+The packaged `0022` mask must produce `0644` files and `0755` directories.
+The historical `0077` mask produces `0600` files and `0700` directories.
+That observed private-mode result is a counterexample to shared access
+through the usual group and other permission bits.
+
+Every stored file must match the complete bytes read through MCP. Each
+body must also match its independently generated input. The complete-byte
+snapshot does not independently specify the generated date fields.
+Both mask cases passed in an isolated Unix fixture. A separate local user
+did not read these files, and systemd did not launch the child. ACLs,
+mount policies, installed-service identity, and all OS schedules remain
+outside this finite check. This closes one historical coverage gap.
+It does not establish complete coverage of fixed bugs.

@@ -571,3 +571,127 @@ fn generated_stdio_frames_preserve_external_vault_lifecycles_and_guide_access() 
         }
     }
 }
+
+#[cfg(unix)]
+#[path = "support/registry.rs"]
+mod umask_fixture;
+
+#[cfg(unix)]
+fn assert_generated_creation_umask(mask: &str, file_mode: u32, directory_mode: u32) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let (fixture, _) = umask_fixture::fixture();
+    let root = fixture.path().join("obsdian/default");
+    let config = fixture.path().join("config.yaml");
+    fs::write(
+        &config,
+        serde_json::to_vec(&json!({"data_dir":fixture.path()})).unwrap(),
+    )
+    .unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "umask \"$1\" && shift && exec \"$@\"",
+            "coral-umask",
+            mask,
+        ])
+        .arg(env!("CARGO_BIN_EXE_coral"))
+        .args(["--stdio", "--config"])
+        .arg(config)
+        .env("TOKIO_WORKER_THREADS", "1");
+    for (key, _) in env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("CORAL_")
+        {
+            command.env_remove(key);
+        }
+    }
+    let mut session = Session::spawn(&mut command, b"\n");
+    session.request(
+        "initialize",
+        json!({
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"umask-property","version":"1"}
+        }),
+    );
+    session.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let cases = ["plain", "中文", "emoji-😀"].into_iter().flat_map(|name| {
+        [0, 1, 3].into_iter().flat_map(move |depth| {
+            ["ASCII body.\n", "中文正文 🪸。\n"]
+                .into_iter()
+                .map(move |body| (name, depth, body))
+        })
+    });
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
+    for (index, (name, depth, body)) in cases.enumerate() {
+        let mut directory = format!("case-{index}");
+        session.tool(
+            "create_directory",
+            json!({"vault_id":"default","name":directory}),
+        );
+        directories.push(root.join(&directory));
+        for level in 0..depth {
+            directory.push_str(&format!("/level-{level}"));
+            directories.push(root.join(&directory));
+        }
+        for copy in [1, 2] {
+            let body = format!("{body}Case {index}, copy {copy}.\n");
+            let result = session.reviewed_write(
+                "create_document",
+                json!({
+                    "vault_id":"default","directory":directory,"title":"Generated note",
+                    "filename":name,"content":body
+                }),
+            );
+            let filename = if copy == 1 {
+                format!("{name}.md")
+            } else {
+                format!("{name}-2.md")
+            };
+            let resource = session.request("resources/read", json!({"uri":result["uri"]}));
+            let bytes = resource["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .as_bytes()
+                .to_vec();
+            files.push((root.join(&directory).join(filename), bytes, body));
+        }
+    }
+    session.finish();
+    let owner = fs::metadata(&root).unwrap();
+    for (path, bytes, body) in &files {
+        assert_eq!(fs::read(path).unwrap(), *bytes, "{path:?}");
+        assert_eq!(stored_body(path), *body, "{path:?}");
+    }
+    for (path, mode) in files
+        .iter()
+        .map(|(path, _, _)| (path, file_mode))
+        .chain(directories.iter().map(|path| (path, directory_mode)))
+    {
+        let metadata = fs::metadata(path).unwrap();
+        assert_eq!(metadata.uid(), owner.uid(), "{path:?}");
+        assert_eq!(metadata.gid(), owner.gid(), "{path:?}");
+        assert_eq!(metadata.permissions().mode() & 0o7777, mode, "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn generated_new_notes_under_shared_umask_keep_bytes_and_shared_modes() {
+    let masks = include_str!("../packaging/linux/coral.service")
+        .lines()
+        .filter_map(|line| line.strip_prefix("UMask="))
+        .collect::<Vec<_>>();
+    assert_eq!(masks, ["0022"]);
+    assert_generated_creation_umask(masks[0], 0o644, 0o755);
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_private_umask_is_a_counterexample_for_shared_new_notes() {
+    assert_generated_creation_umask("0077", 0o600, 0o700);
+}

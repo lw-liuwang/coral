@@ -14,7 +14,7 @@ import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { changedCharacterCount } from './editor-count.js';
 import { mountVditorEditor, type LiveInputCapture } from './vditor-editor.js';
-import { liveSnapshot, liveSnapshotHistory, markdownChange } from './editor-history.js';
+import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, markdownChange, setLiveDisplay } from './editor-history.js';
 
 export function mountEditor(preserveSelection = false) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -425,6 +425,11 @@ export function mountEditor(preserveSelection = false) {
   function commitLiveSelection(capture: Pick<LiveInputCapture, 'selection' | 'effect'>) {
     const previous = view.state.field(liveSnapshot);
     const moved = JSON.stringify(capture.selection) !== JSON.stringify(previous?.selection);
+    if (previous && !moved && capture.effect.is(setLiveDisplay)) {
+      const update = capture.effect.value;
+      if (update.kind === 'patch' && update.displayChanges.empty && update.snapshot.display === liveSnapshotDisplay(previous)
+        && update.snapshot.context.original === previous.original && update.snapshot.context.baseline === previous.baseline) return;
+    }
     view.dispatch({ effects: capture.effect, annotations: [Transaction.addToHistory.of(false),
       ...(moved ? [isolateHistory.of('before')] : [])] });
   }

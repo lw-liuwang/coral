@@ -45,6 +45,9 @@ region produces no change. Changing only expansion classes on retained
 nodes produces no source patch. Reordering equal-content nodes can still
 produce a nonempty patch. Applying either patch gives the new Text value.
 Applying its inverse restores the previous value.
+When an accepted state exists, both patch builders reuse its index.
+A changed read builds only the next index. It still scans the unit lists
+for anchors.
 
 Selection uses normalized clone paths and UTF-16 offsets. It retains
 anchor and focus direction. The model clones dirty blocks and blocks
@@ -78,8 +81,12 @@ The getter can remove empty style attributes. A later accepted read starts
 fresh. Capture does not change the public input notification baseline.
 
 The application receives each input capture through `onTransaction`,
-including captures whose Markdown is unchanged. It commits unchanged source
-as a nonhistorical display and selection effect. It does not capture again.
+including captures whose Markdown is unchanged. For unchanged Markdown,
+it records display and selection changes without adding a history step.
+It skips an empty display patch only when the display Text is the same
+object and the selection, original, and baseline are unchanged.
+Replacement and fallback effects keep their commit path. The application
+does not capture again.
 Save, mode changes, visibility loss, and unload use the same input capture.
 The application accepts input callbacks only in live mode. A delayed vendor
 callback after a mode change must not replace newer source-mode edits.
@@ -113,7 +120,7 @@ shared empty Text. Public getters and string snapshots keep their paths.
 The application can skip its canonical string read after an exact source
 comparison. It retains the compared document object and source version
 only if the display commit leaves that document object unchanged. Both
-identities must match on a later capture. The application still commits
+identities must match on a later capture. The application still checks
 the current display and selection. Changed input uses the existing full
 comparison and contiguous replacement. A successful changed dispatch does
 not establish equality: CodeMirror can normalize CRLF and CR to LF.

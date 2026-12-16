@@ -14,7 +14,7 @@ declare global {
       replaceCanonical(markdown: string): void;
       filterNextDisplay(): void;
       document(): string;
-      snapshot(): { html: string; selection: unknown; expectedSelection: unknown };
+      snapshot(): { html: string; selection: unknown; expectedSelection: unknown; actualHTML: string; actualSelection: unknown };
     };
   }
 }
@@ -66,7 +66,9 @@ async function probeSourceMemo(page: Page) {
         document() { return view().state.doc.toString(); },
         snapshot() {
           const snapshot = view().state.field(liveSnapshot);
-          return { html: snapshot?.html, selection: snapshot?.selection, expectedSelection: held.selection };
+          const actual = window.liveSourceMemoAdapter.capture();
+          return { html: snapshot?.html, selection: snapshot?.selection, expectedSelection: held.selection,
+            actualHTML: actual.html, actualSelection: actual.selection };
         },
       };`,
     },
@@ -146,7 +148,7 @@ const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contente
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 const editorValue = (page: Page) => page.locator('#editor').inputValue();
 
-test('generated source-equal captures skip canonical strings and still commit every display and selection', async ({ page, applicationUrl }) => {
+test('generated source-equal captures commit changed display and selection and skip repeated empty updates', async ({ page, applicationUrl }) => {
   await probeSourceMemo(page);
   const { uri, original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
@@ -168,7 +170,11 @@ test('generated source-equal captures skip canonical strings and still commit ev
       const captured = probe.retain();
       const work = probe.deliver();
       const snapshot = probe.snapshot();
-      rows.push({ captured, work, selection: snapshot.selection, expectedSelection: snapshot.expectedSelection,
+      const recaptured = probe.retain();
+      const recapturedWork = probe.deliver();
+      const repeated = probe.deliver();
+      rows.push({ captured, work, repeated, recaptured, recapturedWork,
+        selection: snapshot.selection, expectedSelection: snapshot.expectedSelection,
         expanded: snapshot.html.includes('vditor-ir__node--expand') });
     }
     return { first, cold, rows, source: probe.document() };
@@ -179,15 +185,28 @@ test('generated source-equal captures skip canonical strings and still commit ev
   for (const [index, row] of trace.rows.entries()) {
     expect(row.captured).toEqual(trace.first);
     expect(row.work).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
+    expect(row.repeated).toEqual({ canonicalReads: 0, dispatches: 0, documentChanged: false });
+    expect(row.recaptured).toEqual(trace.first);
+    expect(row.recapturedWork).toEqual({ canonicalReads: 0, dispatches: 0, documentChanged: false });
     expect(row.selection).toEqual(row.expectedSelection);
     expect(row.expanded).toBe((index + 1) % 2 === 0);
   }
   expect(trace.source).toBe(original);
   await editor.press('ControlOrMeta+End');
+  const beforeEdit = await page.evaluate(() => {
+    window.liveSourceMemo.retain();
+    window.liveSourceMemo.deliver();
+    return window.liveSourceMemo.snapshot();
+  });
   await page.keyboard.insertText(' EDIT');
   await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(page.locator('#editor')).toHaveValue(original);
+  const restored = await page.evaluate(() => window.liveSourceMemo.snapshot());
+  expect(restored.html).toBe(beforeEdit.html);
+  expect(restored.selection).toEqual(beforeEdit.selection);
+  expect(restored.actualHTML).toBe(beforeEdit.html);
+  expect(restored.actualSelection).toEqual(beforeEdit.selection);
   await page.getByRole('button', { name: '重做', exact: true }).click();
   await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(original + ' EDIT');

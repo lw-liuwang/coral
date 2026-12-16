@@ -43,14 +43,13 @@ function sourceUnit(body: string, first: boolean) {
   return body + (endsWithNewline ? '\n' : '\n\n');
 }
 
-function unitChanges(before: Unit[], after: Unit[], field: 'source' | 'display') {
-  const indices = new Map(before.map((unit, index) => [unit.node, index]));
+function unitChanges(before: Unit[], after: Unit[], field: 'source' | 'display', indices: ReadonlyMap<Node, number> | undefined) {
   const changes: ChangeSpec[] = [];
   let oldIndex = 0;
   let newIndex = 0;
   let from = 0;
   for (let index = 0; index <= after.length; index++) {
-    const previous = index === after.length ? before.length : indices.get(after[index].node);
+    const previous = index === after.length ? before.length : indices?.get(after[index].node);
     const anchor = previous !== undefined && (index === after.length || before[previous][field] === after[index][field]) ? previous : undefined;
     if (anchor === undefined || anchor < oldIndex) continue;
     let to = from;
@@ -183,8 +182,8 @@ export class IRDocument {
       indices.set(node, index);
     }
     const points = selectionPoints(indices);
-    const sourceChanges = unitChanges(previous ?? [], units, 'source');
-    const displayChanges = unitChanges(previous ?? [], units, 'display');
+    const sourceChanges = unitChanges(previous ?? [], units, 'source', accepted?.indices);
+    const displayChanges = unitChanges(previous ?? [], units, 'display', accepted?.indices);
     const state = {
       rawSource: sourceChanges.apply(before?.rawSource ?? Text.empty),
       display: displayChanges.apply(before?.display ?? Text.empty),

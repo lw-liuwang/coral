@@ -220,6 +220,7 @@ test.beforeAll(async () => {
             const firstBlock = root.firstChild;
             const lastBlock = root.lastChild;
             const nativeMap = window.Map;
+            const constructedMaps = [];
             const arrayMethods = ['map', 'reduce', 'entries', Symbol.iterator, 'indexOf', 'findIndex', 'forEach']
               .map(key => [key, Object.getOwnPropertyDescriptor(Array.prototype, key)]);
             let tracking = false;
@@ -242,8 +243,7 @@ test.beforeAll(async () => {
               }
               window.Map = new Proxy(nativeMap, { construct(target, args, newTarget) {
                 const value = Reflect.construct(target, args, newTarget);
-                if (tracking && blockCount && value.size === blockCount &&
-                  nativeMap.prototype.has.call(value, firstBlock) && nativeMap.prototype.has.call(value, lastBlock)) work.fullIndexMaps++;
+                if (tracking) constructedMaps.push(value);
                 return value;
               } });
             }
@@ -276,6 +276,11 @@ test.beforeAll(async () => {
               if (observeWork) {
                 window.Map = nativeMap;
                 for (const [key, descriptor] of arrayMethods) Object.defineProperty(Array.prototype, key, descriptor);
+                for (const value of constructedMaps) {
+                  if (blockCount && value.size === blockCount &&
+                    typeof nativeMap.prototype.get.call(value, firstBlock) === 'number' &&
+                    typeof nativeMap.prototype.get.call(value, lastBlock) === 'number') work.fullIndexMaps++;
+                }
               }
               Node.prototype.cloneNode = cloneNode;
               Object.defineProperty(Node.prototype, 'childNodes', childNodes);
@@ -2401,6 +2406,38 @@ test('empty-record model reads avoid full unit scans', async ({ page }) => {
       freshState: true, beforeIsPrevious: true, sourceIsBefore: true, displayIsBefore: true,
       sourceRanges: 0, displayRanges: 0, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0,
       blockClones: clones, unitListReads: 0, nodeListReads: 0, fullIndexMaps: 0,
+    });
+  }
+});
+
+test('dirty model reads share the retained node index for source and display patches', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const results = await editor.evaluate(root => {
+    const fixture = window.irDocumentFixture;
+    const results: { blocks: number; change: string; actual: DocumentCheck }[] = [];
+    getSelection()!.removeAllRanges();
+    for (const blocks of [16, 128]) {
+      root.innerHTML = Array.from({ length: blocks }, (_, index) => `<p>Block ${index} 😀</p>`).join('');
+      fixture.start();
+      const read = (change: string) => results.push({ blocks, change, actual: fixture.read(true) });
+      read('initial');
+      (root.firstChild!.firstChild as Text).appendData('中');
+      read('dirty first block');
+      const middle = root.children[blocks / 2];
+      const replacement = middle.cloneNode(true) as Element;
+      replacement.textContent = 'Replacement é';
+      middle.replaceWith(replacement);
+      read('root replacement');
+      root.append(root.firstChild!);
+      read('root reorder');
+      fixture.destroy();
+    }
+    return results;
+  });
+  for (const { blocks, change, actual } of results) {
+    expect(actual, `${blocks} blocks, ${change}`).toMatchObject({
+      accepted: true, hadBefore: change !== 'initial', sourceChanged: true, displayChanged: true,
+      rootClones: 0, rootHTMLReads: 0, fullIndexMaps: 1,
     });
   }
 });

@@ -57,6 +57,82 @@ async function answerConfirmation(page: Page, options: { accept?: boolean; actio
   await dialog.getByRole('button', { name: options.accept === false ? '取消' : options.action ?? '移入回收站', exact: true }).click();
 }
 
+for (let seed = 0; seed < 6; seed++) {
+  test(`generated rapid live input keeps grouped history, selection and branches for seed ${seed}`, async ({ page, applicationUrl }, testInfo) => {
+    const atoms = ['a', '中', '🙂'];
+    const kept = atoms[seed % atoms.length], removed = atoms[(seed + 1) % atoms.length];
+    const ending = atoms[(seed + 2) % atoms.length];
+    const tail = `Tail ${seed} 中文🙂`;
+    const source = (seed % 2 ? '# Heading\n\nA **bold** and `code` paragraph.\n\n' : 'Opening paragraph.\n\n') + tail;
+    const trace: unknown[] = [];
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    const created = await page.request.post(applicationUrl + '/new', {
+      form: { vault: 'default', title: `Rapid history ${seed}`, content: source }, headers: { Accept: 'application/json' },
+    });
+    expect(created.ok()).toBeTruthy();
+    const uri = new URL((await created.json()).url, applicationUrl).searchParams.get('uri')!;
+    const download = () => page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    const original = await (await download()).text();
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    const editor = page.locator('#live-markdown-editor .vditor-ir [contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await editor.press('ControlOrMeta+End');
+    const read = () => page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('#live-markdown-editor .vditor-ir [contenteditable="true"]')!;
+      const paragraph = root.lastElementChild!;
+      const selection = getSelection()!;
+      const offset = (node: Node | null, position: number) => {
+        if (!node || !paragraph.contains(node)) return null;
+        const range = document.createRange();
+        range.selectNodeContents(paragraph); range.setEnd(node, position);
+        return range.toString().length;
+      };
+      return { canonical: document.querySelector<HTMLInputElement>('#editor')!.value,
+        text: paragraph.textContent, focused: document.activeElement === root, collapsed: selection.isCollapsed,
+        anchor: offset(selection.anchorNode, selection.anchorOffset), focus: offset(selection.focusNode, selection.focusOffset) };
+    });
+    const check = async (label: string, suffix: string) => {
+      const actual = await read();
+      trace.push({ label, suffix, actual });
+      expect(actual, `${label}, seed ${seed}`).toEqual({ canonical: original + suffix, text: tail + suffix,
+        focused: true, collapsed: true, anchor: tail.length + suffix.length, focus: tail.length + suffix.length });
+    };
+    try {
+      await check('initial', '');
+      await page.keyboard.insertText(kept); await check('kept', kept);
+      await page.keyboard.insertText(removed); await check('removed', kept + removed);
+      await page.keyboard.press('Backspace'); await check('delete', kept);
+      await page.keyboard.insertText(ending); await check('burst', kept + ending);
+      await page.keyboard.press('ControlOrMeta+z'); await check('undo burst', '');
+      await page.keyboard.press('ControlOrMeta+Shift+z'); await check('redo burst', kept + ending);
+      await page.keyboard.press('ControlOrMeta+z'); await check('undo before branch', '');
+      const branch = ending + 'B';
+      await page.keyboard.insertText(branch); await check('branch', branch);
+      await page.keyboard.press('ControlOrMeta+Shift+z'); await check('cleared redo', branch);
+      await page.keyboard.press('ControlOrMeta+z'); await check('undo branch', '');
+      await page.keyboard.press('ControlOrMeta+Shift+z'); await check('redo branch', branch);
+      await page.keyboard.press('x'); await check('inverse insertion', branch + 'x');
+      await page.keyboard.press('Backspace'); await check('inverse deletion', branch);
+      await page.keyboard.press('ControlOrMeta+z'); await check('undo inverse pair', branch);
+      await page.keyboard.press('ControlOrMeta+Shift+z'); await check('redo inverse pair', branch);
+      await page.clock.runFor(1000);
+      await check('delayed callbacks', branch);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      expect(await (await download()).text()).toBe(original + branch);
+      expect(errors).toEqual([]);
+    } catch (error) {
+      await testInfo.attach('rapid-live-history-state', { contentType: 'application/json',
+        body: Buffer.from(JSON.stringify({ seed, kept, removed, ending, trace, current: await read(), errors }, null, 2)) });
+      throw error;
+    }
+  });
+}
+
 test('generated drawer traces preserve independent state, accessibility, and reload preferences', async ({ page, applicationUrl }) => {
   const names = ['folders', 'notes', 'chapters'] as const;
   const expected = { folders: true, notes: true, chapters: true };

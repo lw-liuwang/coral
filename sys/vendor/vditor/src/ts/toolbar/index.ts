@@ -1,5 +1,4 @@
 import {getEventName} from "../util/compatibility";
-import {Both} from "./Both";
 import {Br} from "./Br";
 import {CodeTheme} from "./CodeTheme";
 import {ContentTheme} from "./ContentTheme";
@@ -7,7 +6,6 @@ import {Counter} from "./Counter";
 import {Custom} from "./Custom";
 import {Devtools} from "./Devtools";
 import {Divider} from "./Divider";
-import {EditMode} from "./EditMode";
 import {Emoji} from "./Emoji";
 import {Export} from "./Export";
 import {Fullscreen} from "./Fullscreen";
@@ -125,9 +123,6 @@ export class Toolbar {
             case "help":
                 menuItemObj = new Help(vditor, menuItem);
                 break;
-            case "both":
-                menuItemObj = new Both(vditor, menuItem);
-                break;
             case "preview":
                 menuItemObj = new Preview(vditor, menuItem);
                 break;
@@ -142,9 +137,6 @@ export class Toolbar {
                 break;
             case "info":
                 menuItemObj = new Info(vditor, menuItem);
-                break;
-            case "edit-mode":
-                menuItemObj = new EditMode(vditor, menuItem);
                 break;
             case "devtools":
                 menuItemObj = new Devtools(vditor, menuItem);

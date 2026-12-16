@@ -23,10 +23,6 @@ export class Hint {
     }
 
     public render(vditor: IVditor) {
-        if (vditor.currentMode === "sv") {
-            this.element.style.display = "none";
-            return;
-        }
         if (!window.getSelection().focusNode) {
             return;
         }
@@ -78,7 +74,7 @@ export class Hint {
             return;
         }
 
-        const editorElement = vditor[vditor.currentMode].element;
+        const editorElement = vditor.ir.element;
         const textareaPosition = getCursorPosition(editorElement);
         const x = textareaPosition.left +
             (vditor.options.outline.position === "left" ? vditor.outline.element.offsetWidth : 0);
@@ -132,58 +128,29 @@ ${i === 0 ? "class='vditor-hint--current'" : ""}> ${html}</button>`;
 
     public fillEmoji = (element: HTMLElement, vditor: IVditor) => {
         this.element.style.display = "none";
-        if (vditor.currentMode === "sv") {
-            return;
-        }
 
         const value = decodeURIComponent(element.getAttribute("data-value"));
         const range: Range = window.getSelection().getRangeAt(0);
 
         // 代码提示
-        if (vditor.currentMode === "ir") {
-            const preBeforeElement = hasClosestByAttribute(range.startContainer, "data-type", "code-block-info");
-            if (preBeforeElement) {
-                preBeforeElement.textContent = Constants.ZWSP + value.trimRight();
-                range.selectNodeContents(preBeforeElement);
-                range.collapse(false);
-                processAfterRender(vditor);
-                preBeforeElement.parentElement.querySelectorAll("code").forEach((item) => {
-                    item.className = "language-" + value.trimRight();
-                });
-                processCodeRender(preBeforeElement.parentElement.querySelector(".vditor-ir__preview"), vditor);
-                this.recentLanguage = value.trimRight();
-                return;
-            }
+        const preBeforeElement = hasClosestByAttribute(range.startContainer, "data-type", "code-block-info");
+        if (preBeforeElement) {
+            preBeforeElement.textContent = Constants.ZWSP + value.trimRight();
+            range.selectNodeContents(preBeforeElement);
+            range.collapse(false);
+            processAfterRender(vditor);
+            preBeforeElement.parentElement.querySelectorAll("code").forEach((item) => {
+                item.className = "language-" + value.trimRight();
+            });
+            processCodeRender(preBeforeElement.parentElement.querySelector(".vditor-ir__preview"), vditor);
+            this.recentLanguage = value.trimRight();
+            return;
         }
-        if (vditor.currentMode === "wysiwyg" && range.startContainer.nodeType !== 3 ) {
-            const startContainer = range.startContainer as HTMLElement;
-            let inputElement: HTMLInputElement;
-            if (startContainer.classList.contains("vditor-input")) {
-                inputElement = startContainer as HTMLInputElement;
-            } else {
-                inputElement = startContainer.firstElementChild as HTMLInputElement;
-            }
-            if (inputElement && inputElement.classList.contains("vditor-input")) {
-                inputElement.value = value.trimRight();
-                range.selectNodeContents(inputElement);
-                range.collapse(false);
-                // {detail: 1}用于标识这个自定义事件是在编程语言选择后触发的
-                // 用于在鼠标选择语言后，自动聚焦到代码输入框
-                inputElement.dispatchEvent(new CustomEvent("input", {detail: 1}));
-                this.recentLanguage = value.trimRight();
-                return;
-            }
-        }
-
         range.setStart(range.startContainer, this.lastIndex);
         range.deleteContents();
 
         if (vditor.options.hint.parse) {
-            if (vditor.currentMode === "wysiwyg") {
-                insertHTML(vditor.lute.SpinVditorDOM(value), vditor);
-            } else {
-                insertHTML(vditor.lute.SpinVditorIRDOM(value), vditor);
-            }
+            insertHTML(vditor.lute.SpinVditorIRDOM(value), vditor);
         } else {
             insertHTML(value, vditor);
         }
@@ -193,18 +160,10 @@ ${i === 0 ? "class='vditor-hint--current'" : ""}> ${html}</button>`;
         range.collapse(false);
         setSelectionFocus(range);
 
-        if (vditor.currentMode === "wysiwyg") {
-            const preElement = hasClosestByClassName(range.startContainer, "vditor-wysiwyg__block");
-            if (preElement && preElement.lastElementChild.classList.contains("vditor-wysiwyg__preview")) {
-                preElement.lastElementChild.innerHTML = preElement.firstElementChild.innerHTML;
-                processCodeRender(preElement.lastElementChild as HTMLElement, vditor);
-            }
-        } else if (vditor.currentMode === "ir") {
-            const preElement = hasClosestByClassName(range.startContainer, "vditor-ir__marker--pre");
-            if (preElement && preElement.nextElementSibling.classList.contains("vditor-ir__preview")) {
-                preElement.nextElementSibling.innerHTML = preElement.innerHTML;
-                processCodeRender(preElement.nextElementSibling as HTMLElement, vditor);
-            }
+        const preElement = hasClosestByClassName(range.startContainer, "vditor-ir__marker--pre");
+        if (preElement && preElement.nextElementSibling.classList.contains("vditor-ir__preview")) {
+            preElement.nextElementSibling.innerHTML = preElement.innerHTML;
+            processCodeRender(preElement.nextElementSibling as HTMLElement, vditor);
         }
         execAfterRender(vditor);
     }

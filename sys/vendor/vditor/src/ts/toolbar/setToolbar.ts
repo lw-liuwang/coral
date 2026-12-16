@@ -71,7 +71,7 @@ export const showToolbar = (toolbar: { [key: string]: HTMLElement }, names: stri
     });
 };
 
-// "subToolbar", "hint", "popover"
+// "subToolbar", "hint"
 export const hidePanel = (vditor: IVditor, panels: string[], exceptElement?: HTMLElement) => {
     if (panels.includes("subToolbar")) {
         vditor.toolbar.element.querySelectorAll(".vditor-hint").forEach((item: HTMLElement) => {
@@ -86,9 +86,6 @@ export const hidePanel = (vditor: IVditor, panels: string[], exceptElement?: HTM
     }
     if (panels.includes("hint")) {
         vditor.hint.element.style.display = "none";
-    }
-    if (vditor.wysiwyg.popover && panels.includes("popover")) {
-        vditor.wysiwyg.popover.style.display = "none";
     }
 };
 
@@ -105,7 +102,7 @@ export const toggleSubMenu = (vditor: IVditor, panelElement: HTMLElement, action
         if (panelElement.style.display === "block") {
             panelElement.style.display = "none";
         } else {
-            hidePanel(vditor, ["subToolbar", "hint", "popover"], actionBtn.parentElement.parentElement);
+            hidePanel(vditor, ["subToolbar", "hint"], actionBtn.parentElement.parentElement);
             if (!actionBtn.classList.contains("vditor-tooltipped")) {
                 actionBtn.classList.add("vditor-hint--current");
             }

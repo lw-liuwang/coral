@@ -148,6 +148,65 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 
+for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '8', '9']) {
+  test(`delivered ${modifier}+Alt+${digit} keeps Coral IR editing and source round trips`, async ({ page, applicationUrl }) => {
+    const tail = 'Tail marker 中文😀';
+    const { uri, original } = await openEditor(page, applicationUrl, '---\nfixture: shortcut\n---\nOpening paragraph\n\n' + tail);
+    const ir = page.locator('#live-markdown-editor .vditor-ir [contenteditable="true"]');
+    await expect(ir).toBeVisible();
+    const shortcut = await ir.evaluate((root, { tail, modifier, digit }) => {
+      const paragraph = Array.from(root.querySelectorAll('p')).find(node => node.textContent === tail)!;
+      const text = paragraph.firstChild!;
+      (root as HTMLElement).focus();
+      getSelection()!.setBaseAndExtent(text, tail.length, text, tail.length);
+      const caret = () => {
+        const selection = getSelection()!;
+        if (!paragraph.contains(selection.anchorNode) || !paragraph.contains(selection.focusNode)) return undefined;
+        const anchor = document.createRange(); anchor.selectNodeContents(paragraph); anchor.setEnd(selection.anchorNode!, selection.anchorOffset);
+        const focus = document.createRange(); focus.selectNodeContents(paragraph); focus.setEnd(selection.focusNode!, selection.focusOffset);
+        return { anchor: anchor.toString().length, focus: focus.toString().length,
+          collapsed: selection.isCollapsed, focused: document.activeElement === root };
+      };
+      const before = caret();
+      let delivered: { code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean } | undefined;
+      root.addEventListener('keydown', event => {
+        const key = event as KeyboardEvent;
+        delivered = { code: key.code, ctrlKey: key.ctrlKey, metaKey: key.metaKey, altKey: key.altKey };
+      }, { capture: true, once: true });
+      root.dispatchEvent(new KeyboardEvent('keydown', { key: digit, code: 'Digit' + digit, bubbles: true, cancelable: true,
+        ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: true }));
+      return { before, after: caret(), delivered };
+    }, { tail, modifier, digit });
+    expect(shortcut.delivered).toEqual({ code: 'Digit' + digit, ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: true });
+    await expect(ir).toBeVisible();
+    expect(shortcut.before).toEqual({ anchor: tail.length, focus: tail.length, collapsed: true, focused: true });
+    expect(shortcut.after).toEqual(shortcut.before);
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await expect.poll(() => editorContent(page)).toBe(original);
+    const inserted = ` ${modifier}-${digit}`;
+    await page.keyboard.insertText(inserted);
+    const edited = original.replace(tail, tail + inserted);
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    await expect(ir.locator('p').filter({ hasText: tail })).toHaveText(tail + inserted);
+    await page.locator('button[data-mode="write"]').click();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'write');
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    const source = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+    await source.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' SOURCE');
+    const sourceEdited = edited.replace(tail + inserted, tail + inserted + ' SOURCE');
+    await expect.poll(() => editorContent(page)).toBe(sourceEdited);
+    await page.locator('button[data-mode="live"]').click();
+    await expect(ir).toBeVisible();
+    await expect(ir.locator('p').filter({ hasText: tail })).toHaveText(tail + inserted + ' SOURCE');
+    await ir.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' LIVE');
+    const final = sourceEdited.replace(tail + inserted + ' SOURCE', tail + inserted + ' SOURCE LIVE');
+    await expect.poll(() => editorContent(page)).toBe(final);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(final);
+  });
+}
+
 for (const kind of ['reference', 'footnote'] as const) for (const position of ['before', 'after'] as const) {
   test(`plain paragraph input preserves ${kind} definitions ${position} the paragraph`, async ({ page, applicationUrl }) => {
     const definition = kind === 'reference' ? '[coral]: https://example.org/page "Keep title"' : '[^coral]: Keep footnote 中文😀.';

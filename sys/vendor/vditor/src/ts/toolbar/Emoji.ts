@@ -4,9 +4,6 @@ import {hasClosestByTag} from "../util/hasClosestByHeadings";
 import {getEditorRange, insertHTML, setSelectionFocus} from "../util/selection";
 import {MenuItem} from "./MenuItem";
 import {toggleSubMenu} from "./setToolbar";
-import {hasClosestBlock} from "../util/hasClosest";
-import {modifyPre} from "../wysiwyg/inlineTag";
-import {processPaste} from "../sv/process";
 
 export class Emoji extends MenuItem {
     public element: HTMLElement;
@@ -45,19 +42,8 @@ data-value=":${key}: " data-key=":${key}:" class="vditor-emojis__icon" src="${em
             if (btnElement) {
                 event.preventDefault();
                 const value = btnElement.getAttribute("data-value");
-                if (vditor.currentMode === "sv") {
-                    processPaste(vditor, value);
-                    (this.element.lastElementChild as HTMLElement).style.display = "none";
-                    execAfterRender(vditor);
-                    return;
-                }
                 const range = getEditorRange(vditor);
-                let html = value;
-                if (vditor.currentMode === "wysiwyg") {
-                    html = vditor.lute.SpinVditorDOM(value);
-                } else if (vditor.currentMode === "ir") {
-                    html = vditor.lute.SpinVditorIRDOM(value);
-                }
+                let html = vditor.lute.SpinVditorIRDOM(value);
                 if (value.indexOf(":") > -1) {
                     const tempElement = document.createElement("div");
                     tempElement.innerHTML = html;
@@ -66,9 +52,6 @@ data-value=":${key}: " data-key=":${key}:" class="vditor-emojis__icon" src="${em
                 } else {
                     range.extractContents();
                     range.insertNode(document.createTextNode(value));
-                    if (!hasClosestBlock(range.startContainer)) {
-                        modifyPre(vditor, range);
-                    }
                 }
                 range.collapse(false);
                 setSelectionFocus(range);

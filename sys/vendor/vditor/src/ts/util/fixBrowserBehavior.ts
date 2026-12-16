@@ -1,11 +1,8 @@
 import {Constants} from "../constants";
 import {input as IRInput} from "../ir/input";
 import {processAfterRender} from "../ir/process";
-import {processAfterRender as processSVAfterRender, processPaste} from "../sv/process";
 import {uploadFiles} from "../upload/index";
 import {setHeaders} from "../upload/setHeaders";
-import {afterRenderEvent} from "../wysiwyg/afterRenderEvent";
-import {input} from "../wysiwyg/input";
 import {isCtrl, isFirefox} from "./compatibility";
 import {scrollCenter} from "./editorCommonEvent";
 import {
@@ -29,11 +26,11 @@ import {
 
 // https://github.com/Vanessa219/vditor/issues/508 软键盘无法删除空块
 export const fixGSKeyBackspace = (event: KeyboardEvent, vditor: IVditor, startContainer: Node) => {
-    if (event.keyCode === 229 && event.code === "" && event.key === "Unidentified" && vditor.currentMode !== "sv") {
+    if (event.keyCode === 229 && event.code === "" && event.key === "Unidentified") {
         const blockElement = hasClosestBlock(startContainer);
         // 移动端的标点符号都显示为 299，因此需限定为空删除的条件
         if (blockElement && blockElement.textContent.trim() === "") {
-            vditor[vditor.currentMode].composingLock = true;
+            vditor.ir.composingLock = true;
             return false;
         }
     }
@@ -48,8 +45,7 @@ export const fixCJKPosition = (range: Range, vditor: IVditor, event: KeyboardEve
     }
     const pLiElement = hasClosestByMatchTag(range.startContainer, "P") ||
         hasClosestByMatchTag(range.startContainer, "LI");
-    if (pLiElement && getSelectPosition(pLiElement, vditor[vditor.currentMode].element, range).start === 0) {
-
+    if (pLiElement && getSelectPosition(pLiElement, vditor.ir.element, range).start === 0) {
         // https://github.com/Vanessa219/vditor/issues/1289 WKWebView切换输入法产生六分之一空格，造成光标错位
         if (pLiElement.nodeValue) {
             pLiElement.nodeValue = pLiElement.nodeValue.replace(/\u2006/g, "");
@@ -79,26 +75,11 @@ export const fixCursorDownInlineMath = (range: Range, key: string) => {
 };
 
 export const insertEmptyBlock = (vditor: IVditor, position: InsertPosition) => {
-    if (vditor.currentMode === "sv") {
-        const element = vditor.sv.element;
-        if (position === "beforebegin") {
-            const lineStart = element.value.lastIndexOf("\n", element.selectionStart - 1) + 1;
-            element.setRangeText("\n", lineStart, lineStart, "end");
-            element.setSelectionRange(lineStart, lineStart);
-        } else {
-            const lineEndIndex = element.value.indexOf("\n", element.selectionEnd);
-            const lineEnd = lineEndIndex === -1 ? element.value.length : lineEndIndex;
-            element.setRangeText("\n", lineEnd, lineEnd, "end");
-        }
-        element.focus();
-        processSVAfterRender(vditor);
-        return;
-    }
     const range = getEditorRange(vditor);
     const blockElement = hasClosestBlock(range.startContainer);
     if (blockElement) {
         blockElement.insertAdjacentHTML(position, `<p data-block="0">${Constants.ZWSP}<wbr>\n</p>`);
-        setRangeByWbr(vditor[vditor.currentMode].element, range);
+        setRangeByWbr(vditor.ir.element, range);
         highlightToolbar(vditor);
         execAfterRender(vditor);
     }
@@ -146,7 +127,7 @@ const goPreviousCell = (cellElement: HTMLElement, range: Range, isSelected = tru
 
 export const insertAfterBlock = (vditor: IVditor, event: KeyboardEvent, range: Range, element: HTMLElement,
                                  blockElement: HTMLElement) => {
-    const position = getSelectPosition(element, vditor[vditor.currentMode].element, range);
+    const position = getSelectPosition(element, vditor.ir.element, range);
     if ((event.key === "ArrowDown" && element.textContent.trimRight().substr(position.start).indexOf("\n") === -1) ||
         (event.key === "ArrowRight" && position.start >= element.textContent.trimRight().length)) {
         const nextElement = blockElement.nextElementSibling;
@@ -154,7 +135,7 @@ export const insertAfterBlock = (vditor: IVditor, event: KeyboardEvent, range: R
             (nextElement && (nextElement.tagName === "TABLE" || nextElement.getAttribute("data-type")))) {
             blockElement.insertAdjacentHTML("afterend",
                 `<p data-block="0">${Constants.ZWSP}<wbr></p>`);
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
         } else {
             range.selectNodeContents(nextElement);
             range.collapse(true);
@@ -168,7 +149,7 @@ export const insertAfterBlock = (vditor: IVditor, event: KeyboardEvent, range: R
 
 export const insertBeforeBlock = (vditor: IVditor, event: KeyboardEvent, range: Range, element: HTMLElement,
                                   blockElement: HTMLElement) => {
-    const position = getSelectPosition(element, vditor[vditor.currentMode].element, range);
+    const position = getSelectPosition(element, vditor.ir.element, range);
     if ((event.key === "ArrowUp" && element.textContent.substr(0, position.start).indexOf("\n") === -1) ||
         ((event.key === "ArrowLeft" || (event.key === "Backspace" && range.toString() === "")) &&
             position.start === 0)) {
@@ -178,7 +159,7 @@ export const insertBeforeBlock = (vditor: IVditor, event: KeyboardEvent, range: 
             (previousElement && (previousElement.tagName === "TABLE" || previousElement.getAttribute("data-type")))) {
             blockElement.insertAdjacentHTML("beforebegin",
                 `<p data-block="0">${Constants.ZWSP}<wbr></p>`);
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
         } else {
             range.selectNodeContents(previousElement);
             range.collapse(false);
@@ -206,7 +187,7 @@ export const listToggle = (vditor: IVditor, range: Range, type: string, cancel =
             blockElement = blockElement.nextElementSibling;
         }
     }
-    vditor[vditor.currentMode].element.querySelectorAll("wbr").forEach((wbr) => {
+    vditor.ir.element.querySelectorAll("wbr").forEach((wbr) => {
         wbr.remove();
     });
     const keepSelection = !range.collapsed;
@@ -243,8 +224,8 @@ export const listToggle = (vditor: IVditor, range: Range, type: string, cancel =
         if (!itemElement) {
             // 添加
             if (selectedBlockElements.length === 0) {
-                vditor[vditor.currentMode].element.querySelector("wbr").remove();
-                const blockElement = vditor[vditor.currentMode].element.querySelector("p");
+                vditor.ir.element.querySelector("wbr").remove();
+                const blockElement = vditor.ir.element.querySelector("p");
                 blockElement.innerHTML = "<wbr>";
                 selectedBlockElements.push(blockElement);
             }
@@ -298,7 +279,7 @@ export const listToggle = (vditor: IVditor, range: Range, type: string, cancel =
         }
     }
     if (keepSelection) {
-        const editorElement = vditor[vditor.currentMode].element;
+        const editorElement = vditor.ir.element;
         const startElement = editorElement.querySelector('[data-type="list-selection-start"]');
         const endElement = editorElement.querySelector('[data-type="list-selection-end"]');
         if (startElement && endElement) {
@@ -325,7 +306,7 @@ export const listIndent = (vditor: IVditor, liElement: HTMLElement, range: Range
             }
         });
 
-        vditor[vditor.currentMode].element.querySelectorAll("wbr").forEach((wbr) => {
+        vditor.ir.element.querySelectorAll("wbr").forEach((wbr) => {
             wbr.remove();
         });
         range.insertNode(document.createElement("wbr"));
@@ -343,34 +324,27 @@ export const listIndent = (vditor: IVditor, liElement: HTMLElement, range: Range
         previousElement.insertAdjacentHTML("beforeend",
             `<${liParentElement.tagName} data-block="0">${liHTML}</${liParentElement.tagName}>`);
 
-        if (vditor.currentMode === "wysiwyg") {
-            liParentElement.outerHTML = vditor.lute.SpinVditorDOM(liParentElement.outerHTML);
-        } else {
-            liParentElement.outerHTML = vditor.lute.SpinVditorIRDOM(liParentElement.outerHTML);
-        }
+        liParentElement.outerHTML = vditor.lute.SpinVditorIRDOM(liParentElement.outerHTML);
 
-        setRangeByWbr(vditor[vditor.currentMode].element, range);
+        setRangeByWbr(vditor.ir.element, range);
         const tempTopListElement = getTopList(range.startContainer);
         if (tempTopListElement) {
-            tempTopListElement.querySelectorAll(`.vditor-${vditor.currentMode}__preview[data-render='2']`)
+            tempTopListElement.querySelectorAll(`.vditor-ir__preview[data-render='2']`)
                 .forEach((item: HTMLElement) => {
                     processCodeRender(item, vditor);
-                    if (vditor.currentMode === "wysiwyg") {
-                        item.previousElementSibling.setAttribute("style", "display:none");
-                    }
                 });
         }
         execAfterRender(vditor);
         highlightToolbar(vditor);
     } else {
-        vditor[vditor.currentMode].element.focus();
+        vditor.ir.element.focus();
     }
 };
 
 export const listOutdent = (vditor: IVditor, liElement: HTMLElement, range: Range, topListElement: HTMLElement) => {
     const liParentLiElement = hasClosestByMatchTag(liElement.parentElement, "LI");
     if (liParentLiElement) {
-        vditor[vditor.currentMode].element.querySelectorAll("wbr").forEach((wbr) => {
+        vditor.ir.element.querySelectorAll("wbr").forEach((wbr) => {
             wbr.remove();
         });
         range.insertNode(document.createElement("wbr"));
@@ -412,27 +386,20 @@ export const listOutdent = (vditor: IVditor, liElement: HTMLElement, range: Rang
             liElements[0].insertAdjacentElement("beforeend", liParentAfterElement);
         }
 
-        if (vditor.currentMode === "wysiwyg") {
-            topListElement.outerHTML = vditor.lute.SpinVditorDOM(topListElement.outerHTML);
-        } else {
-            topListElement.outerHTML = vditor.lute.SpinVditorIRDOM(topListElement.outerHTML);
-        }
+        topListElement.outerHTML = vditor.lute.SpinVditorIRDOM(topListElement.outerHTML);
 
-        setRangeByWbr(vditor[vditor.currentMode].element, range);
+        setRangeByWbr(vditor.ir.element, range);
         const tempTopListElement = getTopList(range.startContainer);
         if (tempTopListElement) {
-            tempTopListElement.querySelectorAll(`.vditor-${vditor.currentMode}__preview[data-render='2']`)
+            tempTopListElement.querySelectorAll(`.vditor-ir__preview[data-render='2']`)
                 .forEach((item: HTMLElement) => {
                     processCodeRender(item, vditor);
-                    if (vditor.currentMode === "wysiwyg") {
-                        item.previousElementSibling.setAttribute("style", "display:none");
-                    }
                 });
         }
         execAfterRender(vditor);
         highlightToolbar(vditor);
     } else {
-        vditor[vditor.currentMode].element.focus();
+        vditor.ir.element.focus();
     }
 };
 
@@ -507,13 +474,7 @@ export const execAfterRender = (vditor: IVditor, options = {
     enableHint: false,
     enableInput: true,
 }) => {
-    if (vditor.currentMode === "wysiwyg") {
-        afterRenderEvent(vditor, options);
-    } else if (vditor.currentMode === "ir") {
-        processAfterRender(vditor, options);
-    } else if (vditor.currentMode === "sv") {
-        processSVAfterRender(vditor, options);
-    }
+    processAfterRender(vditor, options);
 };
 
 const isEmptyListItem = (liElement: HTMLElement) => {
@@ -593,7 +554,7 @@ export const fixList = (range: Range, vditor: IVditor, pElement: HTMLElement | f
 
         if (!isCtrl(event) && !event.shiftKey && !event.altKey && event.key === "Backspace" &&
             !liElement.previousElementSibling && range.toString() === "" &&
-            getSelectPosition(liElement, vditor[vditor.currentMode].element, range).start === 0) {
+            getSelectPosition(liElement, vditor.ir.element, range).start === 0) {
             // 光标位于点和第一个字符中间时，无法删除 li 元素
             if (liElement.nextElementSibling) {
                 liElement.parentElement.insertAdjacentHTML("beforebegin",
@@ -602,7 +563,7 @@ export const fixList = (range: Range, vditor: IVditor, pElement: HTMLElement | f
             } else {
                 liElement.parentElement.outerHTML = `<p data-block="0"><wbr>${liElement.innerHTML}</p>`;
             }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             event.preventDefault();
             return true;
@@ -672,7 +633,7 @@ export const fixMarkdown = (event: KeyboardEvent, vditor: IVditor, pElement: HTM
             tableHeaderMD =
                 pElement.textContent + "\n" + tableHeaderMD.substring(3, tableHeaderMD.length - 3) + "\n|<wbr>";
             pElement.outerHTML = vditor.lute.SpinVditorDOM(tableHeaderMD);
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             scrollCenter(vditor);
             event.preventDefault();
@@ -692,7 +653,7 @@ export const fixMarkdown = (event: KeyboardEvent, vditor: IVditor, pElement: HTM
             pElement.insertAdjacentHTML("afterend",
                 `${pInnerHTML}<hr data-block="0"><p data-block="0"><wbr>\n</p>`);
             pElement.remove();
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             scrollCenter(vditor);
             event.preventDefault();
@@ -701,12 +662,8 @@ export const fixMarkdown = (event: KeyboardEvent, vditor: IVditor, pElement: HTM
 
         if (isHeadingMD(pElement.innerHTML)) {
             // heading 渲染
-            if (vditor.currentMode === "wysiwyg") {
-                pElement.outerHTML = vditor.lute.SpinVditorDOM(pElement.innerHTML + '<p data-block="0"><wbr>\n</p>');
-            } else {
-                pElement.outerHTML = vditor.lute.SpinVditorIRDOM(pElement.innerHTML + '<p data-block="0"><wbr>\n</p>');
-            }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            pElement.outerHTML = vditor.lute.SpinVditorIRDOM(pElement.innerHTML + '<p data-block="0"><wbr>\n</p>');
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             scrollCenter(vditor);
             event.preventDefault();
@@ -718,14 +675,14 @@ export const fixMarkdown = (event: KeyboardEvent, vditor: IVditor, pElement: HTM
     if (range.collapsed && pElement.previousElementSibling && event.key === "Backspace" &&
         !isCtrl(event) && !event.altKey && !event.shiftKey &&
         pElement.textContent.trimRight().split("\n").length > 1 &&
-        getSelectPosition(pElement, vditor[vditor.currentMode].element, range).start === 0) {
+        getSelectPosition(pElement, vditor.ir.element, range).start === 0) {
         const lastElement = getLastNode(pElement.previousElementSibling) as HTMLElement;
         if (!lastElement.textContent.endsWith("\n")) {
             lastElement.textContent = lastElement.textContent + "\n";
         }
         lastElement.parentElement.insertAdjacentHTML("beforeend", `<wbr>${pElement.innerHTML}`);
         pElement.remove();
-        setRangeByWbr(vditor[vditor.currentMode].element, range);
+        setRangeByWbr(vditor.ir.element, range);
         return false;
     }
     return false;
@@ -951,16 +908,6 @@ export const fixTable = (vditor: IVditor, event: KeyboardEvent, range: Range) =>
             return true;
         }
 
-        // focus row input, only wysiwyg
-        if (vditor.currentMode === "wysiwyg" &&
-            !isCtrl(event) && event.key === "Enter" && !event.shiftKey && event.altKey) {
-            const inputElement = (vditor.wysiwyg.popover.querySelector(".vditor-input") as HTMLInputElement);
-            inputElement.focus();
-            inputElement.select();
-            event.preventDefault();
-            return true;
-        }
-
         // Backspace：光标移动到前一个 cell
         if (!isCtrl(event) && !event.shiftKey && !event.altKey && event.key === "Backspace"
             && range.startOffset === 0 && range.toString() === "") {
@@ -968,7 +915,7 @@ export const fixTable = (vditor: IVditor, event: KeyboardEvent, range: Range) =>
             if (!previousCellElement && tableElement) {
                 if (tableElement.textContent.trim() === "") {
                     tableElement.outerHTML = `<p data-block="0"><wbr>\n</p>`;
-                    setRangeByWbr(vditor[vditor.currentMode].element, range);
+                    setRangeByWbr(vditor.ir.element, range);
                 } else {
                     range.setStartBefore(tableElement);
                     range.collapse(true);
@@ -1022,52 +969,25 @@ export const fixTable = (vditor: IVditor, event: KeyboardEvent, range: Range) =>
 
         // 剧左
         if (matchHotKey("⇧⌘L", event)) {
-            if (vditor.currentMode === "ir") {
-                setTableAlign(tableElement, "left");
-                execAfterRender(vditor);
-                event.preventDefault();
-                return true;
-            } else {
-                const itemElement: HTMLElement = vditor.wysiwyg.popover.querySelector('[data-type="left"]');
-                if (itemElement) {
-                    itemElement.click();
-                    event.preventDefault();
-                    return true;
-                }
-            }
+            setTableAlign(tableElement, "left");
+            execAfterRender(vditor);
+            event.preventDefault();
+            return true;
         }
 
         // 剧中
         if (matchHotKey("⇧⌘C", event)) {
-            if (vditor.currentMode === "ir") {
-                setTableAlign(tableElement, "center");
-                execAfterRender(vditor);
-                event.preventDefault();
-                return true;
-            } else {
-                const itemElement: HTMLElement = vditor.wysiwyg.popover.querySelector('[data-type="center"]');
-                if (itemElement) {
-                    itemElement.click();
-                    event.preventDefault();
-                    return true;
-                }
-            }
+            setTableAlign(tableElement, "center");
+            execAfterRender(vditor);
+            event.preventDefault();
+            return true;
         }
         // 剧右
         if (matchHotKey("⇧⌘R", event)) {
-            if (vditor.currentMode === "ir") {
-                setTableAlign(tableElement, "right");
-                execAfterRender(vditor);
-                event.preventDefault();
-                return true;
-            } else {
-                const itemElement: HTMLElement = vditor.wysiwyg.popover.querySelector('[data-type="right"]');
-                if (itemElement) {
-                    itemElement.click();
-                    event.preventDefault();
-                    return true;
-                }
-            }
+            setTableAlign(tableElement, "right");
+            execAfterRender(vditor);
+            event.preventDefault();
+            return true;
         }
     }
     return false;
@@ -1093,13 +1013,13 @@ export const fixCodeBlock = (vditor: IVditor, event: KeyboardEvent, codeRenderEl
 
     // Backspace: 光标位于第零个字符，仅删除代码块标签
     if (event.key === "Backspace" && !isCtrl(event) && !event.shiftKey && !event.altKey) {
-        const codePosition = getSelectPosition(codeRenderElement, vditor[vditor.currentMode].element, range);
+        const codePosition = getSelectPosition(codeRenderElement, vditor.ir.element, range);
         if ((codePosition.start === 0 ||
                 (codePosition.start === 1 && codeRenderElement.innerText === "\n")) // 空代码块，光标在 \n 后
             && range.toString() === "") {
             codeRenderElement.parentElement.outerHTML =
                 `<p data-block="0"><wbr>${codeRenderElement.firstElementChild.innerHTML}</p>`;
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             event.preventDefault();
             return true;
@@ -1116,11 +1036,7 @@ export const fixCodeBlock = (vditor: IVditor, event: KeyboardEvent, codeRenderEl
         range.collapse(false);
         setSelectionFocus(range);
         if (!isFirefox()) {
-            if (vditor.currentMode === "wysiwyg") {
-                input(vditor, range);
-            } else {
-                IRInput(vditor, range);
-            }
+            IRInput(vditor, range);
         }
         scrollCenter(vditor);
         event.preventDefault();
@@ -1155,11 +1071,11 @@ export const fixBlockquote = (vditor: IVditor, range: Range, event: KeyboardEven
         }
 
         if (event.key === "Backspace" && !isCtrl(event) && !event.shiftKey && !event.altKey &&
-            getSelectPosition(blockquoteElement, vditor[vditor.currentMode].element, range).start === 0) {
+            getSelectPosition(blockquoteElement, vditor.ir.element, range).start === 0) {
             // Backspace: 光标位于引用中的第零个字符，仅删除引用标签
             range.insertNode(document.createElement("wbr"));
             blockquoteElement.outerHTML = blockquoteElement.innerHTML;
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             event.preventDefault();
             return true;
@@ -1175,7 +1091,7 @@ export const fixBlockquote = (vditor: IVditor, range: Range, event: KeyboardEven
                 isEmpty = true;
                 pElement.remove();
             } else if (pElement.innerHTML.endsWith("\n\n") &&
-                getSelectPosition(pElement, vditor[vditor.currentMode].element, range).start ===
+                getSelectPosition(pElement, vditor.ir.element, range).start ===
                 pElement.textContent.length - 1) {
                 // 软换行
                 pElement.innerHTML = pElement.innerHTML.substr(0, pElement.innerHTML.length - 2);
@@ -1184,21 +1100,11 @@ export const fixBlockquote = (vditor: IVditor, range: Range, event: KeyboardEven
             if (isEmpty) {
                 // 需添加零宽字符，否则的话无法记录 undo
                 blockquoteElement.insertAdjacentHTML("afterend", `<p data-block="0">${Constants.ZWSP}<wbr>\n</p>`);
-                setRangeByWbr(vditor[vditor.currentMode].element, range);
+                setRangeByWbr(vditor.ir.element, range);
                 execAfterRender(vditor);
                 event.preventDefault();
                 return true;
             }
-        }
-        const blockElement = hasClosestBlock(startContainer);
-        if (vditor.currentMode === "wysiwyg" && blockElement && matchHotKey("⇧⌘;", event)) {
-            // 插入 blockquote
-            range.insertNode(document.createElement("wbr"));
-            blockElement.outerHTML = `<blockquote data-block="0">${blockElement.outerHTML}</blockquote>`;
-            setRangeByWbr(vditor.wysiwyg.element, range);
-            afterRenderEvent(vditor);
-            event.preventDefault();
-            return true;
         }
 
         const itemElement = blockquoteElement.parentElement.tagName === "LI" ? blockquoteElement.parentElement : null;
@@ -1255,7 +1161,7 @@ export const fixTask = (vditor: IVditor, range: Range, event: KeyboardEvent) => 
                     taskItemElement.parentElement.remove();
                 }
             }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             event.preventDefault();
             return true;
@@ -1321,7 +1227,7 @@ export const fixTask = (vditor: IVditor, range: Range, event: KeyboardEvent) => 
                 taskItemElement.insertAdjacentHTML("afterend", `<li class="vditor-task" data-marker="${taskItemElement.getAttribute("data-marker")}"><input type="checkbox"> <wbr></li>`);
                 document.querySelector("wbr").after(range.extractContents());
             }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             scrollCenter(vditor);
             event.preventDefault();
@@ -1345,7 +1251,7 @@ export const fixDelete = (vditor: IVditor, range: Range, event: KeyboardEvent, p
 
     if (pElement) {
         const previousElement = pElement.previousElementSibling;
-        if (previousElement && getSelectPosition(pElement, vditor[vditor.currentMode].element, range).start === 0 &&
+        if (previousElement && getSelectPosition(pElement, vditor.ir.element, range).start === 0 &&
             ((isFirefox() && previousElement.tagName === "HR") || previousElement.tagName === "TABLE")) {
             if (previousElement.tagName === "TABLE") {
                 // table 后删除 https://github.com/Vanessa219/vditor/issues/243
@@ -1357,7 +1263,7 @@ export const fixDelete = (vditor: IVditor, range: Range, event: KeyboardEvent, p
                 // 光标位于 hr 后进行删除
                 previousElement.remove();
             }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
+            setRangeByWbr(vditor.ir.element, range);
             execAfterRender(vditor);
             event.preventDefault();
             return true;
@@ -1397,8 +1303,7 @@ export const fixFirefoxArrowUpTable = (event: KeyboardEvent, blockElement: false
 export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent) & {target: HTMLElement}, callback: {
     pasteCode(code: string): void,
 }) => {
-    if (vditor.currentMode === "sv" ? vditor.sv.element.disabled :
-        vditor[vditor.currentMode].element.getAttribute("contenteditable") !== "true") {
+    if (vditor.ir.element.getAttribute("contenteditable") !== "true") {
         return;
     }
     event.stopPropagation();
@@ -1419,9 +1324,7 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
         }
     }
     const renderers: {
-        HTML2VditorDOM?: ILuteRender,
         HTML2VditorIRDOM?: ILuteRender,
-        Md2VditorDOM?: ILuteRender,
         Md2VditorIRDOM?: ILuteRender,
     } = {};
     const renderLinkDest: ILuteRenderCallback = (node, entering) => {
@@ -1465,21 +1368,11 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
                             return;
                         }
                         const original = responseJSON.data.originalURL;
-                        if (vditor.currentMode === "sv") {
-                            const selectionStart = vditor.sv.element.selectionStart;
-                            const selectionEnd = vditor.sv.element.selectionEnd;
-                            vditor.sv.element.value = vditor.sv.element.value.split(original)
-                                .join(responseJSON.data.url);
-                            vditor.sv.element.setSelectionRange(selectionStart, selectionEnd);
-                        } else {
-                            const imgElement: HTMLImageElement =
-                                vditor[vditor.currentMode].element.querySelector(`img[src="${original}"]`);
-                            imgElement.src = responseJSON.data.url;
-                            if (vditor.currentMode === "ir") {
-                                imgElement.previousElementSibling.previousElementSibling.innerHTML =
-                                    responseJSON.data.url;
-                            }
-                        }
+                        const imgElement: HTMLImageElement =
+                            vditor.ir.element.querySelector(`img[src="${original}"]`);
+                        imgElement.src = responseJSON.data.url;
+                        imgElement.previousElementSibling.previousElementSibling.innerHTML =
+                            responseJSON.data.url;
                         execAfterRender(vditor);
                     } else {
                         vditor.tip.show(xhr.responseText);
@@ -1491,13 +1384,7 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
             };
             xhr.send(JSON.stringify({url: src}));
         }
-        if (vditor.currentMode === "ir") {
-            return [`<span class="vditor-ir__marker vditor-ir__marker--link">${Lute.EscapeHTMLStr(src)}</span>`, Lute.WalkContinue];
-        } else if (vditor.currentMode === "wysiwyg") {
-            return ["", Lute.WalkContinue];
-        } else {
-            return ["", Lute.WalkContinue];
-        }
+        return [`<span class="vditor-ir__marker vditor-ir__marker--link">${Lute.EscapeHTMLStr(src)}</span>`, Lute.WalkContinue];
     };
 
     // 浏览器地址栏拷贝处理
@@ -1514,39 +1401,26 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
         textHTML = doc.body.innerHTML;
     }
     textHTML = Lute.Sanitize(textHTML);
-    vditor.wysiwyg.getComments(vditor);
 
     // process code
-    const height = vditor[vditor.currentMode].element.scrollHeight;
-    const code = processPasteCode(textHTML, textPlain, vditor.currentMode);
-    const codeElement = vditor.currentMode === "sv" ?
-        hasClosestByAttribute(event.target, "data-type", "code-block") :
-        hasClosestByMatchTag(event.target, "CODE");
-    const cellElement = vditor.currentMode === "wysiwyg" &&
-        (hasClosestByMatchTag(getEditorRange(vditor).startContainer, "TD") ||
-            hasClosestByMatchTag(getEditorRange(vditor).startContainer, "TH"));
-    if (cellElement && /[\r\n]/.test(textPlain)) {
-        // 表格单元格内的换行使用 br 表示，避免自旋时解析为新的表格行
-        insertHTML(Lute.EscapeHTMLStr(textPlain).replace(/\r\n|\r|\n/g, "<br>"), vditor);
-    } else if (codeElement) {
+    const height = vditor.ir.element.scrollHeight;
+    const code = processPasteCode(textHTML, textPlain);
+    const codeElement = hasClosestByMatchTag(event.target, "CODE");
+    if (codeElement) {
         // 粘贴在代码位置
-        if (vditor.currentMode === "sv") {
-            document.execCommand("insertHTML", false, textPlain.replace(/&/g, "&amp;").replace(/</g, "&lt;"));
-        } else {
-            const position = getSelectPosition(event.target, vditor[vditor.currentMode].element);
-            if (codeElement.parentElement.tagName !== "PRE") {
-                // https://github.com/Vanessa219/vditor/issues/463
-                textPlain += Constants.ZWSP;
-            }
-            codeElement.textContent = codeElement.textContent.substring(0, position.start)
-                + textPlain + codeElement.textContent.substring(position.end);
-            setSelectionByPosition(position.start + textPlain.length, position.start + textPlain.length,
-                codeElement.parentElement);
-            if (codeElement.parentElement?.nextElementSibling.classList
-                .contains(`vditor-${vditor.currentMode}__preview`)) {
-                codeElement.parentElement.nextElementSibling.innerHTML = codeElement.outerHTML;
-                processCodeRender(codeElement.parentElement.nextElementSibling as HTMLElement, vditor);
-            }
+        const position = getSelectPosition(event.target, vditor.ir.element);
+        if (codeElement.parentElement.tagName !== "PRE") {
+            // https://github.com/Vanessa219/vditor/issues/463
+            textPlain += Constants.ZWSP;
+        }
+        codeElement.textContent = codeElement.textContent.substring(0, position.start)
+            + textPlain + codeElement.textContent.substring(position.end);
+        setSelectionByPosition(position.start + textPlain.length, position.start + textPlain.length,
+            codeElement.parentElement);
+        if (codeElement.parentElement?.nextElementSibling.classList
+            .contains(`vditor-ir__preview`)) {
+            codeElement.parentElement.nextElementSibling.innerHTML = codeElement.outerHTML;
+            processCodeRender(codeElement.parentElement.nextElementSibling as HTMLElement, vditor);
         }
     } else if (code) {
         callback.pasteCode(code);
@@ -1565,17 +1439,9 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
             tempElement.querySelectorAll(".vditor-copy").forEach((e) => {
                 e.remove();
             });
-            if (vditor.currentMode === "ir") {
-                renderers.HTML2VditorIRDOM = {renderLinkDest};
-                vditor.lute.SetJSRenderers({renderers});
-                insertHTML(vditor.lute.HTML2VditorIRDOM(tempElement.innerHTML), vditor);
-            } else if (vditor.currentMode === "wysiwyg") {
-                renderers.HTML2VditorDOM = {renderLinkDest};
-                vditor.lute.SetJSRenderers({renderers});
-                insertHTML(vditor.lute.HTML2VditorDOM(tempElement.innerHTML), vditor);
-            } else {
-                processPaste(vditor, vditor.lute.HTML2Md(tempElement.innerHTML).trimRight());
-            }
+            renderers.HTML2VditorIRDOM = {renderLinkDest};
+            vditor.lute.SetJSRenderers({renderers});
+            insertHTML(vditor.lute.HTML2VditorIRDOM(tempElement.innerHTML), vditor);
             vditor.outline.render(vditor);
         } else if (files.length > 0) {
             if (vditor.options.upload.url || vditor.options.upload.handler) {
@@ -1593,66 +1459,40 @@ export const paste = async (vditor: IVditor, event: (ClipboardEvent | DragEvent)
                 if (file && file.type.startsWith("image")) {
                     fileReader.readAsDataURL(file);
                     fileReader.onload = () => {
-                        let imgHTML = "";
-                        if (vditor.currentMode === "wysiwyg") {
-                            imgHTML += `<img alt="${file.name}" src="${fileReader.result.toString()}">\n`;
-                        } else {
-                            imgHTML += `![${file.name}](${fileReader.result.toString()})\n`;
-                        }
-                        if (vditor.currentMode === "sv") {
-                            processPaste(vditor, imgHTML);
-                            execAfterRender(vditor);
-                        } else {
-                            document.execCommand("insertHTML", false, imgHTML);
-                        }
+                        const imgHTML = `![${file.name}](${fileReader.result.toString()})\n`;
+                        document.execCommand("insertHTML", false, imgHTML);
                     };
                 }
             }
         } else if (textPlain.trim() !== "" && files.length === 0) {
-            const selectedText = vditor.currentMode === "sv" ? vditor.sv.element.value.substring(
-                vditor.sv.element.selectionStart, vditor.sv.element.selectionEnd) : getEditorRange(vditor).toString();
+            const selectedText = getEditorRange(vditor).toString();
             if (selectedText !== "" && vditor.lute.IsValidLinkDest(textPlain)) {
                 textPlain = `[${selectedText}](${textPlain})`;
             }
-            if (vditor.currentMode === "ir") {
-                renderers.Md2VditorIRDOM = {renderLinkDest};
-                vditor.lute.SetJSRenderers({renderers});
-                insertHTML(Lute.Sanitize(vditor.lute.Md2VditorIRDOM(textPlain)), vditor);
-            } else if (vditor.currentMode === "wysiwyg") {
-                renderers.Md2VditorDOM = {renderLinkDest};
-                vditor.lute.SetJSRenderers({renderers});
-                insertHTML(Lute.Sanitize(vditor.lute.Md2VditorDOM(textPlain)), vditor);
-            } else {
-                processPaste(vditor, textPlain);
-            }
+            renderers.Md2VditorIRDOM = {renderLinkDest};
+            vditor.lute.SetJSRenderers({renderers});
+            insertHTML(Lute.Sanitize(vditor.lute.Md2VditorIRDOM(textPlain)), vditor);
             vditor.outline.render(vditor);
         }
     }
-    if (vditor.currentMode !== "sv") {
-        const blockElement = hasClosestBlock(getEditorRange(vditor).startContainer);
-        if (blockElement) {
-            // https://github.com/Vanessa219/vditor/issues/591
-            const range = getEditorRange(vditor);
-            vditor[vditor.currentMode].element.querySelectorAll("wbr").forEach((wbr) => {
-                wbr.remove();
-            });
-            range.insertNode(document.createElement("wbr"));
-            if (vditor.currentMode === "wysiwyg") {
-                blockElement.outerHTML = vditor.lute.SpinVditorDOM(blockElement.outerHTML);
-            } else {
-                blockElement.outerHTML = vditor.lute.SpinVditorIRDOM(blockElement.outerHTML);
-            }
-            setRangeByWbr(vditor[vditor.currentMode].element, range);
-        }
-        vditor[vditor.currentMode].element.querySelectorAll(`.vditor-${vditor.currentMode}__preview[data-render='2']`)
-            .forEach((item: HTMLElement) => {
-                processCodeRender(item, vditor);
-            });
+    const blockElement = hasClosestBlock(getEditorRange(vditor).startContainer);
+    if (blockElement) {
+        // https://github.com/Vanessa219/vditor/issues/591
+        const range = getEditorRange(vditor);
+        vditor.ir.element.querySelectorAll("wbr").forEach((wbr) => {
+            wbr.remove();
+        });
+        range.insertNode(document.createElement("wbr"));
+        blockElement.outerHTML = vditor.lute.SpinVditorIRDOM(blockElement.outerHTML);
+        setRangeByWbr(vditor.ir.element, range);
     }
-    vditor.wysiwyg.triggerRemoveComment(vditor);
+    vditor.ir.element.querySelectorAll(`.vditor-ir__preview[data-render='2']`)
+        .forEach((item: HTMLElement) => {
+            processCodeRender(item, vditor);
+        });
     execAfterRender(vditor);
-    if (vditor[vditor.currentMode].element.scrollHeight - height >
-        Math.min(vditor[vditor.currentMode].element.clientHeight, window.innerHeight) / 2) {
+    if (vditor.ir.element.scrollHeight - height >
+        Math.min(vditor.ir.element.clientHeight, window.innerHeight) / 2) {
         scrollCenter(vditor);
     }
 };

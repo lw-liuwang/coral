@@ -4,10 +4,7 @@ import {hasClosestByClassName, hasClosestByMatchTag} from "./hasClosest";
 import {getSelectPosition} from "./selection";
 
 export const renderToc = (vditor: IVditor) => {
-    if (vditor.currentMode === "sv") {
-        return;
-    }
-    const editorElement = vditor[vditor.currentMode].element;
+    const editorElement = vditor.ir.element;
     let tocHTML = vditor.outline.render(vditor);
     if (tocHTML === "") {
         tocHTML = "[ToC]";
@@ -24,7 +21,7 @@ export const renderToc = (vditor: IVditor) => {
 export const clickToc = (event: MouseEvent & { target: HTMLElement }, vditor: IVditor) => {
     const spanElement = hasClosestByMatchTag(event.target, "SPAN");
     if (spanElement && hasClosestByClassName(spanElement, "vditor-toc")) {
-        const headingElement = vditor[vditor.currentMode].element.querySelector("#" + spanElement.getAttribute("data-target-id")) as HTMLElement;
+        const headingElement = vditor.ir.element.querySelector("#" + spanElement.getAttribute("data-target-id")) as HTMLElement;
         if (headingElement) {
             if (vditor.options.height === "auto") {
                 let windowScrollY = headingElement.offsetTop + vditor.element.offsetTop;
@@ -36,7 +33,7 @@ export const clickToc = (event: MouseEvent & { target: HTMLElement }, vditor: IV
                 if (vditor.element.offsetTop < window.scrollY) {
                     window.scrollTo(window.scrollX, vditor.element.offsetTop);
                 }
-                vditor[vditor.currentMode].element.scrollTop = headingElement.offsetTop;
+                vditor.ir.element.scrollTop = headingElement.offsetTop;
             }
         }
         return;
@@ -48,7 +45,7 @@ export const keydownToc = (blockElement: HTMLElement, vditor: IVditor, event: Ke
     if (blockElement.previousElementSibling &&
         blockElement.previousElementSibling.classList.contains("vditor-toc")) {
         if (event.key === "Backspace" &&
-            getSelectPosition(blockElement, vditor[vditor.currentMode].element, range).start === 0) {
+            getSelectPosition(blockElement, vditor.ir.element, range).start === 0) {
             blockElement.previousElementSibling.remove();
             execAfterRender(vditor);
             return true;
@@ -61,7 +58,7 @@ export const keydownToc = (blockElement: HTMLElement, vditor: IVditor, event: Ke
     if (blockElement.nextElementSibling &&
         blockElement.nextElementSibling.classList.contains("vditor-toc")) {
         if (event.key === "Delete" &&
-            getSelectPosition(blockElement, vditor[vditor.currentMode].element, range).start
+            getSelectPosition(blockElement, vditor.ir.element, range).start
             >= blockElement.textContent.trimRight().length) {
             blockElement.nextElementSibling.remove();
             execAfterRender(vditor);

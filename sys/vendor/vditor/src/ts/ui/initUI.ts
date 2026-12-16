@@ -1,5 +1,5 @@
 import {Constants} from "../constants";
-import {setEditMode} from "../toolbar/EditMode";
+import {initializeIR} from "./initializeIR";
 import {hidePanel} from "../toolbar/setToolbar";
 import {accessLocalStorage} from "../util/compatibility";
 import {setContentTheme} from "./setContentTheme";
@@ -36,10 +36,6 @@ export const initUI = (vditor: IVditor) => {
   if (vditor.options.outline.position === "left") {
     contentElement.appendChild(vditor.outline.element);
   }
-
-  contentElement.appendChild(vditor.wysiwyg.element.parentElement);
-
-  contentElement.appendChild(vditor.sv.element);
 
   contentElement.appendChild(vditor.ir.element.parentElement);
 
@@ -78,7 +74,7 @@ export const initUI = (vditor: IVditor) => {
       '<iframe id="vditorExportIframe" style="width: 100%;height: 0;border: 0"></iframe>');
   }
 
-  setEditMode(vditor, vditor.options.mode, afterRender(vditor));
+  initializeIR(vditor, afterRender(vditor));
 
   document.execCommand("DefaultParagraphSeparator", false, "p");
 
@@ -107,12 +103,6 @@ export const initUI = (vditor: IVditor) => {
 
 export const setPadding = (vditor: IVditor) => {
   const minPadding = window.innerWidth <= Constants.MOBILE_WIDTH ? 10 : 35;
-  if (vditor.wysiwyg.element.parentElement.style.display !== "none") {
-    const padding = (vditor.wysiwyg.element.parentElement.clientWidth
-      - vditor.options.preview.maxWidth) / 2;
-    vditor.wysiwyg.element.style.padding = `10px ${Math.max(minPadding, padding)}px`;
-  }
-
   if (vditor.ir.element.parentElement.style.display !== "none") {
     const padding = (vditor.ir.element.parentElement.clientWidth
       - vditor.options.preview.maxWidth) / 2;
@@ -121,7 +111,7 @@ export const setPadding = (vditor: IVditor) => {
 
   if (vditor.preview.element.style.display !== "block") {
     vditor.toolbar.element.style.paddingLeft = Math.max(5,
-      parseInt(vditor[vditor.currentMode].element.style.paddingLeft || "0", 10) +
+      parseInt(vditor.ir.element.style.paddingLeft || "0", 10) +
       (vditor.options.outline.position === "left" ? vditor.outline.element.offsetWidth : 0)) + "px";
   } else {
     vditor.toolbar.element.style.paddingLeft = (5 +
@@ -147,12 +137,7 @@ export const setTypewriterPosition = (vditor: IVditor) => {
     height = window.innerHeight;
   }
   const editorBottom = ((height - vditor.toolbar.element.offsetHeight) / 2) + "px";
-  if (vditor.currentMode === "sv") {
-    vditor.sv.element.style.paddingBottom = editorBottom;
-  } else {
-    // 由于 Firefox padding-bottom bug，只能使用 :after
-    vditor[vditor.currentMode].element.style.setProperty("--editor-bottom", editorBottom);
-  }
+  vditor.ir.element.style.setProperty("--editor-bottom", editorBottom);
 };
 
 let resizeCb: () => void;

@@ -3,18 +3,15 @@ import {isChrome} from "./compatibility";
 import {hasClosestBlock, hasClosestByClassName, hasClosestByMatchTag} from "./hasClosest";
 
 export const getEditorRange = (vditor: IVditor) => {
-    if (vditor.currentMode === "sv") {
-        throw new Error("SV mode uses textarea selection");
-    }
     let range: Range;
-    const element = vditor[vditor.currentMode].element;
+    const element = vditor.ir.element;
     if (getSelection().rangeCount > 0) {
         range = getSelection().getRangeAt(0);
         if (element.isEqualNode(range.startContainer) || element.contains(range.startContainer)) {
             return range;
         }
     }
-    const lastRange = vditor.currentMode === "ir" ? vditor.ir.range : vditor.wysiwyg.range;
+    const lastRange = vditor.ir.range;
     if (lastRange) {
         return lastRange;
     }
@@ -245,7 +242,7 @@ export const insertHTML = (html: string, vditor: IVditor) => {
     tempElement.innerHTML = html;
     const tempBlockElement = tempElement.querySelectorAll("p");
     if (tempBlockElement.length === 1 && !tempBlockElement[0].previousSibling && !tempBlockElement[0].nextSibling &&
-        vditor[vditor.currentMode].element.children.length > 0 && tempElement.firstElementChild.tagName === "P") {
+        vditor.ir.element.children.length > 0 && tempElement.firstElementChild.tagName === "P") {
         html = tempBlockElement[0].innerHTML.trim();
     }
 
@@ -254,11 +251,7 @@ export const insertHTML = (html: string, vditor: IVditor) => {
 
     const range = getEditorRange(vditor);
     if (range.toString() !== "") {
-        if (vditor.currentMode === "ir") {
-            vditor.ir.preventInput = true;
-        } else if (vditor.currentMode === "wysiwyg") {
-            vditor.wysiwyg.preventInput = true;
-        }
+        vditor.ir.preventInput = true;
         document.execCommand("delete", false, "");
     }
 
@@ -268,7 +261,7 @@ export const insertHTML = (html: string, vditor: IVditor) => {
         pasteElement.lastElementChild.insertAdjacentHTML("beforeend", "<wbr>");
         const blockElement = hasClosestBlock(range.startContainer);
         if (!blockElement) {
-            vditor[vditor.currentMode].element.insertAdjacentHTML("beforeend", pasteElement.innerHTML);
+            vditor.ir.element.insertAdjacentHTML("beforeend", pasteElement.innerHTML);
         } else {
             const liElement = hasClosestByMatchTag(range.startContainer, "LI");
             if (liElement && pasteElement.firstElementChild.tagName === "UL") {
@@ -277,7 +270,7 @@ export const insertHTML = (html: string, vditor: IVditor) => {
                 blockElement.insertAdjacentHTML("afterend", pasteElement.innerHTML);
             }
         }
-        setRangeByWbr(vditor[vditor.currentMode].element, range);
+        setRangeByWbr(vditor.ir.element, range);
     } else {
         const pasteTemplate = document.createElement("template");
         pasteTemplate.innerHTML = html;

@@ -12,8 +12,6 @@ import {setLute} from "./ts/markdown/setLute";
 import {Outline} from "./ts/outline/index";
 import {Preview} from "./ts/preview/index";
 import {Resize} from "./ts/resize/index";
-import {Editor} from "./ts/sv/index";
-import {processAfterRender as processSVAfterRender, processPaste} from "./ts/sv/process";
 import {Tip} from "./ts/tip/index";
 import {Toolbar} from "./ts/toolbar/index";
 import {disableToolbar, hidePanel} from "./ts/toolbar/setToolbar";
@@ -21,7 +19,6 @@ import {enableToolbar} from "./ts/toolbar/setToolbar";
 import {initUI, UIUnbindListener} from "./ts/ui/initUI";
 import {setCodeTheme} from "./ts/ui/setCodeTheme";
 import {setContentTheme} from "./ts/ui/setContentTheme";
-import {setPreviewMode} from "./ts/ui/setPreviewMode";
 import {setTheme} from "./ts/ui/setTheme";
 import {Undo} from "./ts/undo/index";
 import {Upload} from "./ts/upload/index";
@@ -30,10 +27,6 @@ import {getSelectText} from "./ts/util/getSelectText";
 import {Options} from "./ts/util/Options";
 import {processCodeRender} from "./ts/util/processCode";
 import {getCursorPosition, getEditorRange, insertHTML} from "./ts/util/selection";
-import {afterRenderEvent} from "./ts/wysiwyg/afterRenderEvent";
-import {WYSIWYG} from "./ts/wysiwyg/index";
-import {input} from "./ts/wysiwyg/input";
-import {renderDomByMd} from "./ts/wysiwyg/renderDomByMd";
 import {execAfterRender, insertEmptyBlock} from "./ts/util/fixBrowserBehavior";
 import {accessLocalStorage} from "./ts/util/compatibility";
 
@@ -140,24 +133,12 @@ class Vditor extends VditorMethod {
 
     /** 聚焦到编辑器 */
     public focus() {
-        if (this.vditor.currentMode === "sv") {
-            this.vditor.sv.element.focus();
-        } else if (this.vditor.currentMode === "wysiwyg") {
-            this.vditor.wysiwyg.element.focus();
-        } else if (this.vditor.currentMode === "ir") {
-            this.vditor.ir.element.focus();
-        }
+        this.vditor.ir.element.focus();
     }
 
     /** 让编辑器失焦 */
     public blur() {
-        if (this.vditor.currentMode === "sv") {
-            this.vditor.sv.element.blur();
-        } else if (this.vditor.currentMode === "wysiwyg") {
-            this.vditor.wysiwyg.element.blur();
-        } else if (this.vditor.currentMode === "ir") {
-            this.vditor.ir.element.blur();
-        }
+        this.vditor.ir.element.blur();
     }
 
     /** 禁用编辑器 */
@@ -165,41 +146,24 @@ class Vditor extends VditorMethod {
         hidePanel(this.vditor, ["subToolbar", "hint", "popover"]);
         disableToolbar(
             this.vditor.toolbar.elements,
-            Constants.EDIT_TOOLBARS.concat(["undo", "redo", "fullscreen", "edit-mode"]),
+            Constants.EDIT_TOOLBARS.concat(["undo", "redo", "fullscreen"]),
         );
-        if (this.vditor.currentMode === "sv") {
-            this.vditor.sv.element.disabled = true;
-        } else {
-            this.vditor[this.vditor.currentMode].element.setAttribute("contenteditable", "false");
-        }
+        this.vditor.ir.element.setAttribute("contenteditable", "false");
     }
 
     /** 解除编辑器禁用 */
     public enable() {
         enableToolbar(
             this.vditor.toolbar.elements,
-            Constants.EDIT_TOOLBARS.concat(["undo", "redo", "fullscreen", "edit-mode"]),
+            Constants.EDIT_TOOLBARS.concat(["undo", "redo", "fullscreen"]),
         );
         this.vditor.undo.resetIcon(this.vditor);
-        if (this.vditor.currentMode === "sv") {
-            this.vditor.sv.element.disabled = false;
-        } else {
-            this.vditor[this.vditor.currentMode].element.setAttribute("contenteditable", "true");
-        }
+        this.vditor.ir.element.setAttribute("contenteditable", "true");
     }
 
     /** 返回选中的字符串 */
     public getSelection() {
-        if (this.vditor.currentMode === "wysiwyg") {
-            return getSelectText(this.vditor.wysiwyg.element);
-        } else if (this.vditor.currentMode === "sv") {
-            return this.vditor.sv.element.value.substring(
-                this.vditor.sv.element.selectionStart,
-                this.vditor.sv.element.selectionEnd,
-            );
-        } else if (this.vditor.currentMode === "ir") {
-            return getSelectText(this.vditor.ir.element);
-        }
+        return getSelectText(this.vditor.ir.element);
     }
 
     /** 设置预览区域内容 */
@@ -209,16 +173,7 @@ class Vditor extends VditorMethod {
 
     /** 获取焦点位置 */
     public getCursorPosition() {
-        if (this.vditor.currentMode === "sv") {
-            const element = this.vditor.sv.element;
-            const lineHeight = parseInt(getComputedStyle(element).lineHeight, 10) || 22;
-            const line = element.value.substring(0, element.selectionStart).split("\n").length - 1;
-            return {
-                left: 0,
-                top: line * lineHeight - element.scrollTop,
-            };
-        }
-        return getCursorPosition(this.vditor[this.vditor.currentMode].element);
+        return getCursorPosition(this.vditor.ir.element);
     }
 
     /** 上传是否还在进行中 */
@@ -268,21 +223,8 @@ class Vditor extends VditorMethod {
         this.vditor.tip.show(text, time);
     }
 
-    /** 设置预览模式 */
-    public setPreviewMode(mode: "both" | "editor") {
-        setPreviewMode(mode, this.vditor);
-    }
-
     /** 删除选中内容 */
     public deleteValue() {
-        if (this.vditor.currentMode === "sv") {
-            if (this.vditor.sv.element.selectionStart === this.vditor.sv.element.selectionEnd) {
-                return;
-            }
-            processPaste(this.vditor, "");
-            processSVAfterRender(this.vditor);
-            return;
-        }
         if (window.getSelection().isCollapsed) {
             return;
         }
@@ -291,23 +233,11 @@ class Vditor extends VditorMethod {
 
     /** 更新选中内容 */
     public updateValue(value: string) {
-        if (this.vditor.currentMode === "sv") {
-            processPaste(this.vditor, value);
-            processSVAfterRender(this.vditor);
-            return;
-        }
         document.execCommand("insertHTML", false, value);
     }
 
     /** 在焦点处插入内容，并默认进行 Markdown 渲染 */
     public insertValue(value: string, render = true) {
-        if (this.vditor.currentMode === "sv") {
-            processPaste(this.vditor, value);
-            if (render) {
-                processSVAfterRender(this.vditor);
-            }
-            return;
-        }
         const range = getEditorRange(this.vditor);
         range.collapse(true);
         // https://github.com/Vanessa219/vditor/issues/716
@@ -316,69 +246,37 @@ class Vditor extends VditorMethod {
         tmpElement.innerHTML = value;
         range.insertNode(tmpElement.content.cloneNode(true));
         range.collapse(false);
-        if (this.vditor.currentMode === "wysiwyg") {
-            // 由于 https://github.com/Vanessa219/vditor/issues/1566 不能使用 this.vditor.wysiwyg.preventInput = true;
-            if (render) {
-                input(this.vditor, getSelection().getRangeAt(0));
-            }
-        } else if (this.vditor.currentMode === "ir") {
-            this.vditor.ir.preventInput = true;
-            if (render) {
-                irInput(this.vditor, getSelection().getRangeAt(0), true);
-            }
+        this.vditor.ir.preventInput = true;
+        if (render) {
+            irInput(this.vditor, getSelection().getRangeAt(0), true);
         }
     }
 
     /** 在焦点处插入 Markdown */
     public insertMD(md: string) {
-        // https://github.com/Vanessa219/vditor/issues/1640
-        if (this.vditor.currentMode === "ir") {
-            insertHTML(this.vditor.lute.Md2VditorIRDOM(md), this.vditor);
-        } else if (this.vditor.currentMode === "wysiwyg") {
-            insertHTML(this.vditor.lute.Md2VditorDOM(md), this.vditor);
-        } else {
-            processPaste(this.vditor, md);
-        }
+        insertHTML(this.vditor.lute.Md2VditorIRDOM(md), this.vditor);
         this.vditor.outline.render(this.vditor);
         execAfterRender(this.vditor);
     }
 
     /** 设置编辑器内容 */
     public setValue(markdown: string, clearStack = false) {
-        if (this.vditor.currentMode === "sv") {
-            this.vditor.sv.element.value = markdown;
-            processSVAfterRender(this.vditor, {
-                enableAddUndoStack: true,
-                enableHint: false,
-                enableInput: false,
+        this.vditor.ir.element.innerHTML = this.vditor.lute.Md2VditorIRDOM(markdown);
+        this.vditor.ir.element
+            .querySelectorAll(".vditor-ir__preview[data-render='2']")
+            .forEach((item: HTMLElement) => {
+                processCodeRender(item, this.vditor);
             });
-        } else if (this.vditor.currentMode === "wysiwyg") {
-            renderDomByMd(this.vditor, markdown, {
-                enableAddUndoStack: true,
-                enableHint: false,
-                enableInput: false,
-            });
-        } else {
-            this.vditor.ir.element.innerHTML = this.vditor.lute.Md2VditorIRDOM(markdown);
-            this.vditor.ir.element
-                .querySelectorAll(".vditor-ir__preview[data-render='2']")
-                .forEach((item: HTMLElement) => {
-                    processCodeRender(item, this.vditor);
-                });
-            processAfterRender(this.vditor, {
-                enableAddUndoStack: true,
-                enableHint: false,
-                enableInput: false,
-            });
-        }
+        processAfterRender(this.vditor, {
+            enableAddUndoStack: true,
+            enableHint: false,
+            enableInput: false,
+        });
 
         this.vditor.outline.render(this.vditor);
 
         if (!markdown) {
             hidePanel(this.vditor, ["emoji", "headings", "submenu", "hint"]);
-            if (this.vditor.wysiwyg.popover) {
-                this.vditor.wysiwyg.popover.style.display = "none";
-            }
             this.clearCache();
         }
         if (clearStack) {
@@ -411,9 +309,6 @@ class Vditor extends VditorMethod {
         this.vditor.options.after = undefined;
         clearTimeout(this.vditor.ir.processTimeoutId);
         clearTimeout(this.vditor.ir.hlToolbarTimeoutId);
-        clearTimeout(this.vditor.wysiwyg.afterRenderTimeoutId);
-        clearTimeout(this.vditor.wysiwyg.hlToolbarTimeoutId);
-        clearTimeout(this.vditor.sv.processTimeoutId);
         clearTimeout(this.vditor.hint.timeId);
         this.vditor.preview?.destroy();
         this.vditor.element.innerHTML = this.vditor.originalInnerHTML;
@@ -422,110 +317,6 @@ class Vditor extends VditorMethod {
         this.clearCache();
 
         UIUnbindListener();
-        this.vditor.wysiwyg.unbindListener();
-    }
-
-    /** 获取评论 ID */
-    public getCommentIds() {
-        if (this.vditor.currentMode !== "wysiwyg") {
-            return [];
-        }
-        return this.vditor.wysiwyg.getComments(this.vditor, true);
-    }
-
-    /** 高亮评论 */
-    public hlCommentIds(ids: string[]) {
-        if (this.vditor.currentMode !== "wysiwyg") {
-            return;
-        }
-        const hlItem = (item: Element) => {
-            item.classList.remove("vditor-comment--hover");
-            ids.forEach((id) => {
-                if (item.getAttribute("data-cmtids").indexOf(id) > -1) {
-                    item.classList.add("vditor-comment--hover");
-                }
-            });
-        };
-        this.vditor.wysiwyg.element
-            .querySelectorAll(".vditor-comment")
-            .forEach((item) => {
-                hlItem(item);
-            });
-        if (this.vditor.preview.element.style.display !== "none") {
-            this.vditor.preview.element
-                .querySelectorAll(".vditor-comment")
-                .forEach((item) => {
-                    hlItem(item);
-                });
-        }
-    }
-
-    /** 取消评论高亮 */
-    public unHlCommentIds(ids: string[]) {
-        if (this.vditor.currentMode !== "wysiwyg") {
-            return;
-        }
-        const unHlItem = (item: Element) => {
-            ids.forEach((id) => {
-                if (item.getAttribute("data-cmtids").indexOf(id) > -1) {
-                    item.classList.remove("vditor-comment--hover");
-                }
-            });
-        };
-        this.vditor.wysiwyg.element
-            .querySelectorAll(".vditor-comment")
-            .forEach((item) => {
-                unHlItem(item);
-            });
-        if (this.vditor.preview.element.style.display !== "none") {
-            this.vditor.preview.element
-                .querySelectorAll(".vditor-comment")
-                .forEach((item) => {
-                    unHlItem(item);
-                });
-        }
-    }
-
-    /** 删除评论 */
-    public removeCommentIds(removeIds: string[]) {
-        if (this.vditor.currentMode !== "wysiwyg") {
-            return;
-        }
-
-        const removeItem = (item: Element, removeId: string) => {
-            const ids = item.getAttribute("data-cmtids").split(" ");
-            ids.find((id, index) => {
-                if (id === removeId) {
-                    ids.splice(index, 1);
-                    return true;
-                }
-            });
-            if (ids.length === 0) {
-                item.outerHTML = item.innerHTML;
-                getEditorRange(this.vditor).collapse(true);
-            } else {
-                item.setAttribute("data-cmtids", ids.join(" "));
-            }
-        };
-        removeIds.forEach((removeId) => {
-            this.vditor.wysiwyg.element
-                .querySelectorAll(".vditor-comment")
-                .forEach((item) => {
-                    removeItem(item, removeId);
-                });
-            if (this.vditor.preview.element.style.display !== "none") {
-                this.vditor.preview.element
-                    .querySelectorAll(".vditor-comment")
-                    .forEach((item) => {
-                        removeItem(item, removeId);
-                    });
-            }
-        });
-        afterRenderEvent(this.vditor, {
-            enableAddUndoStack: true,
-            enableHint: false,
-            enableInput: false,
-        });
     }
 
     private async init(id: HTMLElement, mergedOptions: IOptions) {
@@ -533,7 +324,7 @@ class Vditor extends VditorMethod {
             throw new Error("Editor was destroyed during initialization");
         }
         this.vditor = {
-            currentMode: mergedOptions.mode,
+            currentMode: "ir",
             element: id,
             hint: new Hint(mergedOptions.hint.extend),
             lute: undefined,
@@ -543,9 +334,7 @@ class Vditor extends VditorMethod {
             tip: new Tip(),
         };
 
-        this.vditor.sv = new Editor(this.vditor);
         this.vditor.undo = new Undo();
-        this.vditor.wysiwyg = new WYSIWYG(this.vditor);
         this.vditor.ir = new IR(this.vditor);
         this.vditor.toolbar = new Toolbar(this.vditor);
 

@@ -3,17 +3,10 @@ import {processHeading} from "../ir/process";
 import {processKeydown as irProcessKeydown} from "../ir/processKeydown";
 import {getMarkdown} from "../markdown/getMarkdown";
 import {previewImage} from "../preview/image";
-import {processHeading as processHeadingSV} from "../sv/process";
-import {processKeydown as mdProcessKeydown} from "../sv/processKeydown";
-import {setEditMode} from "../toolbar/EditMode";
 import {hidePanel} from "../toolbar/setToolbar";
-import {afterRenderEvent} from "../wysiwyg/afterRenderEvent";
-import {processKeydown} from "../wysiwyg/processKeydown";
-import {removeHeading, setHeading} from "../wysiwyg/setHeading";
 import {getEventName, isCtrl} from "./compatibility";
 import {execAfterRender, paste} from "./fixBrowserBehavior";
 import {getSelectText} from "./getSelectText";
-import {hasClosestByAttribute, hasClosestByMatchTag} from "./hasClosest";
 import {matchHotKey} from "./hotKey";
 import {getCursorPosition, getEditorRange} from "./selection";
 
@@ -39,19 +32,12 @@ export const dblclickEvent = (vditor: IVditor, editorElement: HTMLElement) => {
 };
 
 export const blurEvent = (vditor: IVditor, editorElement: HTMLElement) => {
-    editorElement.addEventListener("blur", (event) => {
-        if (vditor.currentMode === "ir") {
-            const expandElement = vditor.ir.element.querySelector(".vditor-ir__node--expand");
-            if (expandElement) {
-                expandElement.classList.remove("vditor-ir__node--expand");
-            }
-            vditor.ir.range = getEditorRange(vditor);
-        } else if (vditor.currentMode === "wysiwyg") {
-            if (!vditor.wysiwyg.selectPopover.contains(event.relatedTarget as HTMLElement)) {
-                vditor.wysiwyg.hideComment();
-            }
-            vditor.wysiwyg.range = getEditorRange(vditor);
+    editorElement.addEventListener("blur", () => {
+        const expandElement = vditor.ir.element.querySelector(".vditor-ir__node--expand");
+        if (expandElement) {
+            expandElement.classList.remove("vditor-ir__node--expand");
         }
+        vditor.ir.range = getEditorRange(vditor);
         if (vditor.options.blur) {
             vditor.options.blur(getMarkdown(vditor));
         }
@@ -88,30 +74,16 @@ export const cutEvent =
     (vditor: IVditor, editorElement: HTMLElement, copy: (event: ClipboardEvent, vditor: IVditor) => void) => {
         editorElement.addEventListener("cut", (event: ClipboardEvent) => {
             copy(event, vditor);
-            // 获取 comment
-            if (vditor.options.comment.enable && vditor.currentMode === "wysiwyg") {
-                vditor.wysiwyg.getComments(vditor);
-            }
             document.execCommand("delete");
         });
     };
 
 export const scrollCenter = (vditor: IVditor) => {
-    if (vditor.currentMode === "wysiwyg" && vditor.options.comment.enable) {
-        vditor.options.comment.adjustTop(vditor.wysiwyg.getComments(vditor, true));
-    }
     if (!vditor.options.typewriterMode) {
         return;
     }
-    const editorElement = vditor[vditor.currentMode].element;
-    let cursorTop: number;
-    if (vditor.currentMode === "sv") {
-        const lineHeight = parseInt(getComputedStyle(vditor.sv.element).lineHeight, 10) || 22;
-        cursorTop = (vditor.sv.element.value.substring(0, vditor.sv.element.selectionStart).split("\n").length - 1) *
-            lineHeight;
-    } else {
-        cursorTop = getCursorPosition(editorElement).top;
-    }
+    const editorElement = vditor.ir.element;
+    const cursorTop = getCursorPosition(editorElement).top;
     if (vditor.options.height === "auto" && !vditor.element.classList.contains("vditor--fullscreen")) {
         window.scrollTo(window.scrollX,
             cursorTop + vditor.element.offsetTop + vditor.toolbar.element.offsetHeight - window.innerHeight / 2 + 10);
@@ -132,24 +104,8 @@ export const hotkeyEvent = (vditor: IVditor, editorElement: HTMLElement) => {
             return;
         }
 
-        // 重置 comment
-        if (vditor.options.comment.enable && vditor.currentMode === "wysiwyg" &&
-            (event.key === "Backspace" || matchHotKey("⌘X", event))) {
-            vditor.wysiwyg.getComments(vditor);
-        }
-
-        if (vditor.currentMode === "sv") {
-            if (mdProcessKeydown(vditor, event)) {
-                return;
-            }
-        } else if (vditor.currentMode === "wysiwyg") {
-            if (processKeydown(vditor, event)) {
-                return;
-            }
-        } else if (vditor.currentMode === "ir") {
-            if (irProcessKeydown(vditor, event)) {
-                return;
-            }
+        if (irProcessKeydown(vditor, event)) {
+            return;
         }
 
         if (vditor.options.ctrlEnter && matchHotKey("⌘Enter", event)) {
@@ -185,32 +141,8 @@ export const hotkeyEvent = (vditor: IVditor, editorElement: HTMLElement) => {
 
         // h1 - h6 hotkey
         if (isCtrl(event) && event.altKey && !event.shiftKey && /^Digit[1-6]$/.test(event.code)) {
-            if (vditor.currentMode === "wysiwyg") {
-                const tagName = event.code.replace("Digit", "H");
-                if (hasClosestByMatchTag(getSelection().getRangeAt(0).startContainer, tagName)) {
-                    removeHeading(vditor);
-                } else {
-                    setHeading(vditor, tagName);
-                }
-                afterRenderEvent(vditor);
-            } else if (vditor.currentMode === "sv") {
-                processHeadingSV(vditor, "#".repeat(parseInt(event.code.replace("Digit", ""), 10)) + " ");
-            } else if (vditor.currentMode === "ir") {
-                processHeading(vditor, "#".repeat(parseInt(event.code.replace("Digit", ""), 10)) + " ");
-            }
+            processHeading(vditor, "#".repeat(parseInt(event.code.replace("Digit", ""), 10)) + " ");
             event.preventDefault();
-            return true;
-        }
-
-        // toggle edit mode
-        if (isCtrl(event) && event.altKey && !event.shiftKey && /^Digit[7-9]$/.test(event.code)) {
-            if (event.code === "Digit7") {
-                setEditMode(vditor, "wysiwyg", event);
-            } else if (event.code === "Digit8") {
-                setEditMode(vditor, "ir", event);
-            } else if (event.code === "Digit9") {
-                setEditMode(vditor, "sv", event);
-            }
             return true;
         }
 
@@ -243,26 +175,15 @@ export const hotkeyEvent = (vditor: IVditor, editorElement: HTMLElement) => {
 };
 
 export const selectEvent = (vditor: IVditor, editorElement: HTMLElement) => {
-    editorElement.addEventListener("selectstart", (event: Event & { target: HTMLElement }) => {
+    editorElement.addEventListener("selectstart", () => {
         editorElement.onmouseup = () => {
             setTimeout(() => { // 鼠标放开后 range 没有即时更新
-                const selectText = getSelectText(vditor[vditor.currentMode].element);
+                const selectText = getSelectText(vditor.ir.element);
                 if (selectText.trim()) {
-                    if (vditor.currentMode === "wysiwyg" && vditor.options.comment.enable) {
-                        if (!hasClosestByAttribute(event.target, "data-type", "footnotes-block") &&
-                            !hasClosestByAttribute(event.target, "data-type", "link-ref-defs-block")) {
-                            vditor.wysiwyg.showComment();
-                        } else {
-                            vditor.wysiwyg.hideComment();
-                        }
-                    }
                     if (vditor.options.select) {
                         vditor.options.select(selectText);
                     }
                 } else {
-                    if (vditor.currentMode === "wysiwyg" && vditor.options.comment.enable) {
-                        vditor.wysiwyg.hideComment();
-                    }
                     if (typeof vditor.options.unSelect === 'function') {
                         vditor.options.unSelect();
                     }

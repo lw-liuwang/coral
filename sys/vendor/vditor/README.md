@@ -2,8 +2,17 @@
 
 This directory contains a local fork of Vditor 4.0.1.
 The npm release source is the base for the fork.
-`UPSTREAM.json` records its package checksum and source file hashes.
+`UPSTREAM.json` records the original package checksum and source file hashes.
 The application uses this fork for live editing.
+The fork has one editable mode: IR (instant rendering).
+It does not build the upstream SV or WYSIWYG editing engines.
+Coral provides source, split, and preview views in its host editor.
+This fork does not keep the complete upstream editor API.
+The mode option accepts only `ir`.
+It has no edit-mode menu, mode shortcuts, or SV preview-mode API.
+The WYSIWYG comment API and toolbar hooks are removed.
+Static preview and outline APIs remain available.
+The Lute conversion methods remain available for those APIs and IR tables.
 `sys/src/vditor-editor.ts` is the host adapter.
 The browser fixture tests the adapter and the source build.
 
@@ -67,7 +76,7 @@ Runtime preview style sheets stay outside the editable document.
 Pause or destroy the host renderer to stop jobs and remove its preview DOM.
 
 The Markdown export does not replace non-breaking spaces.
-The source mode returns its exact text value.
+Coral source mode returns its exact text value.
 The host keeps unchanged Markdown as source.
 Its codec keeps code info strings and reference titles in editable source fields.
 The codec preserves hard breaks and Wiki pipes in table cells.

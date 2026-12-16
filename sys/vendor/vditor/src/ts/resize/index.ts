@@ -1,4 +1,4 @@
-
+import {setTypewriterPosition} from "../ui/initUI";
 export class Resize {
     public element: HTMLElement;
 
@@ -31,10 +31,7 @@ export class Resize {
                 } else {
                     vditor.element.style.height = Math.max(minHeight, height + (moveEvent.clientY - y)) + "px";
                 }
-                if (vditor.options.typewriterMode) {
-                    vditor.sv.element.style.paddingBottom =
-                        vditor.sv.element.parentElement.offsetHeight / 2 + "px";
-                }
+                setTypewriterPosition(vditor);
             };
 
             documentSelf.onmouseup = () => {

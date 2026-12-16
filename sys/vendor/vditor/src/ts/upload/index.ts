@@ -1,14 +1,10 @@
 import {getEditorRange, setSelectionFocus} from "../util/selection";
-import {processAfterRender as processSVAfterRender, processPaste} from "../sv/process";
-import {getElement} from "./getElement";
 import {setHeaders} from "./setHeaders";
 
 class Upload {
     public element: HTMLElement;
     public isUploading: boolean;
     public range: Range;
-    public selectionEnd: number;
-    public selectionStart: number;
 
     constructor() {
         this.isUploading = false;
@@ -87,7 +83,7 @@ const validateFile = (vditor: IVditor, files: File[]) => {
 };
 
 const genUploadedLabel = (responseText: string, vditor: IVditor) => {
-    const editorElement = getElement(vditor);
+    const editorElement = vditor.ir.element;
     editorElement.focus();
     const response = JSON.parse(responseText);
     let errorTip = "";
@@ -120,14 +116,7 @@ const genUploadedLabel = (responseText: string, vditor: IVditor) => {
         const filename = vditor.options.upload.filename(key.substr(0, lastIndex)) + type;
         type = type.toLowerCase();
         if (type.indexOf(".wav") === 0 || type.indexOf(".mp3") === 0 || type.indexOf(".ogg") === 0) {
-            if (vditor.currentMode === "wysiwyg") {
-                succFileText += `<div class="vditor-wysiwyg__block" data-type="html-block"
- data-block="0"><pre><code>&lt;audio controls="controls" src="${path}"&gt;&lt;/audio&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="1"><audio controls="controls" src="${path}"></audio></pre></div>\n`;
-            } else if (vditor.currentMode === "ir") {
-                succFileText += `<audio controls="controls" src="${path}"></audio>\n`;
-            } else {
-                succFileText += `[${filename}](${path})\n`;
-            }
+            succFileText += `<audio controls="controls" src="${path}"></audio>\n`;
         } else if (type.indexOf(".apng") === 0
             || type.indexOf(".bmp") === 0
             || type.indexOf(".gif") === 0
@@ -136,38 +125,18 @@ const genUploadedLabel = (responseText: string, vditor: IVditor) => {
             || type.indexOf(".png") === 0
             || type.indexOf(".svg") === 0
             || type.indexOf(".webp") === 0) {
-            if (vditor.currentMode === "wysiwyg") {
-                succFileText += `<img alt="${filename}" src="${path}">\n`;
-            } else {
-                succFileText += `![${filename}](${path})\n`;
-            }
+            succFileText += `![${filename}](${path})\n`;
         } else {
-            if (vditor.currentMode === "wysiwyg") {
-                succFileText += `<a href="${path}">${filename}</a>\n`;
-            } else {
-                succFileText += `[${filename}](${path})\n`;
-            }
+            succFileText += `[${filename}](${path})\n`;
         }
     });
     if (!succFileText) {
-        if (vditor.currentMode === "sv") {
-            vditor.sv.element.setSelectionRange(vditor.upload.selectionStart, vditor.upload.selectionEnd);
-        } else {
-            setSelectionFocus(vditor.upload.range);
-        }
+        setSelectionFocus(vditor.upload.range);
         return;
     }
-    if (vditor.currentMode === "sv") {
-        vditor.sv.element.setSelectionRange(vditor.upload.selectionStart, vditor.upload.selectionEnd);
-        processPaste(vditor, succFileText);
-        processSVAfterRender(vditor);
-        vditor.upload.selectionStart = vditor.sv.element.selectionStart;
-        vditor.upload.selectionEnd = vditor.sv.element.selectionEnd;
-    } else {
-        setSelectionFocus(vditor.upload.range);
-        document.execCommand("insertHTML", false, succFileText);
-        vditor.upload.range = getSelection().getRangeAt(0).cloneRange();
-    }
+    setSelectionFocus(vditor.upload.range);
+    document.execCommand("insertHTML", false, succFileText);
+    vditor.upload.range = getSelection().getRangeAt(0).cloneRange();
 };
 
 const uploadFiles =
@@ -214,14 +183,8 @@ const uploadFiles =
                 return;
             }
         }
-        const editorElement = getElement(vditor);
-
-        if (vditor.currentMode === "sv") {
-            vditor.upload.selectionStart = vditor.sv.element.selectionStart;
-            vditor.upload.selectionEnd = vditor.sv.element.selectionEnd;
-        } else {
-            vditor.upload.range = getEditorRange(vditor);
-        }
+        const editorElement = vditor.ir.element;
+        vditor.upload.range = getEditorRange(vditor);
 
         const validateResult = validateFile(vditor, fileList);
         if (validateResult.length === 0) {
@@ -253,19 +216,11 @@ const uploadFiles =
         }
         setHeaders(vditor, xhr);
         vditor.upload.isUploading = true;
-        if (vditor.currentMode === "sv") {
-            vditor.sv.element.disabled = true;
-        } else {
-            editorElement.setAttribute("contenteditable", "false");
-        }
+        editorElement.setAttribute("contenteditable", "false");
         xhr.onreadystatechange = () => {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 vditor.upload.isUploading = false;
-                if (vditor.currentMode === "sv") {
-                    vditor.sv.element.disabled = false;
-                } else {
-                    editorElement.setAttribute("contenteditable", "true");
-                }
+                editorElement.setAttribute("contenteditable", "true");
                 if (xhr.status >= 200 && xhr.status < 300) {
                     if (vditor.options.upload.success) {
                         vditor.options.upload.success(editorElement, xhr.responseText);

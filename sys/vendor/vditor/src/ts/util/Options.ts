@@ -13,9 +13,6 @@ export class Options {
         classes: {
             preview: "",
         },
-        comment: {
-            enable: false,
-        },
         counter: {
             enable: false,
             type: "markdown",
@@ -58,7 +55,6 @@ export class Options {
             markdown: Constants.MARKDOWN_OPTIONS,
             math: Constants.MATH_OPTIONS,
             maxWidth: 800,
-            mode: "both",
             theme: Constants.THEME_OPTIONS,
             render: {
                 media: {
@@ -118,9 +114,6 @@ export class Options {
             if (this.options.hint?.emoji) {
                 this.defaultOptions.hint.emoji = this.options.hint.emoji;
             }
-            if (this.options.comment) {
-                this.defaultOptions.comment = this.options.comment;
-            }
 
             if (this.options.cdn) {
                 if (!this.options.preview?.theme?.path) {
@@ -133,6 +126,10 @@ export class Options {
         }
 
         const mergedOptions = merge(this.defaultOptions, this.options);
+
+        if (mergedOptions.mode !== "ir") {
+            throw new Error("Coral supports only IR editing mode");
+        }
 
         if (mergedOptions.cache.enable && !mergedOptions.cache.id) {
             throw new Error(
@@ -329,17 +326,6 @@ export class Options {
                 icon:
                     '<svg><use xlink:href="#vditor-icon-fullscreen"></use></svg>',
                 name: "fullscreen",
-                tipPosition: "nw",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-edit"></use></svg>',
-                name: "edit-mode",
-                tipPosition: "nw",
-            },
-            {
-                hotkey: "⌘P",
-                icon: '<svg><use xlink:href="#vditor-icon-both"></use></svg>',
-                name: "both",
                 tipPosition: "nw",
             },
             {

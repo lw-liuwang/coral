@@ -1574,7 +1574,7 @@ Showing the outline builds its current content before it can be used.
 The standalone outline API still takes the complete render path by default.
 
 The source-fork browser tests check repeated, Chinese, and emoji headings
-in both editable DOM modes. They also check child-index changes,
+in IR, the fork's only editable mode. They also check child-index changes,
 outline reopening, navigation, ToC updates, and the standalone API.
 These finite cases and the source argument do not prove all Vditor behavior.
 They do not establish that existing ToC clicks or outline folding work

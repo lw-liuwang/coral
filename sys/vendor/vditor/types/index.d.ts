@@ -2,20 +2,6 @@ declare module "*.svg";
 
 declare module "*.png";
 
-type TWYSISYGToolbar =
-    "table"
-    | "code-block"
-    | "heading"
-    | "link-ref"
-    | "a"
-    | "image"
-    | "footnotes-block"
-    | "footnotes-ref"
-    | "vditor-toc"
-    | "blockquote"
-    | "li"
-    | "block"
-
 interface Window {
     VditorI18n: ITips;
     hljs: {
@@ -553,8 +539,6 @@ interface IPreview {
     delay?: number;
     /** 预览区域最大宽度。默认值: 768 */
     maxWidth?: number;
-    /** 显示模式。默认值: 'both' */
-    mode?: "both" | "editor";
     /** md 解析请求 */
     url?: string;
     /** @link https://ld246.com/article/1549638745630#options-preview-hljs */
@@ -656,24 +640,6 @@ interface IToolbarConfig {
     pin?: boolean;
 }
 
-/** @link https://ld246.com/article/1549638745630#options-comment */
-interface IComment {
-    /** 是否启用评论模式。默认值: false */
-    enable: boolean;
-
-    /** 添加评论回调 */
-    add?(id: string, text: string, commentsData: ICommentsData[]): void;
-
-    /** 删除评论回调 */
-    remove?(ids: string[]): void;
-
-    /** 滚动回调 */
-    scroll?(top: number): void;
-
-    /** 文档修改时，适配评论高度 */
-    adjustTop?(commentsData: ICommentsData[]): void;
-}
-
 /** @link https://ld246.com/article/1549638745630#options-outline */
 interface IOutline {
     /** 初始化是否展现大纲。默认值: false */
@@ -754,15 +720,7 @@ interface IOptions {
         /** 缓存后的回调 */
         after?(markdown: string): void;
     };
-    /** 编辑模式。默认值: 'wysiwyg'
-     *
-     * wysiwyg: 所见即所得
-     *
-     * ir: 即时渲染
-     *
-     * sv: 分屏预览
-     */
-    mode?: "wysiwyg" | "sv" | "ir";
+    mode?: "ir";
     /** @link https://ld246.com/article/1549638745630#options-preview */
     preview?: IPreview;
     /** @link https://ld246.com/article/1549638745630#options-link */
@@ -783,10 +741,6 @@ interface IOptions {
     hint?: IHint;
     /** @link https://ld246.com/article/1549638745630#options-toolbarConfig */
     toolbarConfig?: IToolbarConfig;
-    /** 评论
-     * @link https://ld246.com/article/1549638745630#options-comment
-     */
-    comment?: IComment;
     /** 主题。默认值: 'classic' */
     theme?: "classic" | "dark";
     /** 图标。默认值: '' */
@@ -833,11 +787,7 @@ interface IOptions {
     /** 编辑器中未选中文字后触发 */
     unSelect?(): void;
 
-    /** 对 wysiwyg 模式下的工具栏进行自定义 */
-    customWysiwygToolbar?(type: TWYSISYGToolbar, element: HTMLElement): void
 
-    /** 对移动端 wysiwyg 模式下的工具栏进行自定义 */
-    customWysiwygMobileToolbar?(type: TWYSISYGToolbar, element: HTMLElement): void
 }
 
 interface IEChart {
@@ -851,7 +801,7 @@ interface IVditor {
     options: IOptions;
     originalInnerHTML: string;
     lute: Lute;
-    currentMode: "sv" | "wysiwyg" | "ir";
+    currentMode: "ir";
     devtools?: {
         element: HTMLDivElement,
         renderEchart(vditor: IVditor): void,
@@ -897,8 +847,6 @@ interface IVditor {
         element: HTMLElement
         isUploading: boolean
         range: Range,
-        selectionEnd: number,
-        selectionStart: number,
         xhr?: XMLHttpRequest,
     };
     undo?: {
@@ -911,22 +859,6 @@ interface IVditor {
         recordFirstPosition(vditor: IVditor, event: KeyboardEvent): void,
         resetIcon(vditor: IVditor): void,
     };
-    wysiwyg?: {
-        range: Range,
-        element: HTMLPreElement,
-        selectPopover: HTMLDivElement,
-        popover: HTMLDivElement,
-        afterRenderTimeoutId: number,
-        hlToolbarTimeoutId: number,
-        preventInput: boolean,
-        composingLock: boolean,
-        commentIds: string[]
-        getComments(vditor: IVditor, getData?: boolean): ICommentsData[],
-        triggerRemoveComment(vditor: IVditor): void,
-        showComment(): void,
-        hideComment(): void,
-        unbindListener(): void,
-    };
     ir?: {
         range: Range,
         element: HTMLPreElement,
@@ -935,16 +867,7 @@ interface IVditor {
         processTimeoutId: number,
         hlToolbarTimeoutId: number,
     };
-    sv?: {
-        element: HTMLTextAreaElement,
-        processTimeoutId: number,
-        composingLock: boolean,
-    };
-}
 
-interface ICommentsData {
-    id: string;
-    top: number;
 }
 
 interface VditorEditor {

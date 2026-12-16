@@ -1,9 +1,6 @@
 import {Constants} from "../constants";
 import {processHeading} from "../ir/process";
-import {processHeading as processHeadingSV} from "../sv/process";
 import {getEventName, updateHotkeyTip} from "../util/compatibility";
-import {afterRenderEvent} from "../wysiwyg/afterRenderEvent";
-import {removeHeading, setHeading} from "../wysiwyg/setHeading";
 import {MenuItem} from "./MenuItem";
 import {hidePanel} from "./setToolbar";
 
@@ -32,20 +29,13 @@ export class Headings extends MenuItem {
         actionBtn.addEventListener(getEventName(), (event) => {
             event.preventDefault();
             // https://github.com/Vanessa219/vditor/issues/1391
-            clearTimeout(vditor.wysiwyg.afterRenderTimeoutId);
             clearTimeout(vditor.ir.processTimeoutId);
-            clearTimeout(vditor.sv.processTimeoutId);
             if (actionBtn.classList.contains(Constants.CLASS_MENU_DISABLED)) {
                 return;
             }
             actionBtn.blur();
             if (actionBtn.classList.contains("vditor-menu--current")) {
-                if (vditor.currentMode === "wysiwyg") {
-                    removeHeading(vditor);
-                    afterRenderEvent(vditor);
-                } else if (vditor.currentMode === "ir") {
-                    processHeading(vditor, "");
-                }
+                processHeading(vditor, "");
                 actionBtn.classList.remove("vditor-menu--current");
             } else {
                 hidePanel(vditor, ["subToolbar"]);
@@ -56,16 +46,8 @@ export class Headings extends MenuItem {
         for (let i = 0; i < 6; i++) {
             panelElement.children.item(i).addEventListener(getEventName(), (event: Event) => {
                 event.preventDefault();
-                if (vditor.currentMode === "wysiwyg") {
-                    setHeading(vditor, (event.target as HTMLElement).getAttribute("data-tag"));
-                    afterRenderEvent(vditor);
-                    actionBtn.classList.add("vditor-menu--current");
-                } else if (vditor.currentMode === "ir") {
-                    processHeading(vditor, (event.target as HTMLElement).getAttribute("data-value"));
-                    actionBtn.classList.add("vditor-menu--current");
-                } else {
-                    processHeadingSV(vditor, (event.target as HTMLElement).getAttribute("data-value"));
-                }
+                processHeading(vditor, (event.target as HTMLElement).getAttribute("data-value"));
+                actionBtn.classList.add("vditor-menu--current");
                 panelElement.style.display = "none";
             });
         }

@@ -40,9 +40,7 @@ const cleanSnapshot = (root: HTMLElement) => {
 class Undo {
     private stackSize = 50;
     private dmp: DiffMatchPatch.diff_match_patch;
-    private wysiwyg: IUndo;
     private ir: IUndo;
-    private sv: IUndo;
 
     constructor() {
         this.resetStack();
@@ -78,7 +76,7 @@ class Undo {
 
     public restoreIRSnapshot(vditor: IVditor, snapshot: IIRSnapshot, options: {focus?: boolean} = {}) {
         clearTimeout(vditor.ir.processTimeoutId);
-        this.restoreDOM(vditor, snapshot.html, "ir", false);
+        this.restoreDOM(vditor, snapshot.html, false);
         renderToc(vditor);
         if (snapshot.selection) {
             const element = vditor.ir.element;
@@ -118,13 +116,13 @@ class Undo {
             return;
         }
 
-        if (this[vditor.currentMode].undoStack.length > 1) {
+        if (this.ir.undoStack.length > 1) {
             enableToolbar(vditor.toolbar.elements, ["undo"]);
         } else {
             disableToolbar(vditor.toolbar.elements, ["undo"]);
         }
 
-        if (this[vditor.currentMode].redoStack.length !== 0) {
+        if (this.ir.redoStack.length !== 0) {
             enableToolbar(vditor.toolbar.elements, ["redo"]);
         } else {
             disableToolbar(vditor.toolbar.elements, ["redo"]);
@@ -132,34 +130,32 @@ class Undo {
     }
 
     public undo(vditor: IVditor) {
-        if (vditor.currentMode === "sv" ? vditor.sv.element.disabled :
-            vditor[vditor.currentMode].element.getAttribute("contenteditable") === "false") {
+        if (vditor.ir.element.getAttribute("contenteditable") === "false") {
             return;
         }
-        if (this[vditor.currentMode].undoStack.length < 2) {
+        if (this.ir.undoStack.length < 2) {
             return;
         }
-        const state = this[vditor.currentMode].undoStack.pop();
+        const state = this.ir.undoStack.pop();
         if (!state) {
             return;
         }
-        this[vditor.currentMode].redoStack.push(state);
+        this.ir.redoStack.push(state);
         this.renderDiff(state, vditor);
-        this[vditor.currentMode].hasUndo = true;
+        this.ir.hasUndo = true;
         // undo 操作后，需要关闭 hint
         hidePanel(vditor, ["hint"]);
     }
 
     public redo(vditor: IVditor) {
-        if (vditor.currentMode === "sv" ? vditor.sv.element.disabled :
-            vditor[vditor.currentMode].element.getAttribute("contenteditable") === "false") {
+        if (vditor.ir.element.getAttribute("contenteditable") === "false") {
             return;
         }
-        const state = this[vditor.currentMode].redoStack.pop();
+        const state = this.ir.redoStack.pop();
         if (!state) {
             return;
         }
-        this[vditor.currentMode].undoStack.push(state);
+        this.ir.undoStack.push(state);
         this.renderDiff(state, vditor, true);
     }
 
@@ -167,11 +163,11 @@ class Undo {
         if (!vditor.options.nativeHistory) {
             return;
         }
-        if (vditor.currentMode !== "sv" && getSelection().rangeCount === 0) {
+        if (getSelection().rangeCount === 0) {
             return;
         }
-        if (this[vditor.currentMode].undoStack.length !== 1 || this[vditor.currentMode].undoStack[0].length === 0 ||
-            this[vditor.currentMode].redoStack.length > 0) {
+        if (this.ir.undoStack.length !== 1 || this.ir.undoStack[0].length === 0 ||
+            this.ir.redoStack.length > 0) {
             return;
         }
         if (isFirefox() && event.key === "Backspace") {
@@ -184,12 +180,12 @@ class Undo {
         }
         const text = this.addCaret(vditor);
         if (text.replace("<wbr>", "").replace(" vditor-ir__node--expand", "")
-            !== this[vditor.currentMode].undoStack[0][0].diffs[0][1].replace("<wbr>", "")) {
+            !== this.ir.undoStack[0][0].diffs[0][1].replace("<wbr>", "")) {
             // 当还不没有存入 undo 栈时，按下 ctrl 后会覆盖 lastText
             return;
         }
-        this[vditor.currentMode].undoStack[0][0].diffs[0][1] = text;
-        this[vditor.currentMode].lastText = text;
+        this.ir.undoStack[0][0].diffs[0][1] = text;
+        this.ir.lastText = text;
         // 不能添加 setSelectionFocus(cloneRange); 否则 windows chrome 首次输入会烂
     }
 
@@ -198,29 +194,28 @@ class Undo {
             return;
         }
         const markdown = getMarkdown(vditor);
-        if (this[vditor.currentMode].undoStack.length > 0 && this[vditor.currentMode].lastMarkdown === markdown) {
+        if (this.ir.undoStack.length > 0 && this.ir.lastMarkdown === markdown) {
             return;
         }
-        // afterRenderEvent.ts 已经 debounce
         const text = this.addCaret(vditor, true);
-        const diff = this.dmp.diff_main(text, this[vditor.currentMode].lastText, true);
-        const patchList = this.dmp.patch_make(text, this[vditor.currentMode].lastText, diff);
-        if (patchList.length === 0 && this[vditor.currentMode].undoStack.length > 0) {
+        const diff = this.dmp.diff_main(text, this.ir.lastText, true);
+        const patchList = this.dmp.patch_make(text, this.ir.lastText, diff);
+        if (patchList.length === 0 && this.ir.undoStack.length > 0) {
             return;
         }
-        this[vditor.currentMode].lastText = text;
-        this[vditor.currentMode].lastMarkdown = markdown;
-        this[vditor.currentMode].undoStack.push(patchList);
-        if (this[vditor.currentMode].undoStack.length > this.stackSize) {
-            this[vditor.currentMode].undoStack.shift();
+        this.ir.lastText = text;
+        this.ir.lastMarkdown = markdown;
+        this.ir.undoStack.push(patchList);
+        if (this.ir.undoStack.length > this.stackSize) {
+            this.ir.undoStack.shift();
         }
-        if (this[vditor.currentMode].hasUndo) {
-            this[vditor.currentMode].redoStack = [];
-            this[vditor.currentMode].hasUndo = false;
+        if (this.ir.hasUndo) {
+            this.ir.redoStack = [];
+            this.ir.hasUndo = false;
             disableToolbar(vditor.toolbar.elements, ["redo"]);
         }
 
-        if (this[vditor.currentMode].undoStack.length > 1) {
+        if (this.ir.undoStack.length > 1) {
             enableToolbar(vditor.toolbar.elements, ["undo"]);
         }
     }
@@ -234,32 +229,23 @@ class Undo {
                     diff[0] = -diff[0];
                 });
             });
-            text = this.dmp.patch_apply(redoPatchList, this[vditor.currentMode].lastText)[0];
+            text = this.dmp.patch_apply(redoPatchList, this.ir.lastText)[0];
         } else {
-            text = this.dmp.patch_apply(state, this[vditor.currentMode].lastText)[0];
+            text = this.dmp.patch_apply(state, this.ir.lastText)[0];
         }
 
-        this[vditor.currentMode].lastText = text;
-        if (vditor.currentMode === "sv") {
-            const caretIndex = text.indexOf("<wbr>");
-            vditor.sv.element.value = text.replace("<wbr>", "");
-            vditor.sv.element.focus();
-            if (caretIndex > -1) {
-                vditor.sv.element.setSelectionRange(caretIndex, caretIndex);
-            }
+        this.ir.lastText = text;
+        this.restoreDOM(vditor, text);
+        if (!vditor.ir.element.querySelector("wbr")) {
+            // Safari 第一次输入没有光标，需手动定位到结尾
+            const range = vditor.ir.element.ownerDocument.createRange();
+            range.selectNodeContents(vditor.ir.element);
+            range.collapse(false);
+            setSelectionFocus(range);
         } else {
-            this.restoreDOM(vditor, text, vditor.currentMode);
-            if (!vditor[vditor.currentMode].element.querySelector("wbr")) {
-                // Safari 第一次输入没有光标，需手动定位到结尾
-                const range = vditor[vditor.currentMode].element.ownerDocument.createRange();
-                range.selectNodeContents(vditor[vditor.currentMode].element);
-                range.collapse(false);
-                setSelectionFocus(range);
-            } else {
-                setRangeByWbr(
-                    vditor[vditor.currentMode].element, vditor[vditor.currentMode].element.ownerDocument.createRange());
-                scrollCenter(vditor);
-            }
+            setRangeByWbr(
+                vditor.ir.element, vditor.ir.element.ownerDocument.createRange());
+            scrollCenter(vditor);
         }
 
         renderToc(vditor);
@@ -269,41 +255,37 @@ class Undo {
             enableHint: false,
             enableInput: true,
         });
-        if (vditor.currentMode !== "sv") {
-            highlightToolbar(vditor);
-        }
+        highlightToolbar(vditor);
 
-        vditor[vditor.currentMode].element.querySelectorAll(`.vditor-${vditor.currentMode}__preview[data-render='2']`)
+        vditor.ir.element.querySelectorAll(`.vditor-ir__preview[data-render='2']`)
             .forEach((item: HTMLElement) => {
                 processCodeRender(item, vditor);
             });
 
-        if (this[vditor.currentMode].undoStack.length > 1) {
+        if (this.ir.undoStack.length > 1) {
             enableToolbar(vditor.toolbar.elements, ["undo"]);
         } else {
             disableToolbar(vditor.toolbar.elements, ["undo"]);
         }
 
-        if (this[vditor.currentMode].redoStack.length !== 0) {
+        if (this.ir.redoStack.length !== 0) {
             enableToolbar(vditor.toolbar.elements, ["redo"]);
         } else {
             disableToolbar(vditor.toolbar.elements, ["redo"]);
         }
-        this[vditor.currentMode].lastMarkdown = getMarkdown(vditor);
+        this.ir.lastMarkdown = getMarkdown(vditor);
     }
 
-    private restoreDOM(vditor: IVditor, html: string, mode: "ir" | "wysiwyg", spinEcharts = true) {
-        const element = vditor[mode].element;
+    private restoreDOM(vditor: IVditor, html: string, spinEcharts = true) {
+        const element = vditor.ir.element;
         element.innerHTML = html;
         bindCodeCopyButtons(element);
-        element.querySelectorAll(`.vditor-${mode}__preview`).forEach((block: HTMLElement) => {
+        element.querySelectorAll(`.vditor-ir__preview`).forEach((block: HTMLElement) => {
             if (spinEcharts && block.parentElement.querySelector(".language-echarts")) {
-                block.parentElement.outerHTML = mode === "ir" ?
-                    vditor.lute.SpinVditorIRDOM(block.parentElement.outerHTML) :
-                    vditor.lute.SpinVditorDOM(block.parentElement.outerHTML);
+                block.parentElement.outerHTML = vditor.lute.SpinVditorIRDOM(block.parentElement.outerHTML);
             }
         });
-        element.querySelectorAll(`.vditor-${mode}__preview[data-render='2']`).forEach((block: HTMLElement) => {
+        element.querySelectorAll(`.vditor-ir__preview[data-render='2']`).forEach((block: HTMLElement) => {
             processCodeRender(block, vditor);
         });
     }
@@ -316,32 +298,13 @@ class Undo {
             redoStack: [],
             undoStack: [],
         };
-        this.sv = {
-            hasUndo: false,
-            lastText: "",
-            lastMarkdown: "",
-            redoStack: [],
-            undoStack: [],
-        };
-        this.wysiwyg = {
-            hasUndo: false,
-            lastText: "",
-            lastMarkdown: "",
-            redoStack: [],
-            undoStack: [],
-        };
     }
 
     private addCaret(vditor: IVditor, setFocus = false) {
-        if (vditor.currentMode === "sv") {
-            const element = vditor.sv.element;
-            return element.value.substring(0, element.selectionStart) + "<wbr>" +
-                element.value.substring(element.selectionStart);
-        }
         let cloneRange: Range;
-        if (getSelection().rangeCount !== 0 && !vditor[vditor.currentMode].element.querySelector("wbr")) {
+        if (getSelection().rangeCount !== 0 && !vditor.ir.element.querySelector("wbr")) {
             const range = getSelection().getRangeAt(0);
-            if (vditor[vditor.currentMode].element.contains(range.startContainer)) {
+            if (vditor.ir.element.contains(range.startContainer)) {
                 cloneRange = range.cloneRange();
                 const wbrElement = document.createElement("span");
                 wbrElement.className = "vditor-wbr";
@@ -349,8 +312,8 @@ class Undo {
             }
         }
         // 移除数学公式、echart 渲染 https://github.com/Vanessa219/vditor/issues/1738
-        const cloneElement = vditor[vditor.currentMode].element.cloneNode(true) as HTMLElement;
-        cloneElement.querySelectorAll(`.vditor-${vditor.currentMode}__preview[data-render='1']`)
+        const cloneElement = vditor.ir.element.cloneNode(true) as HTMLElement;
+        cloneElement.querySelectorAll(`.vditor-ir__preview[data-render='1']`)
             .forEach((item: HTMLElement) => {
                 if (!item.firstElementChild) {
                     return;
@@ -370,7 +333,7 @@ class Undo {
             });
         cleanSnapshot(cloneElement);
         const text = cloneElement.innerHTML;
-        vditor[vditor.currentMode].element.querySelectorAll(".vditor-wbr").forEach((item) => {
+        vditor.ir.element.querySelectorAll(".vditor-wbr").forEach((item) => {
             item.remove();
             // 使用 item.outerHTML = "" 会产生 https://github.com/Vanessa219/vditor/pull/686;
         });

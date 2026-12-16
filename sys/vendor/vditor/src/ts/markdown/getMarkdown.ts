@@ -4,19 +4,12 @@ const getIRMarkdown = (vditor: IVditor, dispatch?: () => string | undefined) => 
 };
 
 export const getMarkdown = (vditor: IVditor) => {
-    if (vditor.currentMode === "sv") {
-        return vditor.sv.element.value;
-    } else if (vditor.currentMode === "wysiwyg") {
-        return vditor.lute.VditorDOM2Md(vditor.wysiwyg.element.innerHTML);
-    } else if (vditor.currentMode === "ir") {
-        return getIRMarkdown(vditor);
-    }
-    return "";
+    return getIRMarkdown(vditor);
 };
 
 export const dispatchIRInput = (vditor: IVditor) => {
     let supplied: string | undefined;
-    const text = vditor.currentMode === "ir" && vditor.options.dispatchIRInput &&
+    const text = vditor.options.dispatchIRInput &&
         vditor.options.nativeHistory === false && !vditor.options.counter.enable &&
         !vditor.options.cache.enable && !vditor.devtools
         ? getIRMarkdown(vditor, () => {

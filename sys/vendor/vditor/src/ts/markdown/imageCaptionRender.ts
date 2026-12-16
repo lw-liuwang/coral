@@ -16,7 +16,7 @@ const getContentNodes = (element: Element, ignoreIRMarkers = false) => {
     });
 };
 
-const getWYSIWYGImage = (paragraph: HTMLParagraphElement) => {
+const getPreviewImage = (paragraph: HTMLParagraphElement) => {
     const nodes = getContentNodes(paragraph);
     if (nodes.length !== 1 || !(nodes[0] instanceof HTMLElement)) {
         return undefined;
@@ -78,15 +78,6 @@ const getIRImage = (paragraph: HTMLParagraphElement) => {
     };
 };
 
-const unwrapWYSIWYGCaptions = (element: HTMLElement) => {
-    element.querySelectorAll("span.vditor-image[data-image-caption]").forEach((wrapper) => {
-        while (wrapper.firstChild) {
-            wrapper.parentNode.insertBefore(wrapper.firstChild, wrapper);
-        }
-        wrapper.remove();
-    });
-};
-
 const resetIRCaptions = (element: HTMLElement) => {
     element.querySelectorAll(".vditor-image[data-image-caption]").forEach((imageNode) => {
         imageNode.classList.remove("vditor-image");
@@ -96,7 +87,7 @@ const resetIRCaptions = (element: HTMLElement) => {
 
 const renderPreviewCaptions = (element: HTMLElement) => {
     element.querySelectorAll("p").forEach((paragraph: HTMLParagraphElement) => {
-        const imageData = getWYSIWYGImage(paragraph);
+        const imageData = getPreviewImage(paragraph);
         const caption = imageData?.image.getAttribute("title")?.trim();
         if (!imageData || !caption) {
             return;
@@ -114,22 +105,6 @@ const renderPreviewCaptions = (element: HTMLElement) => {
     });
 };
 
-const renderWYSIWYGCaptions = (element: HTMLElement) => {
-    element.querySelectorAll("p").forEach((paragraph: HTMLParagraphElement) => {
-        const imageData = getWYSIWYGImage(paragraph);
-        const caption = imageData?.image.getAttribute("title")?.trim();
-        if (!imageData || !caption) {
-            return;
-        }
-
-        const wrapper = document.createElement("span");
-        wrapper.className = "vditor-image";
-        wrapper.setAttribute("data-image-caption", caption);
-        imageData.container.replaceWith(wrapper);
-        wrapper.append(imageData.container);
-    });
-};
-
 const renderIRCaptions = (element: HTMLElement) => {
     element.querySelectorAll("p").forEach((paragraph: HTMLParagraphElement) => {
         const imageData = getIRImage(paragraph);
@@ -143,12 +118,10 @@ const renderIRCaptions = (element: HTMLElement) => {
 
 export const renderImageCaptions = (
     element: HTMLElement,
-    mode: "preview" | "wysiwyg" | "ir",
+    mode: "preview" | "ir",
     enable: boolean,
 ) => {
-    if (mode === "wysiwyg") {
-        unwrapWYSIWYGCaptions(element);
-    } else if (mode === "ir") {
+    if (mode === "ir") {
         resetIRCaptions(element);
     }
     if (!enable) {
@@ -157,8 +130,6 @@ export const renderImageCaptions = (
 
     if (mode === "preview") {
         renderPreviewCaptions(element);
-    } else if (mode === "wysiwyg") {
-        renderWYSIWYGCaptions(element);
     } else {
         renderIRCaptions(element);
     }

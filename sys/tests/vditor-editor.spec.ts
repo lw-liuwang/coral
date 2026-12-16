@@ -120,6 +120,7 @@ interface DispatchProbe extends DispatchWork {
 
 interface ProbeEngine {
   vditor: {
+    currentMode: string;
     lute: {
       SpinVditorIRDOM(html: string): string;
       Md2VditorIRDOM(markdown: string): string;
@@ -173,7 +174,7 @@ declare global {
     displayCaptureFixture: { start(): void; capture(commit?: boolean): DisplayCaptureCheck };
     inputCaptureFixture: { start(): void; capture(commit?: boolean): InputCaptureCheck };
     outlineFixture: {
-      mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
+      mount(options: { markdown: string; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
       resetCalls(): void;
       setMarkdown(markdown: string): void;
@@ -593,13 +594,13 @@ test.beforeAll(async () => {
         let OutlineVditor;
         let outlineCalls = [];
         window.outlineFixture = {
-          async mount({ markdown, mode = 'ir', toc = false, externalToc = false, stripPreviewToc = false }) {
+          async mount({ markdown, toc = false, externalToc = false, stripPreviewToc = false }) {
             outlineEngine?.destroy();
             const moduleUrl = '/static/vditor/index.js';
             const { default: Vditor } = await import(moduleUrl);
             OutlineVditor = Vditor;
             outlineEngine = new Vditor(document.querySelector('#fixture-editor'), {
-              cdn: '/static/vditor', mode, value: markdown, height: 300,
+              cdn: '/static/vditor', mode: 'ir', value: markdown, height: 300,
               cache: { enable: false }, toolbar: [], toolbarConfig: { hide: true }, icon: '',
               preview: { delay: 0, actions: [], hljs: { enable: false },
                 markdown: { toc, autoSpace: false, fixTermTypo: false },
@@ -629,7 +630,7 @@ test.beforeAll(async () => {
           snapshot() {
             const vditor = outlineEngine.vditor;
             const preview = vditor.preview.element.style.display === 'block';
-            const content = preview ? vditor.preview.previewElement : vditor[vditor.currentMode].element;
+            const content = preview ? vditor.preview.previewElement : vditor.ir.element;
             return { value: outlineEngine.getValue(),
               headingIds: Array.from(content.children).filter(item => /^H[1-6]$/.test(item.tagName)).map(item => item.id),
               outlineHtml: vditor.outline.element.lastElementChild.innerHTML,
@@ -639,7 +640,7 @@ test.beforeAll(async () => {
           resetCalls() { outlineCalls = []; },
           setMarkdown(markdown) { outlineEngine.setValue(markdown, true); },
           insertAtBodyEnd(text) {
-            const paragraph = outlineEngine.vditor[outlineEngine.vditor.currentMode].element.querySelector('p');
+            const paragraph = outlineEngine.vditor.ir.element.querySelector('p');
             const range = document.createRange();
             range.selectNodeContents(paragraph);
             range.collapse(false);
@@ -1921,8 +1922,112 @@ test('reference titles round trip Unicode, punctuation, spaces and escapes throu
   }
 });
 
-test('destroy cancels pending input work and does not call a detached editor', async ({ page }) => {
-  await openEditor(page, 'Tail marker\n');
+for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '8', '9']) {
+  test(`delivered ${modifier}+Alt+${digit} preserves adapter IR input at generated Unicode selections with shared history`, async ({ page }) => {
+    await enableDispatchProbe(page);
+    const text = 'Alpha 中文😀 e\u0301 tail';
+    const original = '---\nfixture: shortcut\n---\nOpening paragraph\n\n' + text + '\n';
+    const editor = await openEditor(page, original);
+    for (const point of [
+      { name: 'end', anchor: text.length, focus: text.length },
+      { name: 'forward', anchor: 6, focus: 10 },
+      { name: 'backward', anchor: 10, focus: 6 },
+    ]) {
+      await page.evaluate(markdown => window.mountVditorFixture(markdown, undefined, false, true), original);
+      const state = await editor.evaluate((root, { text, point, modifier, digit }) => {
+        const paragraph = Array.from(root.querySelectorAll('p')).find(node => node.textContent === text)!;
+        (root as HTMLElement).focus();
+        getSelection()!.setBaseAndExtent(paragraph.firstChild!, point.anchor, paragraph.firstChild!, point.focus);
+        const before = window.vditorEditorFixture.capture();
+        const event = new KeyboardEvent('keydown', { key: digit, code: 'Digit' + digit, bubbles: true, cancelable: true,
+          ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: true });
+        root.dispatchEvent(event);
+        return { before, after: window.vditorEditorFixture.capture(),
+          mode: window.vditorProbeEngine.vditor.currentMode, nativeHistory: window.vditorProbeEngine.vditor.options.nativeHistory,
+          markdown: window.vditorEditorFixture.getMarkdown(),
+          delivered: event.target === root, selected: getSelection()!.toString(), focused: document.activeElement === root };
+      }, { text, point, modifier, digit });
+      expect(state.delivered, point.name).toBe(true);
+      expect(state.mode, point.name).toBe('ir');
+      expect(state.nativeHistory, point.name).toBe(false);
+      await expect(editor).toBeVisible();
+      expect(state.before.selection, point.name).toBeDefined();
+      expect(state.after, point.name).toEqual(state.before);
+      expect(state.markdown, point.name).toBe(original);
+      expect(state.focused, point.name).toBe(true);
+      const start = Math.min(point.anchor, point.focus);
+      const end = Math.max(point.anchor, point.focus);
+      expect(state.selected, point.name).toBe(text.slice(start, end));
+      await page.keyboard.insertText('X');
+      const editedText = text.slice(0, start) + 'X' + text.slice(end);
+      await expect.poll(() => value(page), { message: point.name }).toBe(original.replace(text, editedText));
+      await expect(editor.locator('p').filter({ hasText: 'Alpha' })).toHaveText(editedText);
+    }
+  });
+}
+
+test('unsupported raw editor modes reject before mounting and preserve active adapter input', async ({ page }) => {
+  const original = 'Opening paragraph\n\nTail marker 中文😀\n';
+  const editor = await openEditor(page, original);
+  await editor.press('ControlOrMeta+End');
+  const checks = await page.evaluate(async () => {
+    const moduleUrl = '/static/vditor/index.js';
+    const { default: Vditor } = await import(moduleUrl);
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const before = adapter.capture();
+    const cases = [];
+    for (const mode of ['sv', 'wysiwyg', 'unknown']) {
+      const host = document.createElement('div');
+      const retained = document.createElement('strong'); retained.textContent = 'Keep';
+      host.append('External host ', retained);
+      document.body.append(host);
+      const originalHTML = host.outerHTML;
+      const engine = new Vditor(host, { cdn: '/static/vditor', mode, cache: { enable: false }, toolbar: [], icon: '' });
+      try {
+        let error: string | undefined;
+        try { await engine.ready; }
+        catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
+        cases.push({ mode, error, unchanged: host.outerHTML === originalHTML && host.lastElementChild === retained,
+          connected: host.isConnected, editable: host.querySelectorAll('[contenteditable], textarea').length });
+      } finally { engine.destroy(); host.remove(); }
+    }
+    return { cases, before, after: adapter.capture(), markdown: adapter.getMarkdown(),
+      sameRoot: adapter.element === root && root.isConnected, focused: document.activeElement === root };
+  });
+  expect(checks.cases).toEqual(['sv', 'wysiwyg', 'unknown'].map(mode => ({ mode,
+    error: 'Coral supports only IR editing mode', unchanged: true, connected: true, editable: 0 })));
+  expect(checks.before.selection).toBeDefined();
+  expect(checks.after).toEqual(checks.before);
+  expect(checks.markdown).toBe(original);
+  expect(checks.sameRoot).toBe(true);
+  expect(checks.focused).toBe(true);
+  await expect(editor).toBeVisible();
+  await page.keyboard.insertText(' continued');
+  await expect.poll(() => value(page)).toBe(original.replace('Tail marker 中文😀', 'Tail marker 中文😀 continued'));
+  await expect(editor.locator('p').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文😀 continued');
+});
+
+test('IR lifecycle mounts one surface clears empty setValue and cancels pending input on destroy', async ({ page }) => {
+  await enableDispatchProbe(page);
+  const editor = await openEditor(page, 'Tail marker\n');
+  const host = page.locator('#fixture-editor');
+  await expect(host.locator('[contenteditable="true"]')).toHaveCount(1);
+  await expect(host.locator('.vditor-ir [contenteditable="true"]')).toHaveCount(1);
+  await expect(host.locator('.vditor-sv, .vditor-wysiwyg, textarea')).toHaveCount(0);
+  expect(await page.evaluate(() => {
+    const engine = window.vditorProbeEngine.vditor;
+    return { mode: engine.currentMode, source: Object.hasOwn(engine, 'sv'), rich: Object.hasOwn(engine, 'wysiwyg') };
+  })).toEqual({ mode: 'ir', source: false, rich: false });
+  for (let repeat = 0; repeat < 2; repeat++) {
+    await page.evaluate(() => window.vditorEditorFixture.setMarkdown(''));
+    expect(await value(page)).toBe('');
+    await expect(editor).toBeVisible();
+    await expect(host.locator('[contenteditable="true"]')).toHaveCount(1);
+  }
+  await editor.focus();
+  await page.keyboard.insertText('Restored 中文😀');
+  await expect.poll(() => value(page)).toBe('Restored 中文😀');
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.insertText(' pending');
   const lifecycle = await page.evaluate(() => {
@@ -1937,6 +2042,11 @@ test('destroy cancels pending input work and does not call a detached editor', a
   await expect(page.locator('#fixture-editor [contenteditable]')).toHaveCount(0);
   expect(await page.evaluate(() => window.vditorEditorChanges.length)).toBe(lifecycle.changes);
   expect(await page.evaluate(() => window.vditorPendingTimeouts())).toBe(0);
+  await page.evaluate(() => window.mountVditorFixture('Reopened\n'));
+  await expect(editor).toBeVisible();
+  await expect(host.locator('[contenteditable="true"]')).toHaveCount(1);
+  await expect(host.locator('.vditor-sv, .vditor-wysiwyg, textarea')).toHaveCount(0);
+  expect(await value(page)).toBe('Reopened\n');
 });
 
 test('Tab from the final table cell adds an editable row that survives undo and reopening', async ({ page }) => {
@@ -1977,34 +2087,32 @@ test.describe('outline consumers', () => {
     await page.waitForFunction(() => Boolean(window.outlineFixture));
   });
 
-  for (const mode of ['ir', 'wysiwyg'] as const) {
-    for (const heading of ['Repeated', '重复标题', 'Emoji 😀']) {
-      test(`hidden outline omits unused conversion and preserves heading IDs for ${mode} ${heading}`, async ({ page }) => {
-        const markdown = `# ${heading}\n\nBody\n\n# ${heading}\n\nTail\n\n## Final\n`;
-        await page.evaluate(options => window.outlineFixture.mount(options), { markdown, mode });
-        const initial = await page.evaluate(() => window.outlineFixture.snapshot());
-        expect(initial.headingIds).toHaveLength(3);
-        expect(new Set(initial.headingIds).size).toBe(3);
-        expect(initial.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['0', '2', '4']);
-        expect(initial.display).toBe('none');
-        const body = page.locator(`.vditor-${mode} p`).filter({ hasText: /^Body$/ });
-        await body.click();
-        await page.keyboard.press('End');
-        await page.keyboard.insertText('!');
-        await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toContain('Body!');
-        const edited = await page.evaluate(() => window.outlineFixture.snapshot());
-        expect(edited.headingIds).toEqual(initial.headingIds);
-        expect(edited.calls).toEqual([]);
-        expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
-        await page.evaluate(value => window.outlineFixture.setMarkdown(value), 'Intro\n\n' + markdown);
-        const moved = await page.evaluate(() => window.outlineFixture.snapshot());
-        expect(moved.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['1', '3', '5']);
-        expect(new Set(moved.headingIds).size).toBe(3);
-        expect(moved.calls).toEqual([]);
-        expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
-        expect((await page.evaluate(() => window.outlineFixture.snapshot())).headingIds).toEqual(moved.headingIds);
-      });
-    }
+  for (const heading of ['Repeated', '重复标题', 'Emoji 😀']) {
+    test(`hidden outline omits unused conversion and preserves heading IDs for ir ${heading}`, async ({ page }) => {
+      const markdown = `# ${heading}\n\nBody\n\n# ${heading}\n\nTail\n\n## Final\n`;
+      await page.evaluate(options => window.outlineFixture.mount(options), { markdown });
+      const initial = await page.evaluate(() => window.outlineFixture.snapshot());
+      expect(initial.headingIds).toHaveLength(3);
+      expect(new Set(initial.headingIds).size).toBe(3);
+      expect(initial.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['0', '2', '4']);
+      expect(initial.display).toBe('none');
+      const body = page.locator('.vditor-ir p').filter({ hasText: /^Body$/ });
+      await body.click();
+      await page.keyboard.press('End');
+      await page.keyboard.insertText('!');
+      await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toContain('Body!');
+      const edited = await page.evaluate(() => window.outlineFixture.snapshot());
+      expect(edited.headingIds).toEqual(initial.headingIds);
+      expect(edited.calls).toEqual([]);
+      expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+      await page.evaluate(value => window.outlineFixture.setMarkdown(value), 'Intro\n\n' + markdown);
+      const moved = await page.evaluate(() => window.outlineFixture.snapshot());
+      expect(moved.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['1', '3', '5']);
+      expect(new Set(moved.headingIds).size).toBe(3);
+      expect(moved.calls).toEqual([]);
+      expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
+      expect((await page.evaluate(() => window.outlineFixture.snapshot())).headingIds).toEqual(moved.headingIds);
+    });
   }
 
   test('showing a hidden outline rebuilds current headings and keeps navigation', async ({ page }) => {

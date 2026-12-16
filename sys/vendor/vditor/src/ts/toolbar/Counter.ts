@@ -11,12 +11,8 @@ export class Counter {
 
     public render(vditor: IVditor, mdText: string) {
         let length = mdText.endsWith("\n") ? mdText.length - 1 : mdText.length;
-        if (vditor.options.counter.type === "text" && vditor[vditor.currentMode]) {
-            const tempElement = vditor[vditor.currentMode].element.cloneNode(true) as HTMLElement;
-            tempElement.querySelectorAll(".vditor-wysiwyg__preview").forEach((item) => {
-                item.remove();
-            });
-            length = tempElement.textContent.length;
+        if (vditor.options.counter.type === "text" && vditor.ir) {
+            length = vditor.ir.element.textContent.length;
         }
         if (typeof vditor.options.counter.max === "number") {
             if (length > vditor.options.counter.max) {

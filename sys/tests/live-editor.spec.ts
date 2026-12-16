@@ -1,4 +1,5 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
+import { editorContent } from './editor-content.js';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -146,7 +147,6 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
-const editorValue = (page: Page) => page.locator('#editor').inputValue();
 
 test('generated source-equal captures commit changed display and selection and skip repeated empty updates', async ({ page, applicationUrl }) => {
   await probeSourceMemo(page);
@@ -199,16 +199,16 @@ test('generated source-equal captures commit changed display and selection and s
     return window.liveSourceMemo.snapshot();
   });
   await page.keyboard.insertText(' EDIT');
-  await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
+  await expect.poll(() => editorContent(page)).toBe(original + ' EDIT');
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   const restored = await page.evaluate(() => window.liveSourceMemo.snapshot());
   expect(restored.html).toBe(beforeEdit.html);
   expect(restored.selection).toEqual(beforeEdit.selection);
   expect(restored.actualHTML).toBe(beforeEdit.html);
   expect(restored.actualSelection).toEqual(beforeEdit.selection);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original + ' EDIT');
+  await expect.poll(() => editorContent(page)).toBe(original + ' EDIT');
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(original + ' EDIT');
 });
 
@@ -268,14 +268,14 @@ for (const boundary of ['mode', 'save'] as const) {
     const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
     const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
     await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     if (boundary === 'mode') await page.locator('button[data-mode="write"]').click();
     else expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await page.locator('button[data-mode="live"]').click();
     await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail changed 中文😀' })).toHaveText('Tail changed 中文😀');
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
@@ -290,23 +290,23 @@ test('a delayed live callback cannot replace newer source edits after a mode swi
   await editor.press('ControlOrMeta+End');
   await page.keyboard.insertText(' LIVE');
   const live = original + ' LIVE';
-  await expect(page.locator('#editor')).toHaveValue(live);
+  await expect.poll(() => editorContent(page)).toBe(live);
   await page.locator('button[data-mode="write"]').click();
   await editor.press('ControlOrMeta+End');
   await page.keyboard.insertText(' SOURCE');
   const updated = live + ' SOURCE';
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await page.clock.runFor(1000);
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(live);
+  await expect.poll(() => editorContent(page)).toBe(live);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(live);
+  await expect.poll(() => editorContent(page)).toBe(live);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await page.locator('button[data-mode="live"]').click();
   await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀 LIVE SOURCE');
 });
@@ -315,13 +315,13 @@ test('a synthetic hidden visibility boundary immediately flushes live DOM change
   const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
   const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
   await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   const captured = await page.evaluate(resource => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     try {
       document.dispatchEvent(new Event('visibilitychange'));
       return {
-        content: document.querySelector<HTMLInputElement>('#editor')!.value,
+        content: new FormData(document.querySelector('.writing-surface')!.closest('form')!).get('content') as string,
         drafts: Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))
           .map(key => JSON.parse(localStorage.getItem(key)!) as { resource: string; state: string; content: string })
           .filter(record => record.resource === resource && record.state === 'active').map(record => record.content),
@@ -331,10 +331,10 @@ test('a synthetic hidden visibility boundary immediately flushes live DOM change
   expect(captured.content).toBe(updated);
   expect(captured.drafts).toContain(updated);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀');
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
 });
 
@@ -343,16 +343,16 @@ test('beforeunload flushes live DOM changes before later listeners and reload re
   const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
   await page.getByRole('textbox', { name: 'Markdown 正文' }).click();
   await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await page.evaluate(() => window.addEventListener('beforeunload', () => {
-    sessionStorage.setItem('coral:test-beforeunload-source', document.querySelector<HTMLInputElement>('#editor')!.value);
+    sessionStorage.setItem('coral:test-beforeunload-source', new FormData(document.querySelector('.writing-surface')!.closest('form')!).get('content') as string);
   }));
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
   await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
   expect(await page.evaluate(() => sessionStorage.getItem('coral:test-beforeunload-source'))).toBe(updated);
   await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail changed 中文😀' })).toHaveText('Tail changed 中文😀');
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
 });
@@ -367,8 +367,8 @@ function normalizeEditedMarkdown(markdown: string) {
 }
 
 async function expectEditedMarkdown(page: Page, expected: string) {
-  await expect.poll(async () => normalizeEditedMarkdown(await editorValue(page))).toBe(normalizeEditedMarkdown(expected));
-  return editorValue(page);
+  await expect.poll(async () => normalizeEditedMarkdown(await editorContent(page))).toBe(normalizeEditedMarkdown(expected));
+  return editorContent(page);
 }
 
 async function selectRichText(block: Locator, text: string) {
@@ -414,30 +414,30 @@ for (const sample of [
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
     expect(original.endsWith('Tail marker 中文😀')).toBeTruthy();
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await editor.press('ControlOrMeta+End');
     await expect(tailLine(page)).toHaveText('Tail marker 中文😀');
     await editor.press('Backspace');
     const expected = sample.kind === 'plain' ? original.slice(0, -2).replace(/(?<![ \t]) $/gm, '') : original.slice(0, -2);
-    await expect.poll(async () => normalizeEditedMarkdown(await editorValue(page))).toBe(normalizeEditedMarkdown(expected));
-    const updated = await editorValue(page);
+    await expect.poll(async () => normalizeEditedMarkdown(await editorContent(page))).toBe(normalizeEditedMarkdown(expected));
+    const updated = await editorContent(page);
     await expect(tailLine(page)).toHaveText('Tail marker 中文');
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
     await page.locator('button[data-mode="write"]').click();
     await editor.press('ControlOrMeta+End');
     await expect(tailLine(page)).toHaveText('Tail marker 中文');
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await page.locator('button[data-mode="live"]').click();
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
     await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
     await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
     await editor.press('ControlOrMeta+End');
     await expect(tailLine(page)).toHaveText('Tail marker 中文');
@@ -465,21 +465,21 @@ for (const sample of [
     await expect(command).toHaveAttribute('aria-pressed', 'true');
     await command.click();
     const updated = original.slice(0, -sample.source.length) + sample.text;
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await command.click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await command.click();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
     await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
     await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     const bytes = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).body();
     expect(bytes.equals(Buffer.from(updated, 'utf8'))).toBeTruthy();
@@ -494,13 +494,13 @@ for (const width of [1280, 390]) {
     const properties = page.getByRole('button', { name: '编辑文档属性', exact: true });
     await expect(properties).toBeVisible();
     await expect(editor).not.toContainText('custom: keep');
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await selectRichText(liveEditor(page).locator('h1'), '正文标题');
     await page.keyboard.insertText('正文开头正文标题');
     const typed = original.replace('正文标题', '正文开头正文标题');
-    await expect(page.locator('#editor')).toHaveValue(typed);
+    await expect.poll(() => editorContent(page)).toBe(typed);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await properties.click();
     const custom = page.locator('.cm-line').filter({ hasText: 'custom: keep' });
     await expect(custom).toBeVisible();
@@ -549,19 +549,19 @@ test('a partial-line code command renders the complete line and keeps undo and s
   const command = page.getByRole('button', { name: '代码块', exact: true });
   const updated = original.replace('Alpha selected omega', '```\nAlpha selected omega\n```');
   await command.click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await command.click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await command.click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await page.locator('button[data-mode="live"]').click();
   await editor.press('ControlOrMeta+End');
   await expect(liveEditor(page).locator('[data-type="code-block"] pre code').first()).toHaveText('Alpha selected omega\n');
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
 });
 
 test('a longer code fence can be removed after moving the cursor', async ({ page, applicationUrl }) => {
@@ -580,14 +580,14 @@ test('a longer code fence can be removed after moving the cursor', async ({ page
   const command = page.getByRole('button', { name: '代码块', exact: true });
   const updated = original.replace(body, '````\n' + body + '\n````');
   await command.click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await page.locator('.cm-line').filter({ hasText: /^first$/ }).click();
   await command.click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect.poll(() => editorContent(page)).toBe(updated);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
 });
 
@@ -633,7 +633,7 @@ for (const sample of richTableCells) {
     await expectRichTable(false);
     await table.locator('tbody tr td').last().click();
     await expect(table).toBeVisible();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await page.locator('button[data-mode="write"]').click();
     await page.locator('.cm-line').filter({ hasText: line }).click();
     await editor.press('Home');
@@ -641,7 +641,7 @@ for (const sample of richTableCells) {
     expect(await page.evaluate(() => getSelection()?.toString())).toBe(line);
     await page.keyboard.insertText(line.replace(sample.source, sample.updated));
     const updated = original.replace(sample.source, sample.updated);
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     await page.locator('button[data-mode="live"]').click();
     await editor.press('ControlOrMeta+End');
     await expectRichTable(true);
@@ -669,16 +669,16 @@ for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as 
     await expect(liveEditor(page).locator('input[type="checkbox"]')).toHaveCount(2);
     await expect(liveEditor(page).locator('input[type="checkbox"]').nth(0)).not.toBeChecked();
     await expect(liveEditor(page).locator('input[type="checkbox"]').nth(1)).toBeChecked();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
     await page.screenshot({ path: testInfo.outputPath(`live-inline-${width}-${colorScheme}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await liveEditor(page).locator('input[type="checkbox"]').nth(0).check();
     const checked = await expectEditedMarkdown(page, original.replace('- [ ] Pending task', '- [x] Pending task'));
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(checked);
+    await expect.poll(() => editorContent(page)).toBe(checked);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await liveEditor(page).locator('strong').click();
     await expect(editor).toContainText('**Bold 中文🙂**');
@@ -696,7 +696,7 @@ for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as 
     await page.locator('button[data-mode="live"]').click();
     await expect(editor).toBeVisible();
     await expect(page.locator('#preview')).toBeHidden();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     expect(errors).toEqual([]);
   });
 }
@@ -727,7 +727,7 @@ for (const sample of editableBlocks) {
       await expect(block.locator('.html-diagram')).toHaveAttribute('data-html-state', 'rendered');
       await block.frameLocator('iframe').getByRole('button', { name: 'Original button', exact: true }).click();
       await expect(block.frameLocator('iframe').getByRole('button', { name: 'Clicked', exact: true })).toBeVisible();
-      await expect(page.locator('#editor')).toHaveValue(original);
+      await expect.poll(() => editorContent(page)).toBe(original);
       await expect(block.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
       await expect(page.locator('#preview iframe')).toHaveCount(0);
       await page.locator('button[data-mode="preview"]').click();
@@ -753,7 +753,7 @@ for (const sample of editableBlocks) {
     else await expect(block.locator(':scope > pre code').first()).toContainText(sample.rendered);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
   });
 }
 
@@ -789,10 +789,10 @@ for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as 
     await editor.press('ControlOrMeta+End');
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await expect(rows).toHaveCount(2);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
   });
 }
 
@@ -852,7 +852,7 @@ test('table input keeps its layout while an older preview is delayed', async ({ 
     await done;
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(liveEditor(page).locator('th, td').filter({ hasText: 'Current 中文🙂' })).toBeVisible();
-    await expect(page.locator('#editor')).toHaveValue(updated);
+    await expect.poll(() => editorContent(page)).toBe(updated);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
   } finally { release(); }
 });
@@ -868,14 +868,14 @@ test('empty table cells accept input and Tab adds a row with undo and draft reco
   const added = await expectEditedMarkdown(page, original.replace('| 中文🙂 ||', '| 中文🙂 |新值|\n|  |  |'));
   await expect(liveEditor(page).locator('table tr')).toHaveCount(3);
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(typed);
+  await expect.poll(() => editorContent(page)).toBe(typed);
   await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(added);
+  await expect.poll(() => editorContent(page)).toBe(added);
   await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
   await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
-  await expect(page.locator('#editor')).toHaveValue(added);
+  await expect.poll(() => editorContent(page)).toBe(added);
   await expect(liveEditor(page).locator('table tr')).toHaveCount(3);
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(added);
 });
@@ -889,13 +889,13 @@ test('CJK punctuation emphasis and emoji keep the rendered source and table cell
   await expect(paragraph.locator('strong')).toHaveText(['参考答案：', '“重点”']);
   await paragraph.locator('strong').first().click();
   await expect(paragraph).toBeVisible();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await selectRichText(paragraph, '不能');
   await page.keyboard.insertText('可以');
   await expectEditedMarkdown(page, original.replace('不能', '可以'));
   await expect(paragraph).toContainText('可以');
   await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await editor.press('ControlOrMeta+End');
   await expect(paragraph.locator('strong')).toHaveText(['参考答案：', '“重点”']);
   const cell = liveEditor(page).locator('th, td').filter({ hasText: '单元格内容' });
@@ -973,11 +973,11 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
     };
     const initialText = rows.map(row => row.map(cell => cell.text));
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     expect(original).toContain(sourceTable);
     await expectCells(initialText);
     await selectCell(0, targetColumn, atom.text);
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     const replacement = `替换${index}😀`;
     await page.keyboard.insertText(replacement);
     const firstRows = rows.map(row => row.map(cell => cell.source));
@@ -987,13 +987,13 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
     firstText[0][targetColumn] = replacement;
     await expectCells(firstText);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(original);
+    await expect.poll(() => editorContent(page)).toBe(original);
     await expectCells(initialText);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(first);
+    await expect.poll(() => editorContent(page)).toBe(first);
     await expectCells(firstText);
     await selectCell(1, secondColumn, initialText[1][secondColumn]);
-    await expect(page.locator('#editor')).toHaveValue(first);
+    await expect.poll(() => editorContent(page)).toBe(first);
     const secondReplacement = `Second ${index} 中文`;
     await page.keyboard.insertText(secondReplacement);
     const secondRows = firstRows.map(row => [...row]);
@@ -1003,10 +1003,10 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
     secondText[1][secondColumn] = secondReplacement;
     await expectCells(secondText);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(first);
+    await expect.poll(() => editorContent(page)).toBe(first);
     await expectCells(firstText);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(page.locator('#editor')).toHaveValue(second);
+    await expect.poll(() => editorContent(page)).toBe(second);
     await expectCells(secondText);
     if (index % 4 === 0) {
       await selectCell(1, columns - 1, secondText[1][columns - 1]);
@@ -1015,24 +1015,24 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
       const added = await expectEditedMarkdown(page, original.replace(sourceTable, tableSource([...secondRows, emptyRow])));
       await expectCells([...secondText, emptyRow]);
       await page.getByRole('button', { name: '撤销', exact: true }).click();
-      await expect(page.locator('#editor')).toHaveValue(second);
+      await expect.poll(() => editorContent(page)).toBe(second);
       await expectCells(secondText);
       await page.getByRole('button', { name: '重做', exact: true }).click();
-      await expect(page.locator('#editor')).toHaveValue(added);
+      await expect.poll(() => editorContent(page)).toBe(added);
       await expectCells([...secondText, emptyRow]);
       await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
       page.once('dialog', dialog => dialog.accept());
       await page.reload();
       await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
       await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
-      await expect(page.locator('#editor')).toHaveValue(added);
+      await expect.poll(() => editorContent(page)).toBe(added);
       await expectCells([...secondText, emptyRow]);
       expect(await saveAndRead(page, applicationUrl, uri)).toBe(added);
       const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
       expect(await download.body()).toEqual(Buffer.from(added, 'utf8'));
       await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
       await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
-      await expect(page.locator('#editor')).toHaveValue(added);
+      await expect.poll(() => editorContent(page)).toBe(added);
       await expectCells([...secondText, emptyRow]);
     }
     expect(errors).toEqual([]);
@@ -1083,7 +1083,7 @@ test('an older preview cannot replace the current rendered block', async ({ page
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(preview.getByRole('link', { name: 'Current result', exact: true })).toBeVisible();
     await expect(preview).not.toContainText('Old result');
-    await expect(page.locator('#editor')).toHaveValue(current);
+    await expect.poll(() => editorContent(page)).toBe(current);
   } finally { releaseOld(); }
 });
 
@@ -1096,12 +1096,12 @@ test('synthetic composition keeps an unrelated rendered block and its text stabl
   await editor.press('ControlOrMeta+End');
   await editor.dispatchEvent('compositionstart', { data: '' });
   await page.keyboard.insertText('中文输入');
-  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect.poll(() => editorContent(page)).toBe(original);
   await expect(block).toHaveCount(1);
   expect(await node!.evaluate(element => element.isConnected)).toBeTruthy();
   await editor.dispatchEvent('compositionend', { data: '中文输入' });
   await expect(block).toContainText('Stable cell');
-  await expect(page.locator('#editor')).toHaveValue(original + '中文输入');
+  await expect.poll(() => editorContent(page)).toBe(original + '中文输入');
 });
 
 async function openDelayedEditor(page: Page, applicationUrl: string, title: string, content: string) {
@@ -1160,7 +1160,7 @@ for (let seed = 0; seed < 8; seed++) {
       const editor = page.locator('.cm-content');
       await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
       await expect(editor).toBeFocused();
-      await expect(page.locator('#editor')).toHaveValue(early);
+      await expect.poll(() => editorContent(page)).toBe(early);
       if (seed % 4 === 2 || seed % 4 === 3) {
         expect(await page.evaluate(() => getSelection()?.toString())).toBe('marker');
         await page.keyboard.press('Shift+ArrowRight');
@@ -1170,12 +1170,12 @@ for (let seed = 0; seed < 8; seed++) {
       }
       await page.keyboard.type('LATE');
       const continued = early.slice(0, from) + 'LATE' + early.slice(to);
-      await expect(page.locator('#editor')).toHaveValue(continued);
+      await expect.poll(() => editorContent(page)).toBe(continued);
       expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(continued);
       await editor.press('ControlOrMeta+z');
-      await expect(page.locator('#editor')).toHaveValue(early);
+      await expect.poll(() => editorContent(page)).toBe(early);
       await page.getByRole('button', { name: '重做', exact: true }).click();
-      await expect(page.locator('#editor')).toHaveValue(continued);
+      await expect.poll(() => editorContent(page)).toBe(continued);
     } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 }
@@ -1192,7 +1192,7 @@ test('editor handoff keeps focus on the control selected after early input', asy
     delayed.release();
     await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
     await expect(save).toBeFocused();
-    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLY');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
     expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLY');
   } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
@@ -1214,13 +1214,13 @@ test('editor handoff keeps an unchanged zero cursor after focus leaves the fallb
     const editor = page.locator('.cm-content');
     await editor.focus();
     await page.keyboard.type('ZERO');
-    await expect(page.locator('#editor')).toHaveValue('ZERO' + delayed.original);
+    await expect.poll(() => editorContent(page)).toBe('ZERO' + delayed.original);
     await editor.press('ControlOrMeta+z');
-    await expect(page.locator('#editor')).toHaveValue(delayed.original);
+    await expect.poll(() => editorContent(page)).toBe(delayed.original);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.type('LATE');
     const continued = delayed.original + 'LATE';
-    await expect(page.locator('#editor')).toHaveValue(continued);
+    await expect.poll(() => editorContent(page)).toBe(continued);
     expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(continued);
   } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
@@ -1239,9 +1239,9 @@ test('editor handoff keeps early input ahead of an available recovery draft', as
     await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
     await expect(page.locator('.cm-content')).toBeFocused();
     await expect(page.locator('.draft-notice')).toContainText('有未恢复的本地草稿');
-    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLY');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
     await page.keyboard.type('LATE');
-    await expect(page.locator('#editor')).toHaveValue(delayed.original + 'EARLYLATE');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLYLATE');
     expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLYLATE');
   } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
@@ -1273,9 +1273,9 @@ for (const endsBeforeLoad of [false, true]) {
       }
       await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
       await expect(page.locator('.cm-content')).toBeFocused();
-      await expect(page.locator('#editor')).toHaveValue(early);
+      await expect.poll(() => editorContent(page)).toBe(early);
       await page.keyboard.type('LATE');
-      await expect(page.locator('#editor')).toHaveValue(early + 'LATE');
+      await expect.poll(() => editorContent(page)).toBe(early + 'LATE');
       expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(early + 'LATE');
     } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
   });

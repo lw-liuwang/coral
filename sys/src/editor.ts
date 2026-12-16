@@ -1,4 +1,4 @@
-import { EditorState, EditorSelection, Transaction, type ChangeSet } from '@codemirror/state';
+import { EditorState, EditorSelection, Transaction, Text, type ChangeSet } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
@@ -23,7 +23,6 @@ export function mountEditor(preserveSelection = false) {
   const preview = document.querySelector<HTMLElement>('#preview');
   if (!fallbackTextarea || !host || !surface || !preview || !fallbackTextarea.form) return;
   const form = fallbackTextarea.form;
-  let textarea: HTMLTextAreaElement | HTMLInputElement = fallbackTextarea;
   const title = form.querySelector<HTMLInputElement>('[name="title"]');
   const directory = form.querySelector<HTMLInputElement | HTMLSelectElement>('[name="directory"]');
   const version = form.querySelector<HTMLInputElement>('[name="version"]');
@@ -56,18 +55,18 @@ export function mountEditor(preserveSelection = false) {
   let receivingLiveInput = false;
   let sourceTouched = preserveSelection;
   let livePreviewLanguage = language?.value;
-  const snapshot = (): Draft => ({ content: textarea.value, title: title?.value ?? '', directory: directory?.value ?? '', version: version?.value ?? '', updated: Date.now(), language: language?.value, sourceLanguage: sourceLanguage?.value });
+  const snapshot = (): Draft => ({ content: view.state.doc.toString(), title: title?.value ?? '', directory: directory?.value ?? '', version: version?.value ?? '', updated: Date.now(), language: language?.value, sourceLanguage: sourceLanguage?.value });
   const fingerprint = draftFingerprint;
   const defaultLanguage = (field: HTMLInputElement | HTMLSelectElement | null) => field instanceof HTMLSelectElement
     ? Array.from(field.options).find(option => option.defaultSelected)?.value ?? field.options[0]?.value
     : field?.defaultValue;
-  const initial: Draft = { ...snapshot(), content: fallbackTextarea.defaultValue,
+  const initial: Draft = { content: fallbackTextarea.defaultValue, version: version?.value ?? '', updated: Date.now(),
     title: title?.defaultValue ?? '', directory: defaultLanguage(directory) ?? '',
     language: defaultLanguage(language), sourceLanguage: defaultLanguage(sourceLanguage) };
   const baseline = fingerprint(initial);
   let savedBaseline = initial;
-  let characterCount = Array.from(textarea.value).length;
-  const dirty = () => textarea.value !== savedBaseline.content || (title?.value ?? '') !== savedBaseline.title
+  let characterCount = Array.from(fallbackTextarea.value).length;
+  const dirty = () => !view.state.doc.eq(savedDocument) || (title?.value ?? '') !== savedBaseline.title
     || (directory?.value ?? '') !== savedBaseline.directory || (language?.value ?? '') !== (savedBaseline.language ?? '')
     || (sourceLanguage?.value ?? '') !== (savedBaseline.sourceLanguage ?? '');
   let store: DraftStore | undefined;
@@ -166,13 +165,13 @@ export function mountEditor(preserveSelection = false) {
     if (!previewVisible()) return;
     const request = new AbortController();
     controller = request;
-    const source = textarea.value;
+    const sourceDocument = view.state.doc;
     const previewLanguage = language?.value;
     try {
       const response = await fetch('/api/preview', { method: 'POST', signal: request.signal,
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown: source, vault, uri, context_uri: previewContextUri, language: previewLanguage }) });
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown: sourceDocument.toString(), vault, uri, context_uri: previewContextUri, language: previewLanguage }) });
       const data = await response.json();
-      if (request.signal.aborted || textarea.value !== source || language?.value !== previewLanguage) return;
+      if (request.signal.aborted || view.state.doc !== sourceDocument || language?.value !== previewLanguage) return;
       if (response.ok) {
         previewHtml = data.html;
         previewError = undefined;
@@ -342,13 +341,13 @@ export function mountEditor(preserveSelection = false) {
     link: () => wrap('link', '[', '](https://)', '链接文字'), code: () => wrap('code', '```\n', '\n```', '代码'),
     heading: () => prefix('## '), list: () => prefix('- '), task: () => prefix('- [ ] '), quote: () => prefix('> '),
   };
-  const state = EditorState.create({ doc: textarea.value, extensions: [
+  const state = EditorState.create({ doc: fallbackTextarea.value, extensions: [
     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(),
     yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }), liveSnapshotHistory,
     syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(), indentOnInput(),
     highlightSelectionMatches(), EditorView.lineWrapping,
-    EditorView.contentAttributes.of({ 'aria-label': textarea.getAttribute('aria-label') ?? 'Markdown 正文', spellcheck: 'false' }),
+    EditorView.contentAttributes.of({ 'aria-label': fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', spellcheck: 'false' }),
     keymap.of([
       { key: 'Mod-s', run: () => { if (!view.compositionStarted) form.requestSubmit(); return true; } },
       { key: 'Mod-Enter', run: () => { if (!view.compositionStarted) form.requestSubmit(); return true; } },
@@ -359,12 +358,13 @@ export function mountEditor(preserveSelection = false) {
     EditorView.updateListener.of(update => {
       if (update.docChanged) {
         characterCount = changedCharacterCount(characterCount, update.changes, update.startState.doc, update.state.doc);
-        textarea!.value = update.state.doc.toString(); changed();
+        changed();
         if (liveEditor && !receivingLiveInput && surface.dataset.mode === 'live') synchronizeLiveEditor();
       }
       if (update.docChanged || update.selectionSet) updateFormatState();
     }),
   ] });
+  let savedDocument = initial.content === fallbackTextarea.value ? state.doc : Text.of(initial.content.split('\n'));
   const frontmatter = syntaxTree(state).topNode.firstChild;
   const bodyStart = frontmatter?.name === 'Frontmatter' && frontmatter.lastChild?.name === 'DashLine'
     && frontmatter.to < state.doc.length ? frontmatter.to : 0;
@@ -386,13 +386,8 @@ export function mountEditor(preserveSelection = false) {
   documentProperties.setAttribute('aria-label', '编辑文档属性');
   surface.querySelector('.writing-toolbar')!.prepend(documentProperties);
   view.contentDOM.addEventListener('focus', () => { if (!liveEditor) sourceTouched = true; });
-  const submittedContent = document.createElement('input');
-  submittedContent.type = 'hidden';
-  submittedContent.id = 'editor';
-  submittedContent.name = 'content';
-  submittedContent.value = textarea.value;
-  textarea.replaceWith(submittedContent);
-  textarea = submittedContent;
+  fallbackTextarea.remove();
+  form.addEventListener('formdata', event => { event.formData.set('content', view.state.doc.toString()); });
   document.body.classList.add('writing-page');
   title?.addEventListener('input', changed);
   directory?.addEventListener('input', changed);
@@ -570,7 +565,7 @@ export function mountEditor(preserveSelection = false) {
     } catch { status.textContent = '未保存 · 本地草稿不可用'; }
   });
   downloadDraft?.addEventListener('click', () => {
-    const blob = new Blob([textarea.value], { type: 'text/markdown;charset=utf-8' });
+    const blob = new Blob([view.state.doc.toString()], { type: 'text/markdown;charset=utf-8' });
     const downloadUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = downloadUrl;
@@ -599,6 +594,7 @@ export function mountEditor(preserveSelection = false) {
     show(conflictActions, false);
     status.textContent = '正在保存…';
     clearTimeout(draftTimer);
+    const submittedDocument = view.state.doc;
     const submittedSnapshot = snapshot();
     try {
       const payload = new URLSearchParams();
@@ -609,6 +605,7 @@ export function mountEditor(preserveSelection = false) {
       if (!response.ok) throw new Error(data.error ?? '保存失败，请重试');
       saving = false;
       savedBaseline = { ...submittedSnapshot, version: data.version };
+      savedDocument = submittedDocument;
       if (version) version.value = data.version;
       try { store?.markSaved(submittedSnapshot); } catch { /* Preserved snapshots remain recoverable if marking fails. */ }
       if (dirty()) persist();
@@ -642,14 +639,15 @@ export function mountEditor(preserveSelection = false) {
   clearTimeout(previewTimer);
   void render();
   if (focused) view.focus();
-  void mountVditorEditor(liveHost, { markdown: textarea.value, label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
+  void mountVditorEditor(liveHost, { markdown: view.state.doc.toString(), label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
     renderContext: { vault, uri, contextUri: previewContextUri, language: () => language?.value },
     onTransaction: receiveLiveInput, history: { undo: commands.undo, redo: commands.redo } }).then(async editor => {
     while (view.compositionStarted) {
       await new Promise<void>(resolve => view.contentDOM.addEventListener('compositionend', () => setTimeout(resolve, 0), { once: true }));
     }
     liveEditor = editor;
-    if (liveEditor.getMarkdown() !== textarea.value) liveEditor.setMarkdown(textarea.value);
+    const markdown = view.state.doc.toString();
+    if (liveEditor.getMarkdown() !== markdown) liveEditor.setMarkdown(markdown);
     rememberLiveSelection();
     liveButton.disabled = false;
     setMode(sourceTouched && surface.dataset.mode === 'live' ? 'write' : surface.dataset.mode || 'live');

@@ -144,11 +144,13 @@ test('edits made during saving remain a local draft and conflicts retain the old
     let requestStarted: () => void = () => {};
     const started = new Promise<void>(resolve => { requestStarted = resolve; });
     let saves = 0;
+    const submitted: URLSearchParams[] = [];
     await context.route('http://coral.test/**', async route => {
       const request = route.request();
       if (request.url().includes('/api/preview')) { await route.fulfill({ json: { html: 'Preview' } }); return; }
       if (request.method() === 'POST') {
         saves++;
+        submitted.push(new URLSearchParams(request.postData()!));
         if (saves === 1) { requestStarted(); await held; await route.fulfill({ json: { version: 'v2', url: '/document' } }); }
         else await route.fulfill({ status: 409, json: { error: '文档已被修改，请重新打开后再保存' } });
         return;
@@ -161,6 +163,7 @@ test('edits made during saving remain a local draft and conflicts retain the old
     await page.locator('.cm-content').fill('Submitted version');
     await page.getByRole('button', { name: '保存', exact: true }).click();
     await started;
+    assert.deepEqual(submitted[0].getAll('content'), ['Submitted version']);
     await page.locator('.cm-content').fill('---\ntitle: Current draft\n---\nComplete current body');
     release();
     await page.waitForFunction(() => document.querySelector('#save-status')?.textContent === '草稿已存于本机');
@@ -175,6 +178,7 @@ test('edits made during saving remain a local draft and conflicts retain the old
     assert.equal(typeof draft.writer, 'string');
     await page.getByRole('button', { name: '保存', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('#save-status')?.textContent === '保存失败');
+    assert.deepEqual(submitted[1].getAll('content'), [draft.content]);
     assert.equal(await page.locator('#conflict-actions').isVisible(), true);
     assert.equal(await page.locator('[name="version"]').inputValue(), 'v2');
     const downloadEvent = page.waitForEvent('download');

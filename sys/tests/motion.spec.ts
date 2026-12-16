@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test';
+import { editorContent } from './editor-content.js';
 import { motionFormulaCount, motionURI, startMotionFixture } from '../scripts/benchmark-motion.mjs';
 
 interface MotionApplication { url: string; close(): Promise<void> }
@@ -115,7 +116,7 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
     await expect(page.locator('button[data-mode]').first()).toBeEnabled();
     await page.getByRole('button', { name: '分栏', exact: true }).click();
     await expect(page.locator('#preview [data-math-rendered]')).toHaveCount(motionFormulaCount);
-    const content = await page.locator('#editor').inputValue();
+    const content = await editorContent(page);
     await page.evaluate(() => {
       const modes = document.querySelectorAll<HTMLButtonElement>('button[data-mode]');
       for (let index = 0; index < 20; index++) modes[index % modes.length].click();
@@ -129,7 +130,7 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
     await expect(page.locator('body')).not.toHaveClass(/editor-focused/);
     await expect(page.locator('[data-focus-editor]')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'split');
-    expect(await page.locator('#editor').inputValue()).toBe(content);
+    expect(await editorContent(page)).toBe(content);
     await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath('editor-motion.png') });

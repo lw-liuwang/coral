@@ -126,6 +126,23 @@ comparison and contiguous replacement. A successful changed dispatch does
 not establish equality: CodeMirror can normalize CRLF and CR to LF.
 The live-mode guard runs before this shortcut.
 
+The CodeMirror document is the application's current Markdown source.
+After mounting, the application removes the fallback textarea. It does
+not keep a hidden form input with a second current copy. A `formdata`
+listener exports the current document as `content`. This listener does
+not capture live DOM changes. Submit keeps its explicit live capture
+before it builds the request.
+
+Drafts, downloads, previews, and live initialization export strings at
+their boundaries. The update listener does not export a complete string
+to keep a form field current. Live restoration can still export a string.
+Dirty checks compare Text content with the saved document. Equal content
+after undo or replacement is clean even when the Text objects differ.
+A successful save retains the document captured before the request.
+Changes that differ from the saved content or metadata stay dirty.
+Preview responses require the captured document
+object and language to remain current.
+
 History keeps a historical HTML base H, a current display D, and a patch
 F from H to D. A display patch E extends F with `F.compose(E)`.
 A historical update commits that result into H. A nonhistorical capture
@@ -175,7 +192,7 @@ These probes do not count all complete exports in the vendor input path.
 The model does not map normalized source patch coordinates to imported
 Markdown, frontmatter, BOM, or CRLF. The adapter preserves the original
 mapping rule above the model. Complete canonical strings, Markdown diff,
-hidden-input updates, and metadata scans can still cost work proportional
+and metadata scans can still cost work proportional
 to document size. Handled vendor space and delayed callbacks use the
 capture's body. Unsupported documents still use complete fallback there.
 Public Markdown reads and other vendor configurations keep complete export.

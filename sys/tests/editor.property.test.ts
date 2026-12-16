@@ -191,7 +191,7 @@ prefixCases.push({ label: 'prefix/task/empty-checked', command: 'task', source: 
 const editorGroups = ['edits', 'wrapping', 'wrapping bold', 'wrapping italic', 'wrapping link', 'heading', 'list', 'task', 'quote', 'history'] as const;
 for (const group of editorGroups) test(`generated editor ${group}: counts, content and dirty state stay in sync`, { skip: !existsSync(executablePath), timeout: 30000 }, async () => {
   const built = await build({ stdin: {
-    contents: 'export { mountEditor } from "./editor.ts"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands"; export { syntaxTree } from "@codemirror/language";',
+    contents: 'export { mountEditor } from "./editor.ts"; export { Text } from "@codemirror/state"; export { EditorView } from "@codemirror/view"; export { isolateHistory } from "@codemirror/commands"; export { syntaxTree } from "@codemirror/language";',
     resolveDir: fileURLToPath(new URL('../src', import.meta.url)), loader: 'ts',
   }, bundle: true, write: false, format: 'iife', globalName: 'CoralClients', platform: 'browser' });
   const browser = await chromium.launch({ executablePath, headless: true });
@@ -220,6 +220,7 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
         const result = await page.evaluate(({ original, length, propertiesEnd, formattingCases, prefixCases, wrappingCommands, group }) => {
           const clients = (window as unknown as { CoralClients: {
             mountEditor(): void;
+            Text: typeof import('@codemirror/state').Text;
             isolateHistory: typeof import('@codemirror/commands').isolateHistory;
             syntaxTree: typeof import('@codemirror/language').syntaxTree;
             EditorView: { findFromDOM(element: Element): import('@codemirror/view').EditorView };
@@ -227,10 +228,13 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
           clients.mountEditor();
           const view = clients.EditorView.findFromDOM(document.querySelector('.cm-content')!);
           const failures: string[] = [];
+          if (document.querySelector('[name="content"]')) failures.push('mounted content has a second form value');
           if (view.state.selection.main.head !== 0 && view.state.selection.main.head !== propertiesEnd) failures.push('initial cursor inside document properties');
           let expected = original;
           const check = { run(label: string) {
-            if (document.querySelector<HTMLInputElement>('#editor')!.value !== expected) failures.push(label + ': content');
+            if (view.state.doc.toString() !== expected) failures.push(label + ': content');
+            const submitted = new FormData(document.querySelector<HTMLFormElement>('#editor-form')!);
+            if (submitted.getAll('content').length !== 1 || submitted.get('content') !== new URLSearchParams({ content: expected }).get('content')) failures.push(label + ': submitted content');
             const count = `${Array.from(expected).length.toLocaleString()} 字符 · ${expected.split('\n').length} 行`;
             if (document.querySelector('#word-count')!.textContent !== count) failures.push(label + ': count');
             const status = expected === original ? '未修改' : '未保存';
@@ -244,7 +248,12 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
               const to = Math.min(expected.length, from + step % 4);
               const insert = inserts[step % inserts.length];
               expected = expected.slice(0, from) + insert + expected.slice(to);
-              view.dispatch({ changes: { from, to, insert } });
+              const stringify = clients.Text.prototype.toString;
+              let exports = 0;
+              clients.Text.prototype.toString = function() { if (this === view.state.doc) exports++; return stringify.call(this); };
+              try { view.dispatch({ changes: { from, to, insert } }); }
+              finally { clients.Text.prototype.toString = stringify; }
+              if (exports !== 0) failures.push('step ' + step + ': canonical export during input');
               check.run('step ' + step);
             }
             view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original } });

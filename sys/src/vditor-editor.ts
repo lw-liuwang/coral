@@ -83,6 +83,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     toolbarConfig: { hide: true }, icon: '',
     preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
     input: () => emit(),
+    dispatchIRInput: options.onTransaction && options.history ? () => emit() : undefined,
   });
   try { await engine.ready; }
   catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
@@ -143,21 +144,28 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return { selection: context.selection, effect: setLiveDisplay.of(value) };
   }
 
-  function captureInput(): LiveInputCapture {
+  function captureDocumentInput() {
     const update = readDocument();
-    const markdown = importedMarkdown(update ? irDocumentMarkdown(update.state) : engine.getValue());
-    return { markdown, ...captureDocumentDisplay(update) };
+    const normalizedBody = update ? irDocumentMarkdown(update.state) : engine.getValue();
+    const capture: LiveInputCapture = { markdown: importedMarkdown(normalizedBody), ...captureDocumentDisplay(update) };
+    return { normalizedBody, capture };
+  }
+
+  function captureInput(): LiveInputCapture {
+    return captureDocumentInput().capture;
   }
 
   function emit(userEvent = 'input') {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
-    const capture = options.onTransaction ? captureInput() : undefined;
+    const capturedInput = options.onTransaction ? captureDocumentInput() : undefined;
+    const capture = capturedInput?.capture;
     const markdown = capture ? capture.markdown : getMarkdown();
     const changed = markdown !== previous;
     previous = markdown;
     if (capture) options.onTransaction?.(capture, userEvent);
     if (changed) options.onChange?.(markdown, userEvent);
+    return capturedInput?.normalizedBody;
   }
 
   const input = (event: Event) => {

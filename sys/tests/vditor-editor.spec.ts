@@ -92,10 +92,40 @@ interface InputTransactionCheck {
   selection: ReturnType<MountedEditor['capture']>['selection'];
 }
 
+interface DispatchWork {
+  reads: number;
+  ordinary: number;
+  rootReads: number;
+  exports: number;
+  publications: number;
+}
+
+interface DispatchProbe extends DispatchWork {
+  calls: (DispatchWork & { body?: string })[];
+}
+
+interface ProbeEngine {
+  vditor: {
+    options: {
+      dispatchIRInput?: () => string | undefined;
+      input?: (body: string) => void;
+      nativeHistory: boolean;
+      counter: { enable: boolean };
+      cache: { enable: boolean };
+    };
+    devtools?: object;
+  };
+}
+
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
-    mountVditorFixture(markdown: string, renderContext?: boolean, inputTransactions?: boolean): Promise<void>;
+    mountVditorFixture(markdown: string, renderContext?: boolean | { language: () => string | undefined }, inputTransactions?: boolean, sharedHistory?: boolean): Promise<void>;
+    vditorProbeEngine: ProbeEngine;
+    dispatchVendorInput(): string;
+    vendorDispatchProbe: { start(): void; snapshot(): DispatchProbe; stop(): DispatchProbe };
+    vditorSharedHistoryCalls: { undo: number; redo: number };
+    vditorTransactionAction?: () => void;
     vditorEditorChanges: string[];
     vditorInputTransactions: InputTransactionCheck[];
     vditorPolicyViolations: string[];
@@ -144,6 +174,7 @@ test.beforeAll(async () => {
         import { installVditorCompatibility } from './src/vditor-compat.ts';
         import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
         import { IRDocument, irDocumentMarkdown } from './src/vditor-document.ts';
+        import { dispatchIRInput } from './vendor/vditor/src/ts/markdown/getMarkdown.ts';
         import { EditorState, Text, Transaction } from '@codemirror/state';
         import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, setLiveDisplay } from './src/editor-history.ts';
         let irDocument;
@@ -358,10 +389,64 @@ test.beforeAll(async () => {
             return { html, projected, textBlocks, composed, expected, actual, fullExports, unchanged };
           });
         };
-        window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false) => {
+        let stopDispatchProbe;
+        window.vendorDispatchProbe = {
+          start() {
+            stopDispatchProbe?.();
+            const engine = window.vditorProbeEngine;
+            const root = engine.vditor.ir.element;
+            const options = engine.vditor.options;
+            const read = IRDocument.prototype.read;
+            const input = options.input;
+            const hook = options.dispatchIRInput;
+            const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md;
+            const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+            const work = { reads: 0, ordinary: 0, rootReads: 0, exports: 0 };
+            const initialPublications = window.vditorInputTransactions.length;
+            const calls = [];
+            const snapshot = () => ({ ...work, publications: window.vditorInputTransactions.length - initialPublications });
+            IRDocument.prototype.read = function() { work.reads++; return read.call(this); };
+            Object.defineProperty(Element.prototype, 'innerHTML', { ...innerHTML, get() {
+              if (this === root) work.rootReads++;
+              return innerHTML.get.call(this);
+            } });
+            const wrappedInput = input && (body => { work.ordinary++; return input(body); });
+            const wrappedHook = hook && (() => {
+              const before = snapshot();
+              const body = hook();
+              const after = snapshot();
+              calls.push({ body, ...Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]])) });
+              return body;
+            });
+            const wrappedExport = html => { work.exports++; return exportMarkdown.call(engine.vditor.lute, html); };
+            options.input = wrappedInput;
+            options.dispatchIRInput = wrappedHook;
+            engine.vditor.lute.VditorIRDOM2Md = wrappedExport;
+            window.vendorDispatchProbe.snapshot = () => ({ ...snapshot(), calls: calls.map(call => ({ ...call })) });
+            stopDispatchProbe = () => {
+              IRDocument.prototype.read = read;
+              Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
+              if (options.input === wrappedInput) options.input = input;
+              if (options.dispatchIRInput === wrappedHook) options.dispatchIRInput = hook;
+              if (engine.vditor.lute.VditorIRDOM2Md === wrappedExport) engine.vditor.lute.VditorIRDOM2Md = exportMarkdown;
+              stopDispatchProbe = undefined;
+            };
+          },
+          snapshot() { throw new Error('Vendor dispatch probe has not started'); },
+          stop() {
+            const result = window.vendorDispatchProbe.snapshot();
+            stopDispatchProbe?.();
+            return result;
+          }
+        };
+        window.dispatchVendorInput = () => dispatchIRInput(window.vditorProbeEngine.vditor);
+        window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false, sharedHistory = false) => {
+          stopDispatchProbe?.();
           window.vditorEditorFixture?.destroy();
           window.vditorEditorChanges = [];
           window.vditorInputTransactions = [];
+          window.vditorSharedHistoryCalls = { undo: 0, redo: 0 };
+          window.vditorTransactionAction = undefined;
           let transactionState = EditorState.create({ extensions: liveSnapshotHistory });
           window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
             markdown, onChange: value => window.vditorEditorChanges.push(value),
@@ -371,8 +456,12 @@ test.beforeAll(async () => {
               const snapshot = transactionState.field(liveSnapshot);
               window.vditorInputTransactions.push({ markdown: captured.markdown, userEvent,
                 html: snapshot.html, selection: snapshot.selection });
+              window.vditorTransactionAction?.();
             } : undefined,
-            renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
+            history: sharedHistory ? { undo() { window.vditorSharedHistoryCalls.undo++; },
+              redo() { window.vditorSharedHistoryCalls.redo++; } } : undefined,
+            renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md',
+              ...(typeof renderContext === 'object' ? renderContext : {}) } : undefined,
           });
         };
 
@@ -595,6 +684,14 @@ async function openEditor(page: Page, markdown: string) {
   await expect(editor).toBeVisible();
   await editor.focus();
   return editor;
+}
+
+async function enableDispatchProbe(page: Page) {
+  await page.route('**/static/vditor/index.js', route => route.fulfill({ contentType: 'text/javascript', body:
+    `import Vditor from '/static/vditor/index.js?dispatch-probe-original';
+     export default class extends Vditor {
+       constructor(...args) { super(...args); window.vditorProbeEngine = this; }
+     }` }));
 }
 
 const value = (page: Page) => page.evaluate(() => window.vditorEditorFixture.getMarkdown());
@@ -2802,15 +2899,27 @@ test('transaction callbacks retain source-equal display and selection while stri
 });
 
 test('transaction capture follows real first middle and last typing with public Markdown callbacks', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   const original = 'First\n\n## Heading\n\nMiddle **bold** text\n\nLast 中文😀\n';
   const editor = await openEditor(page, original);
-  await page.evaluate(markdown => window.mountVditorFixture(markdown, false, true), original);
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, false, true, true), original);
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   let expected = original;
   for (const [index, text] of ['First', 'Middle **bold** text', 'Last 中文😀'].entries()) {
     await editor.locator('p').nth(index).click();
     await page.keyboard.press('End');
+    await page.evaluate(() => window.vendorDispatchProbe.start());
     await page.keyboard.type('x');
     expected = expected.replace(text, text + 'x');
+    await expect.poll(() => page.evaluate(() => window.vditorInputTransactions.at(-1)?.markdown)).toBe(expected);
+    await page.clock.runFor(1000);
+    const work = await page.evaluate(() => window.vendorDispatchProbe.stop());
+    expect(work).toMatchObject({ exports: 0, ordinary: 0 });
+    expect(work.calls.length).toBeGreaterThan(0);
+    for (const call of work.calls) {
+      expect(call).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
+    }
     await settleChanges(page, expected);
     const captured = await page.evaluate(() => {
       const last = window.vditorInputTransactions.at(-1)!;
@@ -2819,5 +2928,317 @@ test('transaction capture follows real first middle and last typing with public 
         matchesSelection: JSON.stringify(last.selection) === JSON.stringify(current.selection) };
     });
     expect(captured).toEqual({ markdown: expected, matchesDisplay: true, matchesSelection: true });
+  }
+});
+
+test('vendor dispatch distinguishes handled empty input, decline, failure and legacy consumer gates', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'A\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorFixture('A\n', false, true, true);
+    const engine = window.vditorProbeEngine.vditor;
+    const options = engine.options;
+    const root = window.vditorEditorFixture.element;
+    const saved = { hook: options.dispatchIRInput, input: options.input, nativeHistory: options.nativeHistory,
+      counter: options.counter.enable, cache: options.cache.enable, devtools: engine.devtools };
+    const ordinary: string[] = [];
+    let hookCalls = 0;
+    let declineCleanups = 0;
+    let cleanAtHook = false;
+    const run = () => {
+      window.vendorDispatchProbe.start();
+      let body: string | undefined;
+      let error: string | undefined;
+      try { body = window.dispatchVendorInput(); }
+      catch (failure) { error = (failure as Error).message; }
+      return { body, error, ...window.vendorDispatchProbe.stop() };
+    };
+    try {
+      options.input = body => { ordinary.push(body); };
+      const paragraph = root.querySelector('p')!;
+      paragraph.style.setProperty('--dispatch-probe', '1');
+      paragraph.style.removeProperty('--dispatch-probe');
+      options.dispatchIRInput = () => { hookCalls++; cleanAtHook = !root.querySelector('[style=""]'); return ''; };
+      const empty = run();
+      paragraph.style.setProperty('--decline-probe', '1');
+      paragraph.style.removeProperty('--decline-probe');
+      options.dispatchIRInput = () => { hookCalls++; return undefined; };
+      const querySelectorAll = root.querySelectorAll;
+      root.querySelectorAll = ((selector: string) => {
+        if (selector === '[style=""]') declineCleanups++;
+        return querySelectorAll.call(root, selector);
+      }) as typeof root.querySelectorAll;
+      let declined: ReturnType<typeof run>;
+      try { declined = run(); }
+      finally { root.querySelectorAll = querySelectorAll; }
+      const styleAfterDecline = paragraph.getAttribute('style');
+      const declinedExpected = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
+      options.dispatchIRInput = undefined;
+      const absent = run();
+      options.dispatchIRInput = () => { hookCalls++; throw new Error('dispatch failure'); };
+      const failed = run();
+      options.dispatchIRInput = () => { hookCalls++; return 'WRONG'; };
+      const gates = [];
+      for (const gate of ['nativeHistory', 'counter', 'cache', 'devtools'] as const) {
+        if (gate === 'nativeHistory') options.nativeHistory = true;
+        else if (gate === 'devtools') engine.devtools = {};
+        else options[gate].enable = true;
+        gates.push({ gate, ...run() });
+        options.nativeHistory = false;
+        options.counter.enable = false;
+        options.cache.enable = false;
+        engine.devtools = undefined;
+      }
+      return { empty, declined, declinedExpected, declineCleanups, styleAfterDecline, absent, failed, gates, ordinary, hookCalls, cleanAtHook };
+    } finally {
+      options.dispatchIRInput = saved.hook;
+      options.input = saved.input;
+      options.nativeHistory = saved.nativeHistory;
+      options.counter.enable = saved.counter;
+      options.cache.enable = saved.cache;
+      engine.devtools = saved.devtools;
+    }
+  });
+  expect(checks.empty).toMatchObject({ body: '', ordinary: 0, rootReads: 0, exports: 0 });
+  expect(checks.cleanAtHook).toBe(true);
+  expect(checks.declineCleanups).toBe(1);
+  expect(checks.styleAfterDecline).toBeNull();
+  expect(checks.declined).toMatchObject({ body: checks.declinedExpected, ordinary: 1, rootReads: 1, exports: 1 });
+  for (const result of [checks.absent, ...checks.gates]) {
+    expect(result).toMatchObject({ body: 'A\n', ordinary: 1, rootReads: 1, exports: 1 });
+  }
+  expect(checks.failed).toMatchObject({ error: 'dispatch failure', ordinary: 0, rootReads: 0, exports: 0 });
+  expect(checks.hookCalls).toBe(3);
+  expect(checks.ordinary).toEqual([checks.declinedExpected, ...Array(5).fill('A\n')]);
+});
+
+test('vendor dispatch keeps normalized bodies separate from exact original source and reentrant edits', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    const examples = [
+      { original: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nA\r\n', body: 'A\n',
+        edited: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nChanged\r\n' },
+      { original: '---\ntitle: Note\n---\n\nA\r\n\r\nB\r\n', body: 'A\n\nB\n',
+        edited: '---\ntitle: Note\n---\n\nChanged\n' },
+      { original: '', body: '\n', edited: 'Changed' },
+    ];
+    const results = [];
+    for (const example of examples) {
+      await window.mountVditorFixture(example.original, false, true, true);
+      const adapter = window.vditorEditorFixture;
+      const originalHTML = adapter.element.innerHTML;
+      window.vendorDispatchProbe.start();
+      const unchanged = window.dispatchVendorInput();
+      const originalSource = window.vditorInputTransactions.at(-1)!.markdown;
+      adapter.element.innerHTML = '<p>Changed</p>';
+      const edited = window.dispatchVendorInput();
+      const editedSource = window.vditorInputTransactions.at(-1)!.markdown;
+      adapter.element.innerHTML = originalHTML;
+      const restored = window.dispatchVendorInput();
+      const restoredSource = window.vditorInputTransactions.at(-1)!.markdown;
+      const work = window.vendorDispatchProbe.stop();
+      results.push({ example, unchanged, originalSource, edited, editedSource, restored, restoredSource, work });
+    }
+    await window.mountVditorFixture('Captured\n', false, true, true);
+    window.vditorTransactionAction = () => {
+      window.vditorTransactionAction = undefined;
+      window.vditorEditorFixture.setMarkdown('Replacement\n');
+    };
+    const reentrantBody = window.dispatchVendorInput();
+    return { results, reentrantBody, reentrantSource: window.vditorInputTransactions.at(-1)!.markdown,
+      afterReentrant: window.vditorEditorFixture.getMarkdown() };
+  });
+  for (const result of checks.results) {
+    expect(result.unchanged).toBe(result.example.body);
+    expect(result.originalSource).toBe(result.example.original);
+    expect(result.edited).toBe('Changed\n');
+    expect(result.editedSource).toBe(result.example.edited);
+    expect(result.restored).toBe(result.example.body);
+    expect(result.restoredSource).toBe(result.example.original);
+    expect(result.work.calls).toHaveLength(3);
+    for (const call of result.work.calls) {
+      expect(call).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
+    }
+  }
+  expect(checks).toMatchObject({ reentrantBody: 'Captured\n', reentrantSource: 'Captured\n', afterReentrant: 'Replacement\n' });
+});
+
+test('vendor dispatch cleans empty styles before real rendering and retains complete fallback', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    let armed = false;
+    let renders = 0;
+    let dirtyRenders = 0;
+    await window.mountVditorFixture('Inline $x$.\n\nA\n', { language() {
+      if (armed) {
+        renders++;
+        const root = window.vditorEditorFixture.element;
+        if (root.querySelector('[style=""]')) {
+          dirtyRenders++;
+          root.querySelector('p:last-child')!.textContent = 'WRONG';
+        }
+      }
+      return 'en';
+    } }, true, true);
+    const root = window.vditorEditorFixture.element;
+    const paragraph = root.querySelector<HTMLElement>('p:last-child')!;
+    paragraph.style.setProperty('--dispatch-probe', '1');
+    paragraph.style.removeProperty('--dispatch-probe');
+    const emptyStyleBefore = paragraph.getAttribute('style');
+    armed = true;
+    const rendered = window.dispatchVendorInput();
+    const renderedSource = window.vditorInputTransactions.at(-1)!.markdown;
+    const emptyStyleAfter = paragraph.getAttribute('style');
+    await window.mountVditorFixture('Plain\n', false, true, true);
+    const adapter = window.vditorEditorFixture;
+    const plain = adapter.element.querySelector('p')!;
+    window.vendorDispatchProbe.start();
+    const first = window.dispatchVendorInput();
+    plain.setAttribute('data-unknown', 'probe');
+    const unsupportedAttribute = window.dispatchVendorInput();
+    const unsupportedHTML = window.vditorInputTransactions.at(-1)!.html;
+    plain.removeAttribute('data-unknown');
+    const recovered = window.dispatchVendorInput();
+    const quote = document.createElement('blockquote');
+    quote.innerHTML = '<p>Quoted</p>';
+    adapter.element.append(quote);
+    const quoted = window.dispatchVendorInput();
+    quote.remove();
+    const unquoted = window.dispatchVendorInput();
+    (plain.firstChild as Text).appendData('x');
+    const resumed = window.dispatchVendorInput();
+    const work = window.vendorDispatchProbe.stop();
+    return { rendered, renderedSource, renders, dirtyRenders, emptyStyleBefore, emptyStyleAfter,
+      first, unsupportedAttribute, unsupportedHTML, recovered, quoted, unquoted, resumed, work };
+  });
+  expect(checks).toMatchObject({ rendered: 'Inline $x$.\n\nA\n', renderedSource: 'Inline $x$.\n\nA\n',
+    dirtyRenders: 0, emptyStyleBefore: '', emptyStyleAfter: null, first: 'Plain\n', unsupportedAttribute: 'Plain\n',
+    recovered: 'Plain\n', quoted: 'Plain\n\n> Quoted\n', unquoted: 'Plain\n', resumed: 'Plainx\n' });
+  expect(checks.renders).toBeGreaterThan(0);
+  expect(checks.unsupportedHTML).toContain('data-unknown="probe"');
+  expect(checks.work.calls).toHaveLength(6);
+  for (const index of [0, 2, 4, 5]) {
+    expect(checks.work.calls[index]).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
+  }
+  for (const index of [1, 3]) {
+    expect(checks.work.calls[index]).toMatchObject({ reads: 1, publications: 1, ordinary: 0 });
+    expect(checks.work.calls[index].exports).toBeGreaterThan(0);
+  }
+});
+
+test('real leading and trailing spaces use one shared capture per vendor dispatch', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const original = 'First\n\nLast\n';
+  const editor = await openEditor(page, original);
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, false, true, true), original);
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  for (const edge of ['start', 'end'] as const) {
+    const before = await editor.evaluate(root => root.innerHTML);
+    await editor.locator('p').first().evaluate((paragraph, edge) => {
+      paragraph.closest<HTMLElement>('[contenteditable="true"]')!.focus();
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      range.collapse(edge === 'start');
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    }, edge);
+    await page.evaluate(() => window.vendorDispatchProbe.start());
+    await page.keyboard.insertText(' ');
+    const result = await page.evaluate(() => ({ work: window.vendorDispatchProbe.stop(),
+      changes: window.vditorEditorChanges, transaction: window.vditorInputTransactions.at(-1)!,
+      html: window.vditorEditorFixture.element.innerHTML }));
+    expect(result.html).not.toBe(before);
+    expect(result.work).toMatchObject({ exports: 0, ordinary: 0, rootReads: 0 });
+    expect(result.work.calls).toHaveLength(1);
+    expect(result.work.calls[0]).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
+    const expected = edge === 'start' ? original : 'First \n\nLast\n';
+    expect(result.transaction.markdown).toBe(expected);
+    expect(result.changes).toEqual(edge === 'start' ? [] : [expected]);
+  }
+});
+
+test('input-disabled resets stay lazy and destroying shared input clears the vendor hook', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const editor = await openEditor(page, 'Host\n');
+  const nativeOnly = await page.evaluate(async () => {
+    await window.mountVditorFixture('Native\n');
+    const native = typeof window.vditorProbeEngine.vditor.options.dispatchIRInput;
+    await window.mountVditorFixture('No transactions\n', false, false, true);
+    return { native, withoutTransactions: typeof window.vditorProbeEngine.vditor.options.dispatchIRInput };
+  });
+  expect(nativeOnly).toEqual({ native: 'undefined', withoutTransactions: 'undefined' });
+  await page.evaluate(() => window.mountVditorFixture('Shared\n', false, true, true));
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await page.evaluate(() => {
+    window.vendorDispatchProbe.start();
+    window.vditorEditorFixture.setMarkdown('Reset\n');
+  });
+  await page.clock.runFor(1000);
+  const reset = await page.evaluate(() => window.vendorDispatchProbe.stop());
+  expect(reset).toMatchObject({ reads: 0, publications: 0, ordinary: 0, calls: [] });
+  await page.evaluate(() => window.vendorDispatchProbe.start());
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' pending');
+  const destroyed = await page.evaluate(() => {
+    const publications = window.vditorInputTransactions.length;
+    window.vditorEditorFixture.destroy();
+    return { publications, hook: typeof window.vditorProbeEngine.vditor.options.dispatchIRInput,
+      remaining: window.vditorPendingTimeouts() };
+  });
+  await page.clock.runFor(1000);
+  const after = await page.evaluate(() => ({ publications: window.vditorInputTransactions.length,
+    work: window.vendorDispatchProbe.stop(), history: window.vditorSharedHistoryCalls }));
+  expect(destroyed).toMatchObject({ hook: 'undefined', remaining: 0 });
+  expect(after.publications).toBe(destroyed.publications);
+  expect(after.work.calls).toEqual([]);
+  expect(after.history).toEqual({ undo: 0, redo: 0 });
+  await expect(editor).toHaveCount(0);
+});
+
+test('legacy space input keeps its callback reference across synchronous style cleanup', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const editor = await openEditor(page, 'First\n');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  for (const edge of ['start', 'end'] as const) {
+    await page.evaluate(() => window.mountVditorFixture('First\n'));
+    await editor.locator('p').evaluate((paragraph, edge) => {
+      const options = window.vditorProbeEngine.vditor.options;
+      const counts = { old: 0, replacement: 0, cleanup: 0 };
+      const probeWindow = window as typeof window & { legacySpaceCalls: typeof counts };
+      probeWindow.legacySpaceCalls = counts;
+      options.input = () => { counts.old++; };
+      if (!customElements.get('dispatch-style-probe')) {
+        customElements.define('dispatch-style-probe', class extends HTMLElement {
+          static observedAttributes = ['style'];
+          attributeChangedCallback(_name: string, _before: string | null, after: string | null) {
+            if (after !== null) return;
+            const current = (window as typeof probeWindow).legacySpaceCalls;
+            current.cleanup++;
+            window.vditorProbeEngine.vditor.options.input = () => { current.replacement++; };
+          }
+        });
+      }
+      const probe = document.createElement('dispatch-style-probe');
+      probe.style.setProperty('--dispatch-probe', '1');
+      probe.style.removeProperty('--dispatch-probe');
+      paragraph.append(probe);
+      paragraph.closest<HTMLElement>('[contenteditable="true"]')!.focus();
+      const range = document.createRange();
+      range.setStart(paragraph.firstChild!, edge === 'start' ? 0 : paragraph.firstChild!.textContent!.length);
+      range.collapse(true);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    }, edge);
+    await page.keyboard.insertText(' ');
+    const counts = await page.evaluate(() => (window as typeof window & {
+      legacySpaceCalls: { old: number; replacement: number; cleanup: number };
+    }).legacySpaceCalls);
+    expect(counts).toEqual({ old: 1, replacement: 0, cleanup: 1 });
   }
 });

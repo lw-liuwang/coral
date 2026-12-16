@@ -1,5 +1,5 @@
 import {Constants} from "../constants";
-import {getMarkdown} from "../markdown/getMarkdown";
+import {dispatchIRInput, getMarkdown} from "../markdown/getMarkdown";
 import {renderImageCaptions} from "../markdown/imageCaptionRender";
 import {removeCurrentToolbar} from "../toolbar/setToolbar";
 import {accessLocalStorage} from "../util/compatibility";
@@ -52,10 +52,7 @@ export const processAfterRender = (vditor: IVditor, options = {
         if (vditor.ir.composingLock) {
             return;
         }
-        const text = getMarkdown(vditor);
-        if (typeof vditor.options.input === "function" && options.enableInput) {
-            vditor.options.input(text);
-        }
+        const text = options.enableInput ? dispatchIRInput(vditor) : getMarkdown(vditor);
 
         if (vditor.options.counter.enable) {
             vditor.counter.render(vditor, text);

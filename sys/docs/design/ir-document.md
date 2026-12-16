@@ -77,6 +77,20 @@ The public `onChange` callback still fires only for changed Markdown.
 Callers without `onTransaction` keep complete input export and do not start
 a model through input notifications.
 
+With shared history and `onTransaction`, the adapter also installs the
+internal vendor `dispatchIRInput()` hook. It renders, captures, and publishes
+once, then returns the captured normalized body. It does not derive that
+body from the wrapped imported Markdown or read again after a callback.
+The vendor does not call the ordinary input callback for a handled hook.
+Each later DOM or timer callback remains a separate capture.
+
+The vendor clears empty descendant style attributes before the hook runs,
+as it did before the ordinary callback. A declined hook uses the same
+cleanup pass and complete conversion. The adapter declines before capture
+while uninitialized, destroyed, restoring, or composing. Native history,
+counter, cache, and DevTools configurations keep the ordinary complete
+path. Input-disabled work also keeps that path. Destroy removes the hook.
+
 History keeps a historical HTML base H, a current display D, and a patch
 F from H to D. A display patch E extends F with `F.compose(E)`.
 A historical update commits that result into H. A nonhistorical capture
@@ -124,9 +138,10 @@ The model does not map normalized source patch coordinates to imported
 Markdown, frontmatter, BOM, or CRLF. The adapter preserves the original
 mapping rule above the model. Complete canonical strings, Markdown diff,
 hidden-input updates, and metadata scans can still cost work proportional
-to document size. Vendor space-input branches and delayed input processing
-still export the complete document before the adapter callback. Public
-Markdown reads also use complete export. Complete HTML capture, conversion,
+to document size. Handled vendor space and delayed callbacks use the
+capture's body. Unsupported documents still use complete fallback there.
+Public Markdown reads and other vendor configurations keep complete export.
+Complete HTML capture, conversion,
 and diff remain at replacement and compatibility boundaries.
 CodeMirror Text operations can still copy long strings internally.
 The finite checks do not prove arbitrary DOM,

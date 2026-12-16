@@ -17,7 +17,7 @@ The host must load the CSS before it shows the editor.
 
 Use `await editor.ready` to wait for the language file and Lute.
 The promise rejects if a required library does not load.
-`destroy()` stops the stored editor timers and removes the input callback.
+`destroy()` stops the stored editor timers and removes the input callbacks.
 
 `captureIRSnapshot()` returns IR HTML and optional selection endpoints.
 Each endpoint uses a child-node path and a node offset.
@@ -31,6 +31,19 @@ The host must keep the snapshot with the matching Markdown state.
 Set `nativeHistory: false` when the host owns undo and redo.
 The default is `true`.
 Native history ignores selection changes that leave Markdown unchanged.
+
+The internal `dispatchIRInput()` option can capture and publish IR input.
+It returns the normalized body for that notification.
+A string, including an empty string, replaces the ordinary input callback.
+`undefined` keeps the complete export and ordinary callback.
+The hook must decline before it captures or publishes input.
+The editor clears empty descendant style attributes before the hook runs.
+The hook runs only with native history, counter, cache, and DevTools disabled.
+Input-disabled work and public getters keep the complete export.
+Coral installs the hook only with a transaction callback and shared history.
+Its body has LF line endings and has no retained BOM or frontmatter prefix.
+The adapter keeps that body separate from the exact imported Markdown.
+Each DOM input and delayed callback still captures its current state.
 
 The fork uses local library URLs under `/static/vditor`.
 It has no default toolbar, icon request, browser cache, or media embed.

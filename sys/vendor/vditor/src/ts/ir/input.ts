@@ -13,6 +13,76 @@ import {renderToc} from "../util/toc";
 import {processAfterRender} from "./process";
 import {dispatchIRInput, getMarkdown} from "../markdown/getMarkdown";
 
+const plainParagraph = (element: Element) => {
+    if (element.namespaceURI !== "http://www.w3.org/1999/xhtml" || element.tagName !== "P" ||
+        element.attributes.length !== 1 || element.attributes[0].namespaceURI !== null ||
+        element.getAttribute("data-block") !== "0") {
+        return;
+    }
+    let text = "";
+    let caret = -1;
+    for (const child of Array.from(element.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+            text += child.textContent;
+        } else if (child instanceof HTMLElement && child.tagName === "WBR" &&
+            child.attributes.length === 0 && child.childNodes.length === 0 && caret === -1) {
+            caret = text.length;
+        } else {
+            return;
+        }
+    }
+    return {text, caret};
+};
+
+const spinPlainParagraph = (vditor: IVditor, element: HTMLElement, range: Range, event?: InputEvent) => {
+    if (!event || event.isComposing ||
+        !["insertText", "deleteContentBackward", "deleteContentForward"].includes(event.inputType) ||
+        element.parentNode !== vditor.ir.element || !range.collapsed ||
+        range.startContainer !== element && range.startContainer.parentNode !== element) {
+        return;
+    }
+    const before = plainParagraph(element);
+    if (!before || before.caret !== -1 || before.text.includes("[")) {
+        return;
+    }
+    const clone = element.cloneNode(true) as HTMLElement;
+    const markerRange = document.createRange();
+    const container = range.startContainer === element ? clone :
+        clone.childNodes[Array.prototype.indexOf.call(element.childNodes, range.startContainer)];
+    markerRange.setStart(container, range.startOffset);
+    markerRange.collapse(true);
+    markerRange.insertNode(document.createElement("wbr"));
+    const marked = plainParagraph(clone);
+    const html = clone.outerHTML;
+    log("SpinVditorIRDOM", html, "argument", vditor.options.debugger);
+    const spun = vditor.lute.SpinVditorIRDOM(html);
+    log("SpinVditorIRDOM", spun, "result", vditor.options.debugger);
+    const template = document.createElement("template");
+    template.innerHTML = spun;
+    if (template.content.childNodes.length !== 1 || !(template.content.firstChild instanceof HTMLElement)) {
+        return;
+    }
+    const paragraph = template.content.firstChild;
+    const after = plainParagraph(paragraph);
+    if (!after || after.text !== before.text || after.caret !== marked!.caret) {
+        return;
+    }
+    return paragraph;
+};
+
+const finishInput = (vditor: IVditor, range: Range, caretRoot = vditor.ir.element) => {
+    setRangeByWbr(caretRoot, range);
+    vditor.ir.element.querySelectorAll(".vditor-ir__preview[data-render='2']").forEach((item: HTMLElement) => {
+        processCodeRender(item, vditor);
+    });
+    renderToc(vditor);
+    processAfterRender(vditor, {
+        enableAddUndoStack: true,
+        enableHint: true,
+        enableInput: true,
+    });
+};
+
 export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?: InputEvent) => {
     let blockElement = hasClosestBlock(range.startContainer);
     // 前后可以输入空格
@@ -92,6 +162,13 @@ export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?
     if (!blockElement) {
         // 使用顶级块元素，应使用 innerHTML
         blockElement = vditor.ir.element;
+    }
+
+    const paragraph = spinPlainParagraph(vditor, blockElement, range, event);
+    if (paragraph) {
+        blockElement.replaceWith(paragraph);
+        finishInput(vditor, range, paragraph);
+        return;
     }
 
     // document.exeComment insertHTML 会插入 wbr
@@ -234,17 +311,5 @@ export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?
         vditor.ir.element.insertAdjacentElement("beforeend", allFootnoteElement[0]);
     }
 
-    setRangeByWbr(vditor.ir.element, range);
-
-    vditor.ir.element.querySelectorAll(".vditor-ir__preview[data-render='2']").forEach((item: HTMLElement) => {
-        processCodeRender(item, vditor);
-    });
-
-    renderToc(vditor);
-
-    processAfterRender(vditor, {
-        enableAddUndoStack: true,
-        enableHint: true,
-        enableInput: true,
-    });
+    finishInput(vditor, range);
 };

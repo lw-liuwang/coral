@@ -75,6 +75,24 @@ It retains emphasis next to Chinese text and punctuation.
 Browser tests cover these conversions and continuous input.
 The full application checks are separate from the source-fork fixture.
 
+Ordinary input in a plain paragraph can use a local Spin operation.
+The paragraph must be a direct child of the IR root.
+It must have only Text children.
+Its only attribute must be `data-block="0"` without an XML namespace.
+Its text must not contain `[` because references need definition context.
+The range must be collapsed and the input type must be text insertion
+or forward or backward character deletion.
+The editor inserts a caret marker in a detached copy and runs Lute Spin.
+It accepts the result only when there is one plain paragraph with the
+same text content and the same caret offset in UTF-16 code units.
+It then replaces that paragraph and restores its caret.
+It keeps the other live definition nodes in their current positions.
+A refused result uses the complete input path.
+Composition, other input types, and nested blocks keep that path.
+The shared preview, ToC, caption, hint, and delayed input work still runs.
+The local rule applies after the browser has made its native input change.
+It does not prove that the browser changed only one node.
+
 Heading IDs still update when the outline is hidden.
 When neither the outline nor a ToC block needs the heading list,
 the editor skips its HTML conversion and hidden outline DOM update.

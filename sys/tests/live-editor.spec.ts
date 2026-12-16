@@ -148,6 +148,81 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 
+for (const kind of ['reference', 'footnote'] as const) for (const position of ['before', 'after'] as const) {
+  test(`plain paragraph input preserves ${kind} definitions ${position} the paragraph`, async ({ page, applicationUrl }) => {
+    const definition = kind === 'reference' ? '[coral]: https://example.org/page "Keep title"' : '[^coral]: Keep footnote 中文😀.';
+    const use = kind === 'reference' ? 'Keep [reference][coral]. ' : 'Keep footnote[^coral]. ';
+    const tail = 'Tail marker 中文😀';
+    const blocks = ['Keep this trailing space. ', use, ...(position === 'before' ? [definition, tail] : [tail, definition])];
+    const { uri, original } = await openEditor(page, applicationUrl, blocks.join('\n\n'));
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+    const retained = await editor.evaluateHandle(root => {
+      const definitions = Array.from(root.querySelectorAll('[data-type="link-ref-defs-block"],[data-type="footnotes-block"]'), node => ({
+        node, index: Array.from(root.children).indexOf(node), html: node.outerHTML,
+      }));
+      const events: { type: string; trusted: boolean }[] = [];
+      for (const type of ['beforeinput', 'input']) root.addEventListener(type, event => events.push({ type, trusted: event.isTrusted }));
+      return { definitions, events };
+    });
+    expect(await retained.evaluate(value => value.definitions.length)).toBeGreaterThan(0);
+    await tailLine(page).evaluate((paragraph, tail) => {
+      const root = paragraph.closest<HTMLElement>('[contenteditable="true"]')!;
+      const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        if (walker.currentNode.textContent !== tail) continue;
+        root.focus();
+        getSelection()!.setBaseAndExtent(walker.currentNode, tail.length, walker.currentNode, tail.length);
+        return;
+      }
+      throw new Error('Tail text not found');
+    }, tail);
+    for (const key of ['x', 'Backspace']) {
+      await page.keyboard.press(key);
+      await expect(tailLine(page)).toHaveText(tail + (key === 'x' ? 'x' : ''));
+      expect.soft(await editor.evaluate((root, retained) => retained.definitions.every(value =>
+        root.children[value.index] === value.node && value.node.outerHTML === value.html), retained)).toBeTruthy();
+      expect(await tailLine(page).evaluate(paragraph => {
+        const selection = getSelection()!;
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        range.setEnd(selection.anchorNode!, selection.anchorOffset);
+        return { collapsed: selection.isCollapsed, offset: range.toString().length,
+          focused: document.activeElement === paragraph.closest('[contenteditable="true"]') };
+      })).toEqual({ collapsed: true, offset: tail.length + (key === 'x' ? 1 : 0), focused: true });
+    }
+    await expect.poll(() => editorContent(page)).toBe(original);
+    expect(await retained.evaluate(value => value.events.length >= 4 && value.events.every(event => event.trusted))).toBeTruthy();
+    await page.keyboard.press('x');
+    await expect(tailLine(page)).toHaveText(tail + 'x');
+    await expect.poll(() => editorContent(page)).not.toBe(original);
+    const edited = await editorContent(page);
+    const undo = page.getByRole('button', { name: '撤销', exact: true });
+    const redo = page.getByRole('button', { name: '重做', exact: true });
+    let undone = 0;
+    while (undone < 8 && await editorContent(page) !== original) {
+      await undo.click();
+      undone++;
+    }
+    expect(undone).toBeGreaterThan(0);
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await expect(tailLine(page)).toHaveText(tail);
+    for (let step = 0; step < undone; step++) await redo.click();
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    await expect(tailLine(page)).toHaveText(tail + 'x');
+    await editor.press('End');
+    await page.keyboard.press('Backspace');
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await page.locator('button[data-mode="write"]').click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await page.locator('button[data-mode="live"]').click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
+    const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    expect(await download.body()).toEqual(Buffer.from(original, 'utf8'));
+    await retained.dispose();
+  });
+}
+
 test('generated source-equal captures commit changed display and selection and skip repeated empty updates', async ({ page, applicationUrl }) => {
   await probeSourceMemo(page);
   const { uri, original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');

@@ -120,15 +120,34 @@ interface DispatchProbe extends DispatchWork {
 
 interface ProbeEngine {
   vditor: {
+    lute: {
+      SpinVditorIRDOM(html: string): string;
+      Md2VditorIRDOM(markdown: string): string;
+    };
+    hint: { render(vditor: unknown): void };
     options: {
       dispatchIRInput?: () => string | undefined;
       input?: (body: string) => void;
       nativeHistory: boolean;
       counter: { enable: boolean };
       cache: { enable: boolean };
+      preview: { markdown: { imageCaption: boolean } };
     };
     devtools?: object;
   };
+}
+
+interface ParagraphInputCase {
+  label: string;
+  text: string;
+  parts?: string[];
+  point: { node?: number; offset: number };
+  expectedOffset?: number;
+  inputType?: string;
+  composing?: boolean;
+  boundary?: 'attribute' | 'missing-block' | 'wrong-block' | 'namespaced-block' | 'inline' | 'comment' | 'br' | 'wbr' | 'nested' | 'selection' | 'root';
+  definitions: 'none' | 'single' | 'multiple';
+  path: 'local' | 'legacy' | 'spin-decline';
 }
 
 declare global {
@@ -797,6 +816,100 @@ async function enableDispatchProbe(page: Page) {
      export default class extends Vditor {
        constructor(...args) { super(...args); window.vditorProbeEngine = this; }
      }` }));
+}
+
+async function paragraphInputChecks(page: Page, cases: ParagraphInputCase[]) {
+  return page.evaluate(cases => {
+    const engine = window.vditorProbeEngine.vditor;
+    const root = window.vditorEditorFixture.element;
+    const spin = engine.lute.SpinVditorIRDOM;
+    const definitionGroups = ['a', 'b'].map(key => {
+      const template = document.createElement('template');
+      template.innerHTML = engine.lute.Md2VditorIRDOM(`Use [ref][key-${key}] and note[^note-${key}].\n\n[key-${key}]: ${key}.md\n\n[^note-${key}]: Footnote ${key}\n`);
+      const definitions = Array.from(template.content.querySelectorAll('[data-type="link-ref-defs-block"], [data-type="footnotes-block"]'));
+      if (definitions.length !== 2) throw new Error('Expected real Lute reference and footnote blocks');
+      return definitions;
+    });
+    return cases.map(example => {
+      const paragraph = document.createElement('p');
+      paragraph.setAttribute('data-block', '0');
+      const parts = example.parts ?? [example.text];
+      const texts = parts.map(part => document.createTextNode(part));
+      paragraph.append(...texts);
+      if (example.boundary === 'attribute') paragraph.setAttribute('title', 'retained');
+      if (example.boundary === 'missing-block') paragraph.removeAttribute('data-block');
+      if (example.boundary === 'wrong-block') paragraph.setAttribute('data-block', '1');
+      if (example.boundary === 'namespaced-block') {
+        paragraph.removeAttribute('data-block');
+        paragraph.setAttributeNS('urn:coral-fixture', 'data-block', '0');
+      }
+      if (example.boundary === 'inline') {
+        const span = document.createElement('span');
+        span.append(...paragraph.childNodes);
+        paragraph.append(span);
+      }
+      if (example.boundary === 'comment') paragraph.append(document.createComment('retained'));
+      if (example.boundary === 'br') paragraph.append(document.createElement('br'));
+      if (example.boundary === 'wbr') paragraph.append(document.createElement('wbr'));
+      const before = document.createElement('p'); before.textContent = 'Before';
+      const after = document.createElement('p'); after.textContent = 'After';
+      const definitions = (example.definitions === 'none' ? [] : definitionGroups.slice(0, example.definitions === 'single' ? 1 : 2).flat())
+        .map(node => node.cloneNode(true) as Element);
+      const definitionHTML = definitions.map(node => node.outerHTML);
+      let block: Element = paragraph;
+      if (example.boundary === 'nested') {
+        block = document.createElement('blockquote');
+        block.setAttribute('data-block', '0');
+        block.append(paragraph);
+      }
+      root.replaceChildren(before, block, after, ...definitions);
+      root.focus();
+      const range = document.createRange();
+      range.setStart(example.boundary === 'root' ? root : example.point.node === undefined ? paragraph : texts[example.point.node], example.point.offset);
+      if (example.boundary === 'selection') range.setEnd(texts[0], example.point.offset + 1);
+      else range.collapse(true);
+      const selection = getSelection()!;
+      selection.removeAllRanges(); selection.addRange(range);
+      const originalHTML = paragraph.outerHTML;
+      const calls: { html: string; output: string; targetIntact: boolean; definitionsAttached: boolean;
+        nodes: string[]; childKinds: string[]; markerAttributes: string[][][];
+        attributes: string[][]; text: string | null; markerOffsets: number[] }[] = [];
+      engine.lute.SpinVditorIRDOM = function(html) {
+        const targetIntact = paragraph.isConnected && paragraph.outerHTML === originalHTML;
+        const definitionsAttached = definitions.every(node => node.parentNode === root);
+        const output = spin.call(this, html);
+        const template = document.createElement('template'); template.innerHTML = output;
+        const rendered = template.content.firstElementChild;
+        const markerOffsets = Array.from(template.content.querySelectorAll('wbr'), marker => {
+          const prefix = document.createRange(); prefix.selectNodeContents(marker.parentNode!); prefix.setEndBefore(marker);
+          return prefix.toString().length;
+        });
+        calls.push({ html, output, targetIntact, definitionsAttached,
+          nodes: Array.from(template.content.childNodes, node => node.nodeName),
+          childKinds: rendered ? Array.from(rendered.childNodes, node => node.nodeName) : [],
+          markerAttributes: Array.from(template.content.querySelectorAll('wbr'), marker =>
+            Array.from(marker.attributes, attribute => [attribute.name, attribute.value])),
+          attributes: rendered ? Array.from(rendered.attributes, attribute => [attribute.name, attribute.value]) : [],
+          text: rendered?.textContent ?? null, markerOffsets });
+        return output;
+      };
+      try {
+        root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: example.inputType, isComposing: example.composing }));
+      } finally { engine.lute.SpinVditorIRDOM = spin; }
+      const current = before.nextElementSibling;
+      const caret = selection.rangeCount && selection.getRangeAt(0);
+      let offset: number | undefined;
+      if (caret && current?.contains(caret.startContainer)) {
+        const prefix = document.createRange(); prefix.selectNodeContents(current); prefix.setEnd(caret.startContainer, caret.startOffset);
+        offset = prefix.toString().length;
+      }
+      return { label: example.label, calls, text: current?.textContent, offset,
+        collapsed: selection.isCollapsed, originalReplaced: !paragraph.isConnected,
+        siblingsKept: root.children[0] === before && root.children[2] === after,
+        definitionsKept: definitions.every((node, index) => root.children[index + 3] === node && node.outerHTML === definitionHTML[index]),
+        markers: root.querySelectorAll('wbr').length };
+    });
+  }, cases);
 }
 
 const value = (page: Page) => page.evaluate(() => window.vditorEditorFixture.getMarkdown());
@@ -1798,7 +1911,9 @@ test('reference titles round trip Unicode, punctuation, spaces and escapes throu
       const appended = original.replace('Tail marker', 'Tail marker appended');
       expect(await value(page)).toBe(appended);
       await verifyUndoRedo(page, original, appended);
-      await replaceText(page, editor.locator('[data-type="link-ref-defs-block"]'), title, title + ' edited');
+      const reference = editor.locator('[data-type="link-ref-defs-block"]').filter({ hasText: '[ref]:' });
+      await expect(reference).toHaveCount(1);
+      await replaceText(page, reference, title, title + ' edited');
       const edited = appended.replace(title, title + ' edited');
       expect(await value(page)).toBe(edited);
       await verifyUndoRedo(page, appended, edited);
@@ -3188,6 +3303,142 @@ test('transaction capture follows real first middle and last typing with public 
     });
     expect(captured).toEqual({ markdown: expected, matchesDisplay: true, matchesSelection: true });
   }
+});
+
+test('generated local paragraph input keeps definitions and exact UTF-16 carets through real Lute', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await openEditor(page, 'Host\n');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const cases: ParagraphInputCase[] = [];
+  const contexts = ['none', 'single', 'multiple'] as const;
+  for (const inputType of ['insertText', 'deleteContentBackward', 'deleteContentForward']) {
+    for (const text of ['Alpha', '中文', 'A😀e\u0301中Z', 'A & < B', 'closing ] text']) {
+      for (let offset = 0; offset <= text.length; offset++) {
+        if (offset > 0 && /[\uD800-\uDBFF]/.test(text[offset - 1]) && /[\uDC00-\uDFFF]/.test(text[offset] ?? '')) continue;
+        for (const split of [false, true]) {
+          const parts = split ? [text.slice(0, offset), '', text.slice(offset)] : [text];
+          const point = split ? { node: 2, offset: 0 } : { node: 0, offset };
+          cases.push({ label: `${inputType}/${JSON.stringify(text)}/${offset}/${split ? 'split' : 'text'}`,
+            text, parts, point, expectedOffset: offset, inputType,
+            definitions: contexts[(offset + Number(split)) % contexts.length], path: 'local' });
+        }
+      }
+      const parts = [text.slice(0, 1), '', text.slice(1)];
+      for (const offset of [0, 1, 2, 3]) {
+        cases.push({ label: `${inputType}/${JSON.stringify(text)}/paragraph/${offset}`, text, parts, point: { offset },
+          expectedOffset: parts.slice(0, offset).join('').length, inputType, definitions: 'multiple', path: 'local' });
+      }
+    }
+    cases.push({ label: `${inputType}/ordered list marker boundary`, text: '1. Item', point: { node: 0, offset: 2 },
+      expectedOffset: 2, inputType, definitions: 'multiple', path: 'local' });
+  }
+  const results = await paragraphInputChecks(page, cases);
+  expect(results).toHaveLength(cases.length);
+  for (const [index, result] of results.entries()) {
+    const example = cases[index];
+    expect(result.calls, result.label).toHaveLength(1);
+    expect(result.calls[0], result.label).toMatchObject({ targetIntact: true, definitionsAttached: true,
+      nodes: ['P'], attributes: [['data-block', '0']], text: example.text,
+      markerOffsets: [example.expectedOffset], markerAttributes: [[]] });
+    expect(result.calls[0].childKinds.every(kind => kind === '#text' || kind === 'WBR'), result.label).toBe(true);
+    expect(result.calls[0].html, result.label).not.toContain('defs-block');
+    expect(result.calls[0].html, result.label).not.toContain('footnotes-block');
+    expect(result, result.label).toMatchObject({ text: example.text, offset: example.expectedOffset,
+      collapsed: true, originalReplaced: true, siblingsKept: true, definitionsKept: true, markers: 0 });
+  }
+});
+
+test('generated local paragraph refusals retain the real legacy conversion with definition context', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await openEditor(page, 'Host\n');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const cases: ParagraphInputCase[] = [];
+  for (const boundary of ['attribute', 'missing-block', 'wrong-block', 'namespaced-block', 'inline', 'comment', 'br', 'wbr', 'nested', 'selection', 'root'] as const) {
+    cases.push({ label: boundary, text: 'Plain text', point: { node: 0, offset: boundary === 'root' ? 1 : 2 },
+      inputType: 'insertText', boundary, definitions: 'multiple', path: 'legacy' });
+  }
+  for (const inputType of ['insertParagraph', 'insertReplacementText', 'insertCompositionText', 'historyUndo', undefined]) {
+    cases.push({ label: 'event/' + inputType, text: 'Plain text', point: { node: 0, offset: 2 },
+      inputType, definitions: 'single', path: 'legacy' });
+  }
+  cases.push({ label: 'composing event', text: 'Plain text', point: { node: 0, offset: 2 },
+    inputType: 'insertText', composing: true, definitions: 'single', path: 'legacy' });
+  for (const inputType of ['insertText', 'deleteContentBackward', 'deleteContentForward']) {
+    for (const text of ['Opening [ marker', '[ref][key-a]', 'Foot[^note-a]', '[[Target]]']) {
+      cases.push({ label: `${inputType}/${text}`, text, point: { node: 0, offset: 2 },
+        inputType, definitions: 'multiple', path: 'legacy' });
+    }
+    for (const text of ['**bold**', '*italic*', '`code`', '~~deleted~~', '# Heading', '> Quote', '- Item', '1. Item', 'First\n\nSecond']) {
+      cases.push({ label: `${inputType}/${text}`, text, point: { node: 0, offset: text === '1. Item' ? text.length : 2 },
+        inputType, definitions: 'multiple', path: 'spin-decline' });
+    }
+  }
+  const results = await paragraphInputChecks(page, cases);
+  for (const [index, result] of results.entries()) {
+    const example = cases[index];
+    expect(result.calls, result.label).toHaveLength(example.path === 'legacy' ? 1 : 2);
+    if (example.path === 'spin-decline') {
+      expect(result.calls[0], result.label).toMatchObject({ targetIntact: true, definitionsAttached: true });
+      expect(result.calls[0].html, result.label).not.toContain('defs-block');
+      expect(result.calls[0].html, result.label).not.toContain('footnotes-block');
+    }
+    const legacy = result.calls.at(-1)!;
+    expect(legacy.html, result.label).toContain('data-type="link-ref-defs-block"');
+    expect(legacy.html, result.label).toContain('data-type="footnotes-block"');
+    if (example.boundary !== 'root') expect(legacy.definitionsAttached, result.label).toBe(false);
+    expect(result.originalReplaced, result.label).toBe(true);
+  }
+});
+
+test('local paragraph input keeps expansion cleanup preview ToC captions and hints', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const result = await page.evaluate(() => {
+    const engine = window.vditorProbeEngine.vditor;
+    const root = window.vditorEditorFixture.element;
+    const template = document.createElement('template');
+    template.innerHTML = engine.lute.Md2VditorIRDOM('## Updated heading\n\nTarget\n\n![alt](/fixture-image.svg "Caption")\n\n```text\nCode\n```\n');
+    root.replaceChildren(...template.content.childNodes);
+    const target = Array.from(root.children).find(node => node.tagName === 'P' && node.textContent === 'Target')!;
+    const heading = root.querySelector('h2')!;
+    heading.classList.add('vditor-ir__node--expand');
+    const toc = document.createElement('div'); toc.setAttribute('data-type', 'toc-block'); toc.textContent = 'Stale'; root.prepend(toc);
+    const previews = Array.from(root.querySelectorAll('.vditor-ir__preview'));
+    for (const preview of previews) preview.setAttribute('data-render', '2');
+    const image = root.querySelector('[data-type="img"]')!;
+    image.classList.remove('vditor-image'); image.removeAttribute('data-image-caption');
+    const siblings = Array.from(root.children).filter(node => node !== target);
+    const spin = engine.lute.SpinVditorIRDOM;
+    const hint = engine.hint.render;
+    const imageCaption = engine.options.preview.markdown.imageCaption;
+    const calls: string[] = [];
+    let hints = 0;
+    engine.lute.SpinVditorIRDOM = function(html) { calls.push(html); return spin.call(this, html); };
+    engine.hint.render = function(vditor) { hints++; return hint.call(this, vditor); };
+    engine.options.preview.markdown.imageCaption = true;
+    root.focus();
+    getSelection()!.setBaseAndExtent(target.firstChild!, 3, target.firstChild!, 3);
+    try {
+      root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      return { calls, hints, targetReplaced: !target.isConnected, siblingsKept: siblings.every(node => node.parentNode === root),
+        expansions: root.querySelectorAll('.vditor-ir__node--expand').length, toc: toc.textContent,
+        tocTargets: Array.from(toc.querySelectorAll('[data-target-id]'), node => node.getAttribute('data-target-id')), headingId: heading.id,
+        caption: image.getAttribute('data-image-caption'), previews: previews.map(node => node.getAttribute('data-render')) };
+    } finally {
+      engine.lute.SpinVditorIRDOM = spin; engine.hint.render = hint;
+      engine.options.preview.markdown.imageCaption = imageCaption;
+    }
+  });
+  expect(result.calls[0]).toBe('<p data-block="0">Tar<wbr>get</p>');
+  expect(result).toMatchObject({ hints: 1, targetReplaced: true, siblingsKept: true, expansions: 0, caption: 'Caption' });
+  expect(result.toc).toContain('Updated heading');
+  expect(result.toc).not.toContain('Stale');
+  expect(result.headingId).not.toBe('');
+  expect(result.tocTargets).toEqual([result.headingId]);
+  expect(result.previews.length).toBeGreaterThan(0);
+  expect(result.previews.every(value => value === '1')).toBe(true);
 });
 
 test('vendor dispatch distinguishes handled empty input, decline, failure and legacy consumer gates', async ({ page }) => {

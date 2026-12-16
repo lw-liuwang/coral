@@ -1109,6 +1109,140 @@ test('rich snapshots keep runtime styles outside content and resolve relative im
   expect(await value(page)).toBe(edited);
 });
 
+test('snapshot capture matches clone normalization for generated Unicode text partitions', async ({ page }) => {
+  const editor = await openEditor(page, 'Snapshot host\n');
+  const result = await editor.evaluate(element => {
+    type Point = { path: number[]; offset: number };
+    type Points = { anchor: Point; focus: Point };
+    const fixture = window.vditorEditorFixture;
+    const selection = getSelection()!;
+    const cloneNode = Node.prototype.cloneNode;
+    let captures = 0;
+    let comparisons = 0;
+    const capture = (label: string) => {
+      const beforeHTML = element.innerHTML;
+      const beforeTree = cloneNode.call(element, true);
+      const nodes = () => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_ALL);
+        const result: Node[] = [];
+        while (walker.nextNode()) result.push(walker.currentNode);
+        return result;
+      };
+      const beforeNodes = nodes();
+      const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
+      const beforeSelection = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+        ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
+      const snapshot = fixture.capture();
+      const afterNodes = nodes();
+      if (element.innerHTML !== beforeHTML || !element.isEqualNode(beforeTree) || beforeNodes.length !== afterNodes.length ||
+          beforeNodes.some((node, index) => node !== afterNodes[index])) throw new Error(`${label}: live DOM changed`);
+      if (selection.rangeCount !== ranges.length || ranges.some((range, index) => range !== selection.getRangeAt(index))) {
+        throw new Error(`${label}: live ranges changed`);
+      }
+      const afterSelection = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+        ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
+      if (beforeSelection.some((value, index) => value !== afterSelection[index])) throw new Error(`${label}: live selection changed`);
+      captures++;
+      return snapshot;
+    };
+    const check = (label: string, html: string, points?: Points) => {
+      const snapshot = capture(label);
+      if (JSON.stringify({ html: snapshot.html, selection: snapshot.selection }) !== JSON.stringify({ html, selection: points })) {
+        throw new Error(`${label}: literal oracle mismatch ${JSON.stringify(snapshot)}`);
+      }
+      const target = element.querySelector<HTMLElement>('p')!;
+      const previousStyle = target.getAttribute('style');
+      target.style.setProperty('--snapshot-probe', '1');
+      target.style.removeProperty('--snapshot-probe');
+      if (target.getAttribute('style') !== '') throw new Error(`${label}: cleanup trigger missing`);
+      try {
+        const cleaned = capture(`${label} cleanup`);
+        if (JSON.stringify(snapshot) !== JSON.stringify(cleaned)) throw new Error(`${label}: cleanup changed snapshot`);
+      } finally {
+        if (previousStyle === null) target.removeAttribute('style');
+        else target.style.cssText = previousStyle;
+      }
+      comparisons++;
+    };
+    const textPoint = (offset: number): Point => ({ path: [0, 0], offset });
+    const outside = document.createTextNode('Outside');
+    document.body.append(outside);
+    try {
+      const source = 'A\uD83D\uDE00e\u0301中';
+      for (let partition = 0; partition < 32; partition++) {
+        const cuts = [0, ...Array.from({ length: 5 }, (_, index) => index + 1).filter(cut => partition & (1 << (cut - 1))), 6];
+        for (const includeEmpty of [false, true]) {
+          const paragraph = document.createElement('p');
+          const segments = cuts.slice(1).map((end, index) => ({ from: cuts[index], node: document.createTextNode(source.slice(cuts[index], end)) }));
+          if (includeEmpty) paragraph.append(document.createTextNode(''));
+          for (const { node } of segments) {
+            paragraph.append(node);
+            if (includeEmpty) paragraph.append(document.createTextNode(''));
+          }
+          element.replaceChildren(paragraph);
+          const last = segments[segments.length - 1].node;
+          for (const { from, node } of segments) {
+            for (let offset = 0; offset <= node.length; offset++) {
+              const label = `${partition}/${includeEmpty}/${from}/${offset}`;
+              const point = textPoint(from + offset);
+              selection.setBaseAndExtent(node, offset, node, offset);
+              check(`${label} collapsed`, '<p>A😀é中</p>', { anchor: point, focus: point });
+              selection.setBaseAndExtent(node, offset, last, last.length);
+              check(`${label} forward`, '<p>A😀é中</p>', { anchor: point, focus: textPoint(6) });
+              selection.setBaseAndExtent(last, last.length, node, offset);
+              check(`${label} backward`, '<p>A😀é中</p>', { anchor: textPoint(6), focus: point });
+            }
+          }
+        }
+      }
+      const paragraph = document.createElement('p');
+      const a = document.createTextNode('A');
+      const b = document.createTextNode('B');
+      const emphasis = document.createElement('em');
+      emphasis.textContent = 'X';
+      paragraph.append(a, b, emphasis);
+      element.replaceChildren(paragraph);
+      selection.setBaseAndExtent(paragraph, 1, paragraph, 2);
+      check('Element endpoints', '<p>AB<em>X</em></p>', { anchor: textPoint(1), focus: { path: [0], offset: 1 } });
+      const empty = document.createTextNode('');
+      paragraph.replaceChildren(empty, emphasis);
+      selection.setBaseAndExtent(empty, 0, empty, 0);
+      check('leading empty Text', '<p><em>X</em></p>', { anchor: { path: [0], offset: 0 }, focus: { path: [0], offset: 0 } });
+      const bc = document.createTextNode('BC');
+      paragraph.replaceChildren(a, empty, bc);
+      selection.setBaseAndExtent(empty, 0, empty, 0);
+      check('middle empty Text', '<p>ABC</p>', { anchor: textPoint(1), focus: textPoint(1) });
+      paragraph.replaceChildren(a, document.createComment('c'), bc);
+      selection.setBaseAndExtent(bc, 1, bc, 1);
+      check('comment boundary', '<p>A<!--c-->BC</p>', { anchor: { path: [0, 2], offset: 1 }, focus: { path: [0, 2], offset: 1 } });
+      paragraph.replaceChildren(document.createTextNode('X'));
+      element.prepend(document.createTextNode(''));
+      selection.setBaseAndExtent(paragraph.firstChild!, 1, paragraph.firstChild!, 1);
+      check('empty ancestor sibling', '<p>X</p>', { anchor: textPoint(1), focus: textPoint(1) });
+      selection.removeAllRanges();
+      check('no range', '<p>X</p>');
+      selection.setBaseAndExtent(paragraph.firstChild!, 0, outside, 1);
+      check('outside endpoint', '<p>X</p>');
+      selection.setBaseAndExtent(paragraph.firstChild!, 1, paragraph.firstChild!, 1);
+      paragraph.style.cssText = '';
+      check('existing empty style', '<p>X</p>', { anchor: textPoint(1), focus: textPoint(1) });
+      paragraph.removeAttribute('style');
+      const preview = document.createElement('div');
+      preview.className = 'coral-editor-preview';
+      const style = document.createElement('style');
+      style.nonce = document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content;
+      preview.append(style);
+      element.append(preview);
+      check('runtime preview style', '<p>X</p><div class="coral-editor-preview"></div>', { anchor: textPoint(1), focus: textPoint(1) });
+      return { captures, comparisons };
+    } finally {
+      outside.remove();
+    }
+  });
+  expect(result.comparisons).toBeGreaterThan(1_000);
+  expect(result.captures).toBe(result.comparisons * 2);
+});
+
 test('direct Lute conversion keeps complete fields and caret offsets through three spins', async ({ page }) => {
   await openEditor(page, 'Probe host\n');
   const code = '[data-type="code-block-info"]';

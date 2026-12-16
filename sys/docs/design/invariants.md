@@ -1797,3 +1797,36 @@ did not read these files, and systemd did not launch the child. ACLs,
 mount policies, installed-service identity, and all OS schedules remain
 outside this finite check. This closes one historical coverage gap.
 It does not establish complete coverage of fixed bugs.
+
+## IR snapshot normalization
+
+Snapshot capture must retain complete cleaned HTML and optional selection
+endpoints. It must not change live nodes, their order, or browser selection.
+Anchor and focus remain separate, so a backward selection stays backward.
+No range, or either endpoint outside the editor, omits the selection.
+
+Capture uses a deep clone of the editor. For internal selection endpoints,
+it creates separate collapsed live Range objects in that clone before
+cleanup. Cleanup removes empty style attributes and style elements below
+`.coral-editor-preview`. Normalization then joins adjacent Text nodes and
+removes empty Text nodes. The browser updates the clone's Range endpoints
+during these changes. Capture reads their final paths and offsets only
+after cleanup and normalization. Neither operation changes the live editor.
+
+Raw paths are not sufficient. In `<p>` with Text nodes `A` and `BC`, a
+point in the second Text at offset one becomes a point in the first Text
+at offset two. An empty Text before that paragraph also changes its root
+index. Element and empty Text endpoints can move to a different node type
+under normalization. Saving the original paths and offsets would therefore
+not preserve the snapshot contract.
+
+The [browser property](../../tests/vditor-editor.spec.ts) checks all 32
+partitions of one fixed six-code-unit Unicode string, with and without
+empty Text nodes. Partitions can split its emoji surrogate pair.
+Literal HTML and point expectations check collapsed, forward, and backward
+selections. Adding a temporary empty style attribute must produce the same
+complete snapshot after cleanup. Fixed cases check comments, ancestor
+indices, cleanup, outside endpoints, and no range. Capture must preserve
+live node and Range identities as well as their values. These finite checks
+cover ordinary, synchronously stable IR DOM. They do not prove browser
+Range behavior, custom-element clone reactions, arbitrary DOM, or native IME.

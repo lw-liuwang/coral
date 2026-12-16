@@ -1865,3 +1865,61 @@ All 341 baseline source files matched. A fresh build matched all 111 assets,
 the installed manifest, and the retained E executable. The new boundary
 properties are verified separately on E. They do not retain the rejected
 runtime change. Production remains 3.4.1.
+
+## Rejected IR snapshot clone candidate
+
+Candidate J read complete IR HTML without a deep clone when no cleanup
+was needed. It mapped nonempty Text endpoints to normalized paths and
+UTF-16 offsets. Cleanup, Element points, and empty Text points kept the
+original clone path. The runtime change is rejected.
+
+The differential check compared 8,102 captures with the retained engine.
+It found no snapshot, live DOM, or live selection differences in its
+finite domain. Build, unit tests, formatting, Clippy, and the complete
+344-case browser recheck passed before timing. The first complete browser
+run failed one reading-page math case. Five static requests, including
+`client.js`, reported `ERR_NETWORK_CHANGED`. The document returned 200.
+The underlying network cause is unknown. The unchanged targeted case
+and complete recheck passed. The original failure remains in the records.
+
+One frozen A1/B1/B2/A2 series retained all 2,240 input records: 560 warm
+and 1,680 measured. It covered seven note kinds at 100 and 1,600 sections.
+Each variant has thirty measured values per case and operation. Complete
+canonical source, first setter output, definition text, and caret points
+matched the untimed oracle. Backspace restored the exact original bytes.
+
+The marks-1600 canonical medians fell from 254.25 to 240.35 ms for insertion
+and from 270.60 to 249.35 ms for deletion. Their geometric ratio was
+0.9333238687, below the fixed 0.95 limit. Both strict median gates passed.
+These diagnostic improvements do not override the failed controls.
+
+Six of the 112 fixed controls failed, all at p95:
+
+| Case and operation | A canonical | B canonical | A next frame | B next frame |
+| --- | ---: | ---: | ---: | ---: |
+| refs-1600 insert | 216.00 ms | 305.70 ms | 220.70 ms | 312.10 ms |
+| refs-1600 delete | 214.50 ms | 304.40 ms | 219.10 ms | 310.30 ms |
+| footnotes-1600 delete | 236.90 ms | 288.60 ms | 241.80 ms | 296.20 ms |
+
+Each control required `B <= 1.10 * A + 2 ms`. Both independent readers
+verified the complete evidence and reproduced the rejection. The series
+was not rerun, and its frozen tools and gates were not changed. These
+headless Linux Chromium samples do not establish the cause of the p95
+increases, native Windows IME behavior, or physical display latency.
+
+The rejected source, binary, full records, and checks remain in workspace
+`tmp/vditor-snapshot-capture/`. The Unicode snapshot property is retained
+without clone-count requirements. It checks observable capture behavior.
+
+A fresh build after restoration matched all 111 accepted E assets, the
+installed dependency manifest, and the retained E executable. Only this
+guide, the invariant guide, and the browser property differ from the
+baseline sources. The invariant guide changed during that build. Runtime
+sources and the property did not change during it.
+
+On restored E, the standard build and unit checks and the complete Vditor
+editor browser file passed. Sources, assets, the dependency manifest, and
+the executable stayed unchanged during those checks. The complete
+application browser suite was not rerun after restoration. Its 344-case
+result above applies to J. Only this result paragraph changed after the
+retained checks. No new runtime speed gain remains from this experiment.

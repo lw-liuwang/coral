@@ -1746,3 +1746,49 @@ matched all 111 generated assets, the installed manifest, and E's retained
 executable byte for byte. The full test suite was not rerun after
 restoration. The rejected source, raw samples, and validation records
 remain in workspace `tmp/vditor-direct-dom/`. No new speed gain is retained.
+
+## Rejected definition-presence input guard
+
+Candidate G is rejected. It added a definition-presence guard to accepted E.
+It skipped the IR input innerText check and two empty collection loops
+when the editor had no reference or footnote definitions. A separate
+instrumented trace found no innerText layout trigger in 18 ordinary tail
+edits. The selection layout remained. Removing that trigger did not
+establish an application speed gain.
+
+One frozen A1/B1/B2/A2 series kept the original ten cases and added four
+reference and footnote cases at 100 and 1,600 sections. Each phase used
+five warm and fifteen measured insert/Backspace pairs per case. All 2,240
+raw records remain: 560 warm and 1,680 measured. Each variant has thirty
+measured values per case and operation. Timing had no profiler.
+
+Sixteen of the 112 fixed controls failed, all at p95.
+The six primary canonical median ratios have a geometric mean of
+0.9717406778, above the 0.97 limit. The 1,600-section table deletion
+canonical median also failed its strict improvement gate: it rose from
+184.85 to 189.20 ms. Its canonical p95 rose from 226.90 to 316.30 ms,
+against a 251.59 ms control limit. These samples do not establish the
+cause of the increases. The series was not rerun and its gates were not
+changed.
+
+An independent reader found the evidence consistent and reproduced the
+numeric rejection. It found no evidence-check failures. The aggregate
+command exited with code one.
+
+The first new definition fixture failed exact deletion recovery on
+accepted E when definitions preceded the tail. Before timing, only the
+four new fixtures moved those definitions after the tail. The original
+ten constructors and all numeric gates stayed fixed. The old failure
+remains an accepted-E counterexample. The fixture correction did not
+repair the runtime behavior.
+
+After rejection, all 341 source files were restored to the E baseline.
+A fresh build succeeded and matched all 111 generated assets, the installed
+manifest, and E's retained executable byte for byte. The full test suite
+was not rerun after restoration of this same verified baseline.
+
+The rejected source, fixture failures, complete raw samples, mechanism
+trace, and validation records remain in workspace
+`tmp/vditor-definition-guard/`. No new speed gain is retained. These finite
+Linux Chromium tail edits do not establish native Windows IME behavior,
+physical display delay, arbitrary latency bounds, or a 100-fold gain.

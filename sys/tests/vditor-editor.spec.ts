@@ -33,6 +33,15 @@ interface LuteSnapshot {
   leakedTokens: boolean;
 }
 
+interface NativeIRResult {
+  html: string;
+  projected?: string;
+  expected: string;
+  actual: string;
+  fullExports: number;
+  unchanged: boolean;
+}
+
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
@@ -45,6 +54,7 @@ declare global {
     vditorLuteFixture(source: string, caret?: { selector: string; offset: number }, initialHTML?: string): Promise<LuteSnapshot[]>;
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
+    nativeIRFixture(cases: { source?: string; html?: string }[]): NativeIRResult[];
     outlineFixture: {
       mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -78,6 +88,31 @@ test.beforeAll(async () => {
       resolveDir: process.cwd(), loader: 'ts',
       contents: `import { mountVditorEditor } from './src/vditor-editor.ts';
         import { installVditorCompatibility } from './src/vditor-compat.ts';
+        import { projectIRMarkdown } from './src/vditor-export.ts';
+        window.nativeIRFixture = cases => {
+          const lute = Lute.New();
+          lute.SetAutoSpace(false);
+          lute.SetFixTermTypo(false);
+          lute.SetFootnotes(true);
+          lute.SetSanitize(true);
+          lute.SetVditorHTMLBlockPreview(false);
+          const complete = lute.VditorIRDOM2Md.bind(lute);
+          let fullExports = 0;
+          lute.VditorIRDOM2Md = html => { fullExports++; return complete(html); };
+          installVditorCompatibility(lute);
+          return cases.map(example => {
+            const html = example.html ?? lute.Md2VditorIRDOM(example.source);
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            const before = template.innerHTML;
+            const expected = complete(before);
+            const projected = projectIRMarkdown(template.content);
+            const unchanged = template.innerHTML === before;
+            fullExports = 0;
+            const actual = lute.VditorIRDOM2Md(html);
+            return { html, projected, expected, actual, fullExports, unchanged };
+          });
+        };
         window.mountVditorFixture = async (markdown, renderContext) => {
           window.vditorEditorFixture?.destroy();
           window.vditorEditorChanges = [];
@@ -1427,5 +1462,141 @@ test('Wiki wrappers and artificial preview spans retain established Lute convers
       expect(snapshot.wiki).toEqual([]);
       expect(snapshot.leakedTokens).toBe(false);
     }
+  }
+});
+
+test('native IR projection matches complete Lute for generated text and inline trees without changing its input', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const cases: { html?: string; source?: string }[] = [
+    { source: '' }, { source: 'Plain 中文😀 e\u0301 text.' },
+    { source: 'A **formatted** paragraph with *emphasis*, ~~strike~~ and [a link](https://example.org). 中文😀' },
+    { source: '## Heading **strong** *em* `x` [link](https://example.com/)' },
+  ];
+  const values = ['word', ' leading', 'trailing ', ' both ', '\u00a0gap\u00a0', '', '\n', '\n\n', '中文😀e\u0301'];
+  for (const kind of ['strong', 'em', 's', 'code', 'a']) {
+    for (const tag of ['strong', 'em', 's', 'del', 'code', 'span']) {
+      for (const first of values) for (const last of values) {
+        cases.push({ html: '<p>Before</p><p><span data-type="' + kind + '"><' + tag + '>' + first
+          + '<span>middle</span>' + last + '</' + tag + '></span></p><p>After</p>' });
+      }
+    }
+  }
+  for (const html of [
+    '<p></p>', '<p> </p>', '<p>\n</p>', '<p>\n\n</p>', '<p> leading</p>', '<p>trailing </p>',
+    '<p> <wbr> text</p>', '<p> <wbr data-v-caret> text</p>', '<p> \n<wbr>\n </p>',
+    '<p><span data-type="strong"><strong><wbr> leading </strong></span></p>',
+    '<p><span data-type="strong"><strong> leading <wbr></strong></span></p>',
+    '<p><span data-type="strong"><strong><wbr data-v-caret> leading </strong></span></p>',
+  ]) {
+    for (const neighbors of [[html, '<p>After</p>'], ['<p>Before</p>', html, '<p>After</p>'], ['<p>Before</p>', html]]) {
+      cases.push({ html: neighbors.join('') });
+    }
+  }
+  let whitespace = [''];
+  for (let length = 0; length <= 3; length++) {
+    for (const text of whitespace) {
+      cases.push(...[
+        '<p>' + text + '</p>',
+        '<p>before</p><p>' + text + '</p><p>after</p>',
+        '<p><span data-type="strong"><strong>' + text + '</strong></span></p>',
+        '<h2 data-marker="#"><span data-type="heading-marker">## </span>' + text + '</h2>',
+        '<p>a' + text + 'b</p>',
+      ].map(html => ({ html })));
+    }
+    whitespace = whitespace.flatMap(prefix => [' ', '\n', '\u00a0', '\u2028'].map(value => prefix + value));
+  }
+  cases.push({ html: '<p>a' + ' '.repeat(4000) + 'b</p>' });
+  const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+  expect(results).toHaveLength(cases.length);
+  for (const result of results) {
+    expect(result.projected, result.html).toBeDefined();
+    expect(result.projected, result.html).toBe(result.expected);
+    expect(result.actual, result.html).toBe(result.expected);
+    expect(result.fullExports, result.html).toBe(0);
+    expect(result.unchanged, result.html).toBe(true);
+  }
+});
+
+test('unsupported IR retains complete conversion and known formatting-space boundaries', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const cases = [
+    ...['Setext\n===', '> Quote', '- First\n- Second', '|**A**|B|\n|-|-|\n|one|two|',
+      '```rust\nlet x=1;\n```', 'Foot[^x]\n\n[^x]: definition', '[[Target|Label]]', 'line one  \nline two'].map(source => ({ source })),
+    ...['<p>Before<br>After</p>', '<p data-render="2">Hidden</p>', '<p title="unexpected">Titled</p>',
+      '<p><span class="katex">Math</span></p>', '<p>    code</p>', '<p>‸    code</p>', '<p>  <wbr>  code</p>',
+      '<p>&#13;return</p>', '<p><span data-type="strong" data-render="2">Hidden</span></p>',
+      '<h2 data-marker="#"><span data-type="heading-marker"># </span>Wrong level</h2>'].map(html => ({ html })),
+  ];
+  const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+  for (const result of results) {
+    expect(result.projected, result.html).toBeUndefined();
+    expect(result.fullExports, result.html).toBe(1);
+    expect(result.unchanged, result.html).toBe(true);
+  }
+  const [spaces] = await page.evaluate(() => window.nativeIRFixture([
+    { html: '<p><span data-type="strong"><strong> leading </strong></span></p>' },
+  ]));
+  expect(spaces.projected).toBe(' leading \n');
+  expect(spaces.actual).toBe(' leading \n');
+});
+
+test('generated plain tables keep complete-document Lute spacing and Unicode widths without full export', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const values = ['Alpha', '中文', '😀', 'e\u0301', 'left\u00a0right', 'a\u200bb', '', 'x y'];
+  const contexts = [
+    ['', ''], ['<p>Before</p>', '<p>After</p>'], ['<p></p>', '<p></p>'],
+    ['<p>before\n</p>', '<p>\nnext</p>'],
+    ['<h2 data-marker="#"><span data-type="heading-marker">## </span>Heading</h2>', '<p>After</p>'],
+  ];
+  const cases: { html: string }[] = [];
+  for (const columns of [1, 2, 3]) for (const bodyRows of [0, 1, 3]) for (let index = 0; index < values.length; index++) {
+    const rows = Array.from({ length: bodyRows + 1 }, (_, row) => Array.from({ length: columns }, (_, col) => values[(index + row + col) % values.length]));
+    const table = '<table data-block="0" data-type="table"><thead><tr>'
+      + rows[0].map(value => '<th>' + value + '</th>').join('') + '</tr></thead><tbody>'
+      + rows.slice(1).map(row => '<tr>' + row.map(value => '<td>' + value + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+    for (const [before, after] of contexts) cases.push({ html: before + table + after });
+    cases.push({ html: table + table });
+  }
+  for (const cell of ['a<wbr>b', 'a<wbr data-v-caret> <wbr data-v-caret>b', 'a<wbr> <wbr>b']) {
+    cases.push({ html: '<p>Before</p><table><thead><tr><th>Header</th></tr></thead><tbody><tr><td>' + cell + '</td></tr></tbody></table><p>After</p>' });
+  }
+  const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+  expect(results).toHaveLength(cases.length);
+  for (const result of results) {
+    expect(result.projected, result.html).toBeDefined();
+    expect(result.projected, result.html).toBe(result.expected);
+    expect(result.actual, result.html).toBe(result.expected);
+    expect(result.fullExports, result.html).toBe(0);
+    expect(result.unchanged, result.html).toBe(true);
+  }
+});
+
+test('table structure and rich cells keep complete conversion', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const table = '<table data-block="0" data-type="table"><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>中文</td><td>cell</td></tr></tbody></table>';
+  const cases = [
+    table.replace('<table ', '<table title="other" '),
+    table.replace('data-type="table"', 'data-type="other"'),
+    table.replace('<thead>', '<thead title="other">'),
+    table.replace('<tbody>', '<tbody class="other">'),
+    table.replace('<tr>', '<tr hidden>'),
+    table.replace('<th>', '<th colspan="2">'),
+    table.replace('<td>', '<td align="center">'),
+    table.replace('<td>中文', '<td><span data-type="strong"><strong>**中文**</strong></span>'),
+    table.replace('<td>中文', '<td>中<!--comment-->文'),
+    table.replace('<td>中文', '<td>中<br>文'),
+    table.replace('<td>cell</td>', ''),
+    table.replace('<td>cell</td>', '<td>cell</td><td>extra</td>'),
+    table.replace('<th>Name</th><th>Value</th>', ''),
+    table.replace('<thead>', '<caption>caption</caption><thead>'),
+    table.replace('<td>中文', '<td>[[Target]]'),
+    table.replace('<td>中文', '<td> leading'),
+    table.replace('<td>中文', '<td>pipe|value'),
+  ].map(html => ({ html: '<p>Before</p>' + html + '<p>After</p>' }));
+  const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+  for (const result of results) {
+    expect(result.projected, result.html).toBeUndefined();
+    expect(result.fullExports, result.html).toBe(1);
+    expect(result.unchanged, result.html).toBe(true);
   }
 });

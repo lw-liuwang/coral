@@ -1,4 +1,5 @@
 import { parser, Table } from '@lezer/markdown';
+import { projectIRMarkdown } from './vditor-export.js';
 
 interface VditorCompatibilityLute {
   Md2VditorIRDOM(source: string): string;
@@ -486,6 +487,8 @@ export function installVditorCompatibility(lute: VditorCompatibilityLute): void 
     const namespace = namespaceFor(html);
     const preserved = new Map<string, PreservedField>();
     const template = parseDOM(html);
+    const projected = projectIRMarkdown(template.content);
+    if (projected !== undefined) return projected;
     encodeDOMWikis(template.content, namespace, preserved);
     encodeTablePipes(template.content, namespace, preserved);
     encodeBreaks(template.content, namespace, preserved, false);

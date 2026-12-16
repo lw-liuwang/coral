@@ -1629,3 +1629,98 @@ The isolated native-DOM conversion checks retain these counterexamples in
 workspace `tmp/vditor-export-next/`. Certifying one normalized baseline does
 not certify a later changed block. Keep complete export until the changed
 block and its context have a valid composition rule.
+
+## Native export of a restricted IR document
+
+The [native exporter](../../src/vditor-export.ts) reads a complete document.
+It accepts paragraphs, ATX headings, plain rectangular tables, and a fixed
+set of IR inline wrappers. It checks tags, attributes, markers, and text before it returns
+Markdown. Unsupported input keeps the complete compatibility conversion.
+The reader does not change its input DOM, including when it stops early.
+
+This rule depends on Coral's current Lute configuration. In particular,
+Protyle WYSIWYG mode stays off. With that mode on, Lute can convert literal
+`<br>` text to a line break. The native rule does not cover that option.
+Lists, rich or uneven tables, Setext headings, previews, formulas, HTML,
+Wiki links, line-break elements, and uncertain whitespace keep complete
+conversion.
+
+The accepted IR inline wrappers already contain their Markdown markers.
+Lute reads each such wrapper as text. It does not parse that text as new
+Markdown syntax. Paragraphs and ATX headings use whole-document newline
+rules. A nonempty block adds one LF if it ends with LF, or two otherwise.
+The first empty paragraph adds two LFs. Each later empty paragraph adds one.
+An empty heading still has a nonempty marker. The native path retains each
+block's text after the cleanup below. It applies the space, tab, and LF trim
+only to the complete document.
+
+Cleanup order is part of this rule. Bare WBR elements disappear before text
+nodes are joined. WBR elements with an attribute whose name starts with
+`data-v-` remain until the later cleanup step. They can still affect text
+adjacency. Existing zero-width spaces disappear first. Formatting nodes can
+then add temporary zero-width spaces to protect edge whitespace until after
+document trim.
+For example, `<p><span data-type="strong"><strong> leading </strong></span></p>`
+must retain both spaces. A simple text flatten followed by trim loses them.
+Also, `<p>  <wbr>  code</p>` becomes indented code in the complete converter.
+The native validator rejects it after it joins the adjacent text.
+
+The browser properties compare generated accepted trees with the real
+complete Lute exporter. They also check that accepted inputs skip complete
+conversion, unsupported inputs call it, and all inputs stay unchanged.
+Separate isolated probes compare with the frozen prior compatibility layer.
+These are finite checks. The source argument depends on the pinned Lute
+cleanup and rendering rules. It is not a formal proof of either HTML parser,
+all Lute options, arbitrary DOM trees, or the whole editor.
+
+Document assembly collects blocks and joins them once. It does not inspect
+the complete growing prefix after each block. Its separator rule preserves
+the invariant that each completed block ends with LF. Thus a nonempty
+current block determines its own final character. An empty block uses the
+presence of an earlier block. Induction over the blocks gives the same
+complete text before document trim.
+
+ASCII trim uses two boundary indices. It removes only the maximal prefix
+and suffix in the supplied character set. It preserves NBSP and other
+Unicode whitespace. A paragraph with `a`, a long internal space run, and
+`b` is a counterexample to cheap trimming with a ` +$` suffix search:
+the search can try each start in that run. Boundary scans do not search
+the interior. These bounds cover document assembly and boundary scans.
+They do not prove linear cost for arbitrary nested trees or the whole editor.
+
+### Plain tables
+
+The table rule checks the complete structure before it returns Markdown.
+A table has one THEAD with one TR. It can have one TBODY. Each row has the
+same nonzero cell count. Header cells use TH; body cells use TD. These
+containers and cells have no attributes. TABLE permits only `data-block`
+with value `0` and `data-type` with value `table`. Unknown structure or
+attributes keep complete conversion.
+
+Each accepted cell contains only text and WBR elements that the existing
+inline cleanup can read. The reader keeps the cleanup order above. For
+example, `a<wbr data-v-caret> <wbr data-v-caret>b` becomes `ab`, because the
+space-only node disappears before the attributed WBR elements. Removing
+all WBR elements before that check would incorrectly produce `a b`.
+After cleanup, a cell with controls, DEL, the caret sentinel, brackets,
+backslashes, pipes, or ASCII spaces at either edge keeps complete conversion.
+Rich cells, alignment, merged cells, and uncertain syntax use that path too.
+
+With automatic spacing off, the pinned Lute formatter counts an ASCII
+scalar below 127 as one unit and every other Unicode scalar as two units.
+This is its Markdown column rule. It is not a browser font measurement.
+The native reader counts the same cleaned cell text. It uses each column's
+maximum count for right padding. The unaligned separator uses at least one
+hyphen, including for a column with no text. Emoji and combining marks
+follow this scalar rule too.
+
+Lute inserts an empty paragraph before each TABLE while it builds its AST.
+The native writer emits this event with the same empty-paragraph rule as
+above. It then writes header, separator, and body rows, each ending with LF.
+A table with a following root node adds another LF. The complete document
+still receives just one final trim. Induction over these paragraph, heading,
+and table events preserves the text before that trim within this checked
+grammar and fixed configuration. The table properties compare complete
+mixed documents, adjacent tables, empty paragraphs, Unicode cells, and WBR
+boundaries against the pinned complete exporter. They do not prove arbitrary
+HTML repair, other engine options, native IME, or the whole editor.

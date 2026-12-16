@@ -1635,3 +1635,87 @@ counterexamples, and validation records remain in workspace
 `tmp/vditor-export-next/`. This step retains no new speed gain. Finite headless
 Linux samples do not establish native Windows, IME, physical display latency,
 or a 100-fold gain. The four broad goals remain open.
+
+## Restricted native IR export
+
+The live editor previously sent each changed document through the complete
+compatibility and Lute conversion. The new writer reads checked paragraph,
+ATX heading, inline, and plain rectangular table IR directly. Other content
+keeps complete conversion. It does not debounce canonical Markdown updates.
+
+Two earlier performance candidates remain rejected. The first used a
+growing string and repeated suffix checks. Its fixed comparison had a long
+canonical geometric ratio of 1.075017 and failed 14 numeric controls. The
+later segmented writer passed its primary ratio at 0.680654, but failed all
+eight long-table controls. Its long-table insertion and deletion canonical
+medians rose from 359.65 to 400.70 ms and from 349.50 to 418.20 ms. Neither
+candidate was retested to obtain acceptance.
+
+A separate table diagnostic found short root enumeration calls on one
+detached DOM. That result does not establish the cause of the application
+regression or rule out allocation effects in another heap state. Sampled
+application profiles still put substantial work inside complete Lute
+conversion. The current candidate changes the table algorithm: it reads
+plain cells, computes complete column widths, and writes the whole document
+under the pinned engine's spacing rules. It does not export and join
+independently trimmed table fragments.
+
+Correctness checks compare exact strings with the pinned complete engine.
+The production probe covers 8061 inputs, including 4746 accepted inputs with
+no output differences. An independent table corpus covers 1717 inputs,
+including 1012 accepted inputs with no output differences or DOM changes.
+Generated browser properties check native output, complete fallback, and
+the untouched input DOM. Standard unit checks and all 340 browser cases
+passed. The browser suite used one worker. No native Windows check was run
+for this change.
+
+Keep the failed earlier checks. An earlier segmented writer's five-worker
+browser command passed 332 cases and failed six. The retained triage records
+startup waits, request errors, and timeout order. Later passes do not erase
+those failures or establish their cause. Its records remain in workspace
+`tmp/vditor-linear-export/browser-c-failures/`.
+
+One fixed A1/B1/B2/A2 application series compares the restricted writer with
+local commit `646635f`. Each phase uses fresh fixtures and browser contexts.
+It covers plain text, inline formatting, and tables, with 100 or 1,600
+sections. Each case has five warm and fifteen measured insert/Backspace
+pairs per phase. Each variant therefore has thirty measured samples per
+case and operation. All 960 raw samples remain, including the warm samples.
+No build, test, profiler, or other timing ran during the series.
+
+The following times run from a trusted keydown to the first complete
+canonical Markdown update. Statistics use the conventional pooled median
+and nearest-rank p95. Times are milliseconds.
+
+| 1,600-section note | Operation | Old median | New median | Old p95 | New p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Plain | Insert | 212.95 | 120.95 | 240.70 | 140.40 |
+| Plain | Backspace | 212.85 | 123.55 | 238.50 | 140.20 |
+| Formatted | Insert | 602.80 | 272.45 | 1315.80 | 343.40 |
+| Formatted | Backspace | 622.85 | 290.40 | 783.80 | 366.40 |
+| Tables | Insert | 337.60 | 196.15 | 362.70 | 263.70 |
+| Tables | Backspace | 335.90 | 204.25 | 364.70 | 245.10 |
+
+The six long-note median ratios have a geometric mean of 0.539089.
+All 48 controls pass the fixed limit: candidate median and p95 must not
+exceed baseline times 1.10 plus 2 ms. The controls cover both operations,
+both note sizes, all three content kinds, canonical updates, and the next
+animation frame callback. Both long-table canonical medians also pass the
+additional strict improvement gates. Every sampled median and p95 is lower
+in this series. These finite samples do not establish arbitrary tail bounds.
+
+Every sample uses a trusted key and the expected tail. Complete canonical
+hashes are stable per operation and equal across variants. Every Backspace
+restores the exact original text. Each static response matches its frozen
+variant's assets. The generated highlight CSS bodies were collected from
+the two retained executables before the method was frozen. The method,
+preflight, complete source, generated assets, installed manifest, and both
+executables stay fixed through all four phases. Separate durable records
+retain the actual launch and exit of every phase and the wrapper.
+
+An independent reader recomputes the results from all raw samples and
+checks the frozen bindings. The final result and limits remain in workspace
+`tmp/vditor-table-export/`. These headless Linux Chromium tail edits do not
+measure native Windows IME, physical input or display delay, every cursor
+position, or production notes. This is no whole-application or 100-fold
+speed result. The four broad goals remain open.

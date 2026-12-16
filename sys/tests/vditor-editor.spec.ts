@@ -78,13 +78,26 @@ interface DisplayCaptureCheck {
   displayIsSupplied?: boolean;
   rootClones: number;
   rootHTMLReads: number;
+  emptyStylesAfterCapture: number;
+}
+
+interface InputCaptureCheck extends DisplayCaptureCheck {
+  markdown: string;
+}
+
+interface InputTransactionCheck {
+  markdown: string;
+  userEvent: string;
+  html: string;
+  selection: ReturnType<MountedEditor['capture']>['selection'];
 }
 
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
-    mountVditorFixture(markdown: string, renderContext?: boolean): Promise<void>;
+    mountVditorFixture(markdown: string, renderContext?: boolean, inputTransactions?: boolean): Promise<void>;
     vditorEditorChanges: string[];
+    vditorInputTransactions: InputTransactionCheck[];
     vditorPolicyViolations: string[];
     vditorPendingTimeouts(): number;
     vditorHtmlExecutions: number;
@@ -95,6 +108,7 @@ declare global {
     nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
     irDocumentFixture: { start(): void; read(): DocumentCheck; destroy(): void };
     displayCaptureFixture: { start(): void; capture(commit?: boolean): DisplayCaptureCheck };
+    inputCaptureFixture: { start(): void; capture(commit?: boolean): InputCaptureCheck };
     outlineFixture: {
       mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -220,59 +234,89 @@ test.beforeAll(async () => {
           destroy() { irDocument?.destroy(); irDocument = undefined; documentStates = []; }
         };
         let displayCaptureState;
-        window.displayCaptureFixture = {
-          start() {
-            displayCaptureState = EditorState.create({ extensions: liveSnapshotHistory });
-          },
-          capture(commit = true) {
-            const editor = window.vditorEditorFixture;
-            const root = editor.element;
-            const committed = liveSnapshotDisplay(displayCaptureState.field(liveSnapshot));
-            const work = { rootClones: 0, rootHTMLReads: 0 };
-            const cloneNode = Node.prototype.cloneNode;
-            const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
-            const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
-            Node.prototype.cloneNode = function(deep) {
-              if (this === root) work.rootClones++;
-              return cloneNode.call(this, deep);
-            };
-            for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
-              Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
-                if (this === root) work.rootHTMLReads++;
-                return descriptor.get.call(this);
-              } });
-            }
-            let captured;
-            try {
-              captured = editor.captureDisplay();
-              if (commit) displayCaptureState = displayCaptureState.update({ effects: captured.effect,
-                annotations: Transaction.addToHistory.of(false) }).state;
-            } finally {
-              Node.prototype.cloneNode = cloneNode;
-              Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
-              Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
-            }
-            const value = captured.effect.is(setLiveDisplay) ? captured.effect.value : undefined;
-            const kind = value?.kind ?? 'fallback';
-            const baseMatches = value?.kind === 'patch' ? value.before === committed : undefined;
-            const baseLengthMatches = value?.kind === 'patch' ? value.before.length === committed.length : undefined;
-            if (value?.kind === 'patch' && !value.displayChanges.apply(value.before).eq(value.snapshot.display)) {
-              throw new Error('Adapter display patch did not produce supplied display');
-            }
-            const actual = value ? { ...value.snapshot.context, html: value.snapshot.display.toString() } : captured.effect.value;
-            const expected = editor.capture();
-            const matches = snapshot => snapshot && snapshot.html === expected.html && snapshot.original === expected.original
-              && snapshot.baseline === expected.baseline && JSON.stringify(snapshot.selection) === JSON.stringify(expected.selection);
-            if (!matches(actual) || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
-              throw new Error('Adapter capture differs from public string capture');
-            }
-            if (commit && !matches(displayCaptureState.field(liveSnapshot))) {
-              throw new Error('Committed adapter snapshot differs from public string capture');
-            }
-            const displayIsSupplied = commit && value
-              ? liveSnapshotDisplay(displayCaptureState.field(liveSnapshot)) === value.snapshot.display : undefined;
-            return { kind, baseMatches, baseLengthMatches, displayIsSupplied, ...work };
+        const captureLiveFixture = (input, commit) => {
+          const editor = window.vditorEditorFixture;
+          const root = editor.element;
+          const committed = liveSnapshotDisplay(displayCaptureState.field(liveSnapshot));
+          const nodes = () => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+            const result = [];
+            while (walker.nextNode()) result.push(walker.currentNode);
+            return result;
+          };
+          const beforeHTML = root.innerHTML;
+          const beforeNodes = nodes();
+          const selection = getSelection();
+          const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
+          const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+            ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
+          const beforeSelection = selected();
+          const work = { rootClones: 0, rootHTMLReads: 0 };
+          const cloneNode = Node.prototype.cloneNode;
+          const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+          const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
+          Node.prototype.cloneNode = function(deep) {
+            if (this === root) work.rootClones++;
+            return cloneNode.call(this, deep);
+          };
+          for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
+            Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
+              if (this === root) work.rootHTMLReads++;
+              return descriptor.get.call(this);
+            } });
           }
+          let captured;
+          try {
+            captured = input ? editor.captureInput() : editor.captureDisplay();
+            if (commit) displayCaptureState = displayCaptureState.update({ effects: captured.effect,
+              annotations: Transaction.addToHistory.of(false) }).state;
+          } finally {
+            Node.prototype.cloneNode = cloneNode;
+            Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
+            Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
+          }
+          const value = captured.effect.is(setLiveDisplay) ? captured.effect.value : undefined;
+          const afterHTML = root.innerHTML;
+          const afterNodes = nodes();
+          const emptyStylesAfterCapture = root.querySelectorAll('[style=""]').length;
+          if (value && (afterHTML !== beforeHTML || beforeNodes.length !== afterNodes.length ||
+            beforeNodes.some((node, index) => node !== afterNodes[index]))) throw new Error('Accepted adapter capture changed live DOM');
+          if (value && (selection.rangeCount !== ranges.length || ranges.some((range, index) => range !== selection.getRangeAt(index)) ||
+            beforeSelection.some((point, index) => point !== selected()[index]))) throw new Error('Accepted adapter capture changed live selection');
+          const kind = value?.kind ?? 'fallback';
+          const baseMatches = value?.kind === 'patch' ? value.before === committed : undefined;
+          const baseLengthMatches = value?.kind === 'patch' ? value.before.length === committed.length : undefined;
+          if (value?.kind === 'patch' && !value.displayChanges.apply(value.before).eq(value.snapshot.display)) {
+            throw new Error('Adapter display patch did not produce supplied display');
+          }
+          const actual = value ? { ...value.snapshot.context, html: value.snapshot.display.toString() } : captured.effect.value;
+          const markdown = input ? editor.getMarkdown() : undefined;
+          if (input && captured.markdown !== markdown) {
+            throw new Error('Adapter input differs from complete Markdown getter: ' + JSON.stringify({ actual: captured.markdown, expected: markdown }));
+          }
+          const expected = editor.capture();
+          const matches = snapshot => snapshot && snapshot.html === expected.html && snapshot.original === expected.original
+            && snapshot.baseline === expected.baseline && JSON.stringify(snapshot.selection) === JSON.stringify(expected.selection);
+          if (!matches(actual) || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
+            throw new Error('Adapter capture differs from public string capture');
+          }
+          if (commit && !matches(displayCaptureState.field(liveSnapshot))) {
+            throw new Error('Committed adapter snapshot differs from public string capture');
+          }
+          const displayIsSupplied = commit && value
+            ? liveSnapshotDisplay(displayCaptureState.field(liveSnapshot)) === value.snapshot.display : undefined;
+          return { kind, baseMatches, baseLengthMatches, displayIsSupplied, markdown, emptyStylesAfterCapture, ...work };
+        };
+        const startCaptureFixture = () => {
+          displayCaptureState = EditorState.create({ extensions: liveSnapshotHistory });
+        };
+        window.displayCaptureFixture = {
+          start: startCaptureFixture,
+          capture(commit = true) { return captureLiveFixture(false, commit); }
+        };
+        window.inputCaptureFixture = {
+          start: startCaptureFixture,
+          capture(commit = true) { return captureLiveFixture(true, commit); }
         };
 
         window.nativeIRFixture = cases => {
@@ -314,11 +358,20 @@ test.beforeAll(async () => {
             return { html, projected, textBlocks, composed, expected, actual, fullExports, unchanged };
           });
         };
-        window.mountVditorFixture = async (markdown, renderContext) => {
+        window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false) => {
           window.vditorEditorFixture?.destroy();
           window.vditorEditorChanges = [];
+          window.vditorInputTransactions = [];
+          let transactionState = EditorState.create({ extensions: liveSnapshotHistory });
           window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
             markdown, onChange: value => window.vditorEditorChanges.push(value),
+            onTransaction: inputTransactions ? (captured, userEvent) => {
+              transactionState = transactionState.update({ effects: captured.effect,
+                annotations: Transaction.addToHistory.of(false) }).state;
+              const snapshot = transactionState.field(liveSnapshot);
+              window.vditorInputTransactions.push({ markdown: captured.markdown, userEvent,
+                html: snapshot.html, selection: snapshot.selection });
+            } : undefined,
             renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
           });
         };
@@ -2479,6 +2532,19 @@ test('public string capture creates no document observer until persistent captur
       (root.firstChild!.firstChild as Text).appendData('x');
       adapter.capture();
       adapter.getMarkdown();
+      root.focus();
+      const paragraph = root.querySelector('p')!;
+      getSelection()!.setBaseAndExtent(paragraph.firstChild!, 1, paragraph.firstChild!, 1);
+      document.execCommand('insertText', false, ' typed');
+      await Promise.resolve();
+      const range = document.createRange();
+      range.selectNodeContents(root.querySelector('p')!);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      adapter.command('bold');
+      adapter.undo();
+      adapter.redo();
+      await Promise.resolve();
       adapter.setMarkdown('Public reset\n');
       adapter.capture();
       adapter.getMarkdown();
@@ -2506,4 +2572,252 @@ test('public string capture creates no document observer until persistent captur
     startsAfterReset: 1, stopsAfterReset: 1, finalStarts: 2, finalStops: 2 });
   expect(checks.first).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
   expect(checks.reset).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
+});
+
+test('input capture preserves exact originals and maps edited BOM frontmatter and newline bodies', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(() => {
+    const adapter = window.vditorEditorFixture;
+    const fixture = window.inputCaptureFixture;
+    const editedLF = '\u00a0Changed\u00a0中😀\n\nLast';
+    const editedCRLF = '\u00a0Changed\u00a0中😀\r\n\r\nLast';
+    const editedCR = '\u00a0Changed\u00a0中😀\r\rLast';
+    const examples = [
+      { label: 'no final newline', original: 'A', edited: editedLF },
+      { label: 'LF final newline', original: 'A\n', edited: editedLF + '\n' },
+      { label: 'CRLF final newline', original: 'A\r\n', edited: editedCRLF + '\r\n' },
+      { label: 'CR final newline', original: 'A\r', edited: editedCR + '\r' },
+      { label: 'BOM without newline', original: '\uFEFFA', edited: '\uFEFF' + editedLF },
+      { label: 'NBSP edges', original: '\u00a0A\u00a0\n', edited: editedLF + '\n' },
+      { label: 'BOM frontmatter CRLF blanks', original: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nA\r\n',
+        edited: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\n' + editedCRLF + '\r\n' },
+      { label: 'frontmatter first newline controls mixed body', original: '---\ntitle: Note\n---\n\nA\r\n\r\nB\r\n',
+        edited: '---\ntitle: Note\n---\n\n' + editedLF + '\n' },
+      { label: 'CR frontmatter controls body without final newline', original: '---\rtitle: Note\r---\r\t\rA\n\nB',
+        edited: '---\rtitle: Note\r---\r\t\r' + editedCR },
+      { label: 'mixed body exact recovery', original: 'A\r\n\r\nB\n\nC\r', edited: editedCRLF + '\r\n' },
+    ];
+    for (const example of examples) {
+      adapter.setMarkdown(example.original);
+      fixture.start();
+      const saved = adapter.capture();
+      const original = fixture.capture();
+      if (original.markdown !== example.original || original.kind !== 'replace' || original.rootClones || original.rootHTMLReads) {
+        throw new Error(example.label + ' original: ' + JSON.stringify(original));
+      }
+      adapter.element.innerHTML = '<p>\u00a0Changed\u00a0中😀</p><p>Last</p>';
+      getSelection()!.setBaseAndExtent(adapter.element.lastChild!.firstChild!, 3, adapter.element.firstChild!.firstChild!, 2);
+      const edited = fixture.capture();
+      if (edited.markdown !== example.edited || edited.kind !== 'patch' || edited.rootClones || edited.rootHTMLReads) {
+        throw new Error(example.label + ' edited: ' + JSON.stringify({ actual: edited, expected: example.edited }));
+      }
+      adapter.element.innerHTML = saved.html;
+      const editedBack = fixture.capture();
+      if (editedBack.markdown !== example.original || editedBack.kind !== 'patch' || !editedBack.baseMatches) {
+        throw new Error(example.label + ' edited back without reset: ' + JSON.stringify(editedBack));
+      }
+      adapter.restore(saved);
+      const restored = fixture.capture();
+      if (restored.markdown !== example.original || restored.kind !== 'replace') {
+        throw new Error(example.label + ' restored: ' + JSON.stringify(restored));
+      }
+    }
+    return examples.length;
+  });
+  expect(checks).toBe(10);
+});
+
+test('input capture matches complete Lute through accepted block and Unicode edit schedules', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(root => {
+    const fixture = window.inputCaptureFixture;
+    const adapter = window.vditorEditorFixture;
+    const selection = getSelection()!;
+    const documents = [
+      '<p>First</p><h2 data-marker="#"><span data-type="heading-marker">## </span>Heading</h2><p>Middle</p><p>Last</p>',
+      '<p></p><p> leading </p><p> trailing </p><p></p>',
+      window.nativeIRFixture([{ source: '** bold ** and *marked* and `code` and [link](note.md)\n\n尾部😀\n' }])[0].html,
+      '<p>\u00a0A\u00a0</p><p>\u200b Edge \u200b</p><p>中😀é</p>',
+    ];
+    let checks = 0;
+    for (const html of documents) {
+      adapter.setMarkdown('Host\n');
+      root.innerHTML = html;
+      fixture.start();
+      const read = (label: string) => {
+        const actual = fixture.capture();
+        const expected = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
+        if (actual.kind === 'fallback' || actual.markdown !== expected || actual.rootClones || actual.rootHTMLReads) {
+          throw new Error(label + ': ' + JSON.stringify({ actual, expected }));
+        }
+        checks++;
+      };
+      selection.removeAllRanges();
+      read('initial accepted root');
+      const paragraphs = Array.from(root.querySelectorAll('p'));
+      for (const paragraph of paragraphs) {
+        const text = document.createTextNode('A😀é中');
+        paragraph.append(text);
+        const split = text.splitText(2);
+        selection.setBaseAndExtent(split, split.length, text, 1);
+        read('split Unicode insertion');
+        adapter.getMarkdown();
+        adapter.capture();
+        text.insertData(0, 'x');
+        read('public getters before capture');
+        text.deleteData(0, 1);
+        split.remove();
+        text.remove();
+        read('remove inserted Unicode');
+      }
+    }
+    return checks;
+  });
+  expect(checks).toBeGreaterThan(30);
+});
+
+test('input and display captures share one witness across discarded captures and independent public reads', async ({ page }) => {
+  const editor = await openEditor(page, 'First😀\n\nLast中文\n');
+  const checks = await editor.evaluate(root => {
+    const adapter = window.vditorEditorFixture;
+    const input = window.inputCaptureFixture;
+    const display = window.displayCaptureFixture;
+    root.innerHTML = '<p>First😀</p><p>Last中文</p>';
+    input.start();
+    const first = input.capture();
+    (root.firstChild!.firstChild as Text).appendData('x');
+    adapter.getMarkdown();
+    adapter.capture();
+    adapter.getMarkdown();
+    const afterPublicReads = display.capture();
+    (root.firstChild!.firstChild as Text).replaceData(0, 1, 'Z');
+    const discarded = input.capture(false);
+    (root.lastChild!.firstChild as Text).replaceData(0, 1, 'Y');
+    const afterDiscard = input.capture();
+    const resumed = display.capture();
+    return { first, afterPublicReads, discarded, afterDiscard, resumed };
+  });
+  expect(checks.first).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  for (const name of ['afterPublicReads', 'discarded', 'resumed'] as const) {
+    expect(checks[name], name).toMatchObject({ kind: 'patch', baseMatches: true, rootClones: 0, rootHTMLReads: 0 });
+  }
+  expect(checks.afterDiscard).toMatchObject({ kind: 'patch', baseMatches: false, baseLengthMatches: true,
+    displayIsSupplied: true, markdown: 'Zirst😀x\n\nYast中文\n', rootClones: 0, rootHTMLReads: 0 });
+});
+
+test('input capture keeps unsupported documents complete and reenters after getter cleanup', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(root => {
+    const adapter = window.vditorEditorFixture;
+    const fixture = window.inputCaptureFixture;
+    fixture.start();
+    const first = fixture.capture();
+    const unsupported = document.createElement('blockquote');
+    const quote = document.createElement('p');
+    quote.textContent = 'Quoted';
+    unsupported.append(quote);
+    root.append(unsupported);
+    const inserted = fixture.capture();
+    unsupported.remove();
+    const removed = fixture.capture();
+    (root.firstChild!.firstChild as Text).appendData('x');
+    const afterRemoval = fixture.capture();
+    const examples = [
+      '> Quoted\n\nTail\n',
+      '- First\n- Second\n',
+      '| Header |\n| --- |\n| Cell |\n',
+      'Text [ref][a] and [again][A].\n\nTail\n\n[a]: note.md\n[A]: other.md\n',
+      'Text[^a].\n\nTail\n\n[^a]: Footnote\n',
+      '[[Other|Label]]\n\nTail\n',
+    ];
+    for (const source of examples) {
+      adapter.setMarkdown(source);
+      const actual = fixture.capture();
+      if (actual.kind !== 'fallback' || actual.markdown !== source || actual.rootClones !== 1 || !actual.rootHTMLReads) {
+        throw new Error('Unsupported input did not keep complete fallback: ' + JSON.stringify({ source, actual }));
+      }
+    }
+    adapter.setMarkdown('Clean\n');
+    const clean = fixture.capture();
+    const paragraph = root.firstElementChild as HTMLElement;
+    paragraph.style.setProperty('--input-capture-probe', '1');
+    paragraph.style.removeProperty('--input-capture-probe');
+    if (paragraph.getAttribute('style') !== '') throw new Error('Empty style cleanup fixture was not established');
+    const cleanup = fixture.capture();
+    const recovered = fixture.capture();
+    (paragraph.firstChild as Text).appendData('x');
+    const resumed = fixture.capture();
+    return { first, inserted, removed, afterRemoval, fallbackCount: examples.length, clean, cleanup, recovered, resumed };
+  });
+  expect(checks.fallbackCount).toBe(6);
+  expect(checks.inserted).toMatchObject({ kind: 'fallback', markdown: 'Host\n\n> Quoted\n', rootClones: 1 });
+  expect(checks.afterRemoval).toMatchObject({ kind: 'patch', baseMatches: true, markdown: 'Hostx\n', rootClones: 0, rootHTMLReads: 0 });
+  expect(checks.cleanup).toMatchObject({ kind: 'fallback', markdown: 'Clean\n', rootClones: 1, emptyStylesAfterCapture: 0 });
+  for (const name of ['first', 'removed', 'clean', 'recovered'] as const) {
+    expect(checks[name], name).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  }
+  expect(checks.removed.markdown).toBe('Host\n');
+  expect(checks.resumed).toMatchObject({ kind: 'patch', baseMatches: true, markdown: 'Cleanx\n', rootClones: 0, rootHTMLReads: 0 });
+});
+
+test('transaction callbacks retain source-equal display and selection while string callbacks stay quiet', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorFixture('First\n\nLast\n', false, true);
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    root.innerHTML = '<p>First</p><p>Last</p>';
+    const signal = async () => {
+      root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromDrop' }));
+      await Promise.resolve();
+      const captured = window.vditorInputTransactions.at(-1)!;
+      const expected = adapter.capture();
+      if (!captured || captured.html !== expected.html || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
+        throw new Error('Transaction callback did not commit current display and selection');
+      }
+      return captured;
+    };
+    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 1, root.firstChild!.firstChild!, 1);
+    const first = await signal();
+    root.firstElementChild!.classList.add('vditor-ir__node--expand');
+    const displayOnly = await signal();
+    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
+    const selectionOnly = await signal();
+    const beforeEdit = { transactions: window.vditorInputTransactions.length, changes: window.vditorEditorChanges.length };
+    (root.lastChild!.firstChild as Text).appendData('x');
+    const flushed = adapter.captureInput().markdown;
+    const changed = await signal();
+    return { first, displayOnly, selectionOnly, beforeEdit, flushed, changed,
+      transactions: window.vditorInputTransactions.length, changes: window.vditorEditorChanges };
+  });
+  expect(checks.beforeEdit).toEqual({ transactions: 3, changes: 0 });
+  expect(checks.transactions).toBe(4);
+  expect(checks.displayOnly.markdown).toBe(checks.first.markdown);
+  expect(checks.displayOnly.html).not.toBe(checks.first.html);
+  expect(checks.selectionOnly.html).toBe(checks.displayOnly.html);
+  expect(checks.selectionOnly.selection).toEqual({ anchor: { path: [1, 0], offset: 3 }, focus: { path: [0, 0], offset: 2 } });
+  expect(checks.changed.markdown).toBe('First\n\nLastx\n');
+  expect(checks.flushed).toBe(checks.changed.markdown);
+  expect(checks.changes).toEqual(['First\n\nLastx\n']);
+});
+
+test('transaction capture follows real first middle and last typing with public Markdown callbacks', async ({ page }) => {
+  const original = 'First\n\n## Heading\n\nMiddle **bold** text\n\nLast 中文😀\n';
+  const editor = await openEditor(page, original);
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, false, true), original);
+  let expected = original;
+  for (const [index, text] of ['First', 'Middle **bold** text', 'Last 中文😀'].entries()) {
+    await editor.locator('p').nth(index).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    expected = expected.replace(text, text + 'x');
+    await settleChanges(page, expected);
+    const captured = await page.evaluate(() => {
+      const last = window.vditorInputTransactions.at(-1)!;
+      const current = window.vditorEditorFixture.capture();
+      return { markdown: last.markdown, matchesDisplay: last.html === current.html,
+        matchesSelection: JSON.stringify(last.selection) === JSON.stringify(current.selection) };
+    });
+    expect(captured).toEqual({ markdown: expected, matchesDisplay: true, matchesSelection: true });
+  }
 });

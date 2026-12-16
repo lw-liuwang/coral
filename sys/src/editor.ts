@@ -13,7 +13,7 @@ import { classHighlighter } from '@lezer/highlight';
 import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { changedCharacterCount } from './editor-count.js';
-import { mountVditorEditor } from './vditor-editor.js';
+import { mountVditorEditor, type LiveInputCapture } from './vditor-editor.js';
 import { liveSnapshot, liveSnapshotHistory, markdownChange } from './editor-history.js';
 
 export function mountEditor(preserveSelection = false) {
@@ -420,18 +420,19 @@ export function mountEditor(preserveSelection = false) {
   }
   function rememberLiveSelection() {
     if (!liveEditor) return;
-    const capture = liveEditor.captureDisplay();
+    commitLiveSelection(liveEditor.captureDisplay());
+  }
+  function commitLiveSelection(capture: Pick<LiveInputCapture, 'selection' | 'effect'>) {
     const previous = view.state.field(liveSnapshot);
     const moved = JSON.stringify(capture.selection) !== JSON.stringify(previous?.selection);
     view.dispatch({ effects: capture.effect, annotations: [Transaction.addToHistory.of(false),
       ...(moved ? [isolateHistory.of('before')] : [])] });
   }
-  function receiveLiveInput(markdown: string, userEvent: string) {
-    if (!liveEditor) return;
+  function receiveLiveInput(capture: LiveInputCapture, userEvent: string) {
+    if (!liveEditor || surface!.dataset.mode !== 'live') return;
     const previous = view.state.doc.toString();
-    if (markdown === previous) { rememberLiveSelection(); return; }
-    const capture = liveEditor.captureDisplay();
-    const changes = markdownChange(previous, markdown);
+    if (capture.markdown === previous) { commitLiveSelection(capture); return; }
+    const changes = markdownChange(previous, capture.markdown);
     receivingLiveInput = true;
     try {
       view.dispatch({ changes, effects: capture.effect,
@@ -439,7 +440,7 @@ export function mountEditor(preserveSelection = false) {
     } finally { receivingLiveInput = false; }
   }
   function flushLiveInput() {
-    if (surface!.dataset.mode === 'live' && liveEditor && !liveEditor.composing) receiveLiveInput(liveEditor.getMarkdown(), 'input');
+    if (surface!.dataset.mode === 'live' && liveEditor && !liveEditor.composing) receiveLiveInput(liveEditor.captureInput(), 'input');
   }
   const setMode = (mode: string) => {
     if (liveEditor?.composing || view.compositionStarted) return;
@@ -627,7 +628,7 @@ export function mountEditor(preserveSelection = false) {
   if (focused) view.focus();
   void mountVditorEditor(liveHost, { markdown: textarea.value, label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
     renderContext: { vault, uri, contextUri: previewContextUri, language: () => language?.value },
-    onChange: receiveLiveInput, history: { undo: commands.undo, redo: commands.redo } }).then(async editor => {
+    onTransaction: receiveLiveInput, history: { undo: commands.undo, redo: commands.redo } }).then(async editor => {
     while (view.compositionStarted) {
       await new Promise<void>(resolve => view.contentDOM.addEventListener('compositionend', () => setTimeout(resolve, 0), { once: true }));
     }

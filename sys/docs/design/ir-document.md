@@ -1,9 +1,9 @@
 # Incremental IR document and shared history
 
 `src/vditor-document.ts` maintains source and display values for a checked
-part of Vditor IR. The application passes its display patches to shared
-CodeMirror history. Canonical Markdown export still uses the complete
-path. This integration makes no latency claim.
+part of Vditor IR. The application captures its source, display, and
+selection together for shared CodeMirror history. Unsupported content
+keeps the complete export path. This integration makes no latency claim.
 
 ## Accepted content
 
@@ -47,12 +47,35 @@ accepted read starts from empty Text values and has no previous state.
 
 ## Shared history
 
-The adapter creates the model on its first internal display capture.
+The adapter creates the model on its first internal display or input capture.
 Public string capture and Markdown reads do not advance the model.
 Restore and Markdown replacement destroy the retained model. The next
 internal capture supplies a complete display replacement. Unsupported
 content uses the existing complete vendor capture. A return to supported
 content also supplies a replacement.
+
+`captureInput()` reads the model once. It finalizes the combined raw source
+and maps that normalized body to imported Markdown. If the body equals the
+import baseline, it returns the complete original string. Otherwise, it
+keeps a final newline only when the imported body had one, converts LF to
+the first newline sequence in the complete original, and adds the unchanged
+BOM or frontmatter prefix. Raw source patch offsets do not refer to this
+wrapped string. Canonical transactions still use the existing Markdown diff.
+
+The source, display effect, and selection come from that same read. On
+rejection, the complete getter runs before the complete vendor snapshot.
+The getter can remove empty style attributes. A later accepted read starts
+fresh. Capture does not change the public input notification baseline.
+
+The application receives each input capture through `onTransaction`,
+including captures whose Markdown is unchanged. It commits unchanged source
+as a nonhistorical display and selection effect. It does not capture again.
+Save, mode changes, visibility loss, and unload use the same input capture.
+The application accepts input callbacks only in live mode. A delayed vendor
+callback after a mode change must not replace newer source-mode edits.
+The public `onChange` callback still fires only for changed Markdown.
+Callers without `onTransaction` keep complete input export and do not start
+a model through input notifications.
 
 History keeps a historical HTML base H, a current display D, and a patch
 F from H to D. A display patch E extends F with `F.compose(E)`.
@@ -93,17 +116,26 @@ reads. Fresh capture and root replay fallback can read the full child
 list. The model still scans unit metadata and can clone selected blocks.
 These counts do not prove constant work or a speed improvement.
 
-The model does not map normalized source to exact imported Markdown,
-frontmatter, BOM, or CRLF. The adapter keeps the existing complete source
-path for those values and for canonical transactions and drafts.
-Complete HTML capture, conversion, and diff remain at replacement and
-compatibility boundaries. CodeMirror Text operations can still copy long
-strings internally. The finite checks do not prove arbitrary DOM,
+Input-capture probes end before complete getter and snapshot oracles.
+The checked examples avoid root clone and root HTML reads during capture.
+These probes do not count all complete exports in the vendor input path.
+
+The model does not map normalized source patch coordinates to imported
+Markdown, frontmatter, BOM, or CRLF. The adapter preserves the original
+mapping rule above the model. Complete canonical strings, Markdown diff,
+hidden-input updates, and metadata scans can still cost work proportional
+to document size. Vendor space-input branches and delayed input processing
+still export the complete document before the adapter callback. Public
+Markdown reads also use complete export. Complete HTML capture, conversion,
+and diff remain at replacement and compatibility boundaries.
+CodeMirror Text operations can still copy long strings internally.
+The finite checks do not prove arbitrary DOM,
 native Windows input methods, or the whole editor.
 
 History equations require patches that are valid for their current bases.
 A module-level counterexample remains for arbitrary nonhistorical source
 changes: historical `A -> AB`, nonhistorical `AB -> ABC` without a live
-effect, then undo. Both the parent and this integration throw a wrong-length
-ChangeSet error. Clearing the current base does not keep an older saved
-inverse applicable. No application trigger was established by that trace.
+effect, then undo. The recorded history integration and its parent throw
+a wrong-length ChangeSet error. Clearing the current base does not keep an
+older saved inverse applicable. No application trigger was established by
+that trace.

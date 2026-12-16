@@ -61,6 +61,100 @@ const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contente
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 const editorValue = (page: Page) => page.locator('#editor').inputValue();
 
+for (const boundary of ['mode', 'save'] as const) {
+  test(`live DOM changes without input flush at the ${boundary} boundary with shared history`, async ({ page, applicationUrl }) => {
+    const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+    const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
+    await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
+    await expect(page.locator('#editor')).toHaveValue(original);
+    if (boundary === 'mode') await page.locator('button[data-mode="write"]').click();
+    else expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(original);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(page.locator('#editor')).toHaveValue(updated);
+    await page.locator('button[data-mode="live"]').click();
+    await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail changed 中文😀' })).toHaveText('Tail changed 中文😀');
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  });
+}
+
+test('a delayed live callback cannot replace newer source edits after a mode switch', async ({ page, applicationUrl }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' LIVE');
+  const live = original + ' LIVE';
+  await expect(page.locator('#editor')).toHaveValue(live);
+  await page.locator('button[data-mode="write"]').click();
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' SOURCE');
+  const updated = live + ' SOURCE';
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await page.clock.runFor(1000);
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(live);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(live);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await page.locator('button[data-mode="live"]').click();
+  await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀 LIVE SOURCE');
+});
+
+test('a synthetic hidden visibility boundary immediately flushes live DOM changes into source and a recovery draft', async ({ page, applicationUrl }) => {
+  const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+  const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
+  await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
+  await expect(page.locator('#editor')).toHaveValue(original);
+  const captured = await page.evaluate(resource => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      return {
+        content: document.querySelector<HTMLInputElement>('#editor')!.value,
+        drafts: Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))
+          .map(key => JSON.parse(localStorage.getItem(key)!) as { resource: string; state: string; content: string })
+          .filter(record => record.resource === resource && record.state === 'active').map(record => record.content),
+      };
+    } finally { Reflect.deleteProperty(document, 'hidden'); }
+  }, uri);
+  expect(captured.content).toBe(updated);
+  expect(captured.drafts).toContain(updated);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀');
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+});
+
+test('beforeunload flushes live DOM changes before later listeners and reload recovers their exact draft', async ({ page, applicationUrl }) => {
+  const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+  const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
+  await page.getByRole('textbox', { name: 'Markdown 正文' }).click();
+  await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
+  await expect(page.locator('#editor')).toHaveValue(original);
+  await page.evaluate(() => window.addEventListener('beforeunload', () => {
+    sessionStorage.setItem('coral:test-beforeunload-source', document.querySelector<HTMLInputElement>('#editor')!.value);
+  }));
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  expect(await page.evaluate(() => sessionStorage.getItem('coral:test-beforeunload-source'))).toBe(updated);
+  await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+  await expect(page.locator('#editor')).toHaveValue(updated);
+  await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail changed 中文😀' })).toHaveText('Tail changed 中文😀');
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+});
+
 function normalizeEditedMarkdown(markdown: string) {
   return markdown.split('\n').map(line => {
     if (!line.trimStart().startsWith('|')) return line;

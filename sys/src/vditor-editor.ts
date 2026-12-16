@@ -1,5 +1,6 @@
 import { installVditorCompatibility } from './vditor-compat.js';
-import type { LiveEditorSnapshot } from './editor-history.js';
+import { setLiveDisplay, setLiveSnapshot, type LiveEditorSnapshot } from './editor-history.js';
+import { IRDocument } from './vditor-document.js';
 import { createVditorRenderer } from './vditor-render.js';
 
 interface VditorState {
@@ -98,6 +99,11 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   element.setAttribute('aria-multiline', 'true');
   host.classList.add('coral-vditor');
   renderer?.render(element);
+  let irDocument: IRDocument | undefined;
+  const resetDocument = () => {
+    irDocument?.destroy();
+    irDocument = undefined;
+  };
 
   function getMarkdown() {
     const value = engine.getValue();
@@ -175,6 +181,19 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     element,
     getMarkdown,
     get composing() { return engine.vditor.ir.composingLock; },
+    captureDisplay() {
+      const update = (irDocument ??= new IRDocument(element)).read();
+      if (!update) {
+        const snapshot = { ...engine.captureIRSnapshot(), original, baseline };
+        return { selection: snapshot.selection, effect: setLiveSnapshot.of(snapshot) };
+      }
+      const context = { selection: update.state.selection, original, baseline };
+      const snapshot = { display: update.state.display, context };
+      const value = update.before
+        ? { kind: 'patch' as const, before: update.before.display, snapshot, displayChanges: update.displayChanges }
+        : { kind: 'replace' as const, snapshot };
+      return { selection: context.selection, effect: setLiveDisplay.of(value) };
+    },
     capture(): LiveEditorSnapshot {
       return { ...engine.captureIRSnapshot(), original, baseline };
     },
@@ -187,6 +206,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
         engine.restoreIRSnapshot(snapshot, { focus });
         renderer?.render(element);
         previous = getMarkdown();
+        resetDocument();
       } finally { restoring = false; }
     },
     command(command: string) {
@@ -213,6 +233,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       engine.setValue(source.body, true);
       baseline = engine.getValue();
       renderer?.render(element);
+      resetDocument();
     },
     setActive(active: boolean) { renderer?.setActive(active, element); },
     render() { renderer?.render(element); },
@@ -221,6 +242,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     redo() { engine.vditor.undo.redo(engine.vditor); emit(); },
     destroy() {
       destroyed = true;
+      irDocument?.destroy();
       element.removeEventListener('input', input);
       element.removeEventListener('beforeinput', beforeInput, true);
       element.removeEventListener('compositionstart', compositionStart, true);

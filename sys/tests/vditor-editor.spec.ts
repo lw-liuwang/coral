@@ -71,6 +71,15 @@ interface DocumentCheck {
   blockClones: number;
 }
 
+interface DisplayCaptureCheck {
+  kind: 'patch' | 'replace' | 'fallback';
+  baseMatches?: boolean;
+  baseLengthMatches?: boolean;
+  displayIsSupplied?: boolean;
+  rootClones: number;
+  rootHTMLReads: number;
+}
+
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
@@ -85,6 +94,7 @@ declare global {
     vditorNativeInputs: number;
     nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
     irDocumentFixture: { start(): void; read(): DocumentCheck; destroy(): void };
+    displayCaptureFixture: { start(): void; capture(commit?: boolean): DisplayCaptureCheck };
     outlineFixture: {
       mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -120,7 +130,8 @@ test.beforeAll(async () => {
         import { installVditorCompatibility } from './src/vditor-compat.ts';
         import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
         import { IRDocument, irDocumentMarkdown } from './src/vditor-document.ts';
-        import { Text } from '@codemirror/state';
+        import { EditorState, Text, Transaction } from '@codemirror/state';
+        import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, setLiveDisplay } from './src/editor-history.ts';
         let irDocument;
         let documentStates = [];
         window.irDocumentFixture = {
@@ -208,6 +219,62 @@ test.beforeAll(async () => {
           },
           destroy() { irDocument?.destroy(); irDocument = undefined; documentStates = []; }
         };
+        let displayCaptureState;
+        window.displayCaptureFixture = {
+          start() {
+            displayCaptureState = EditorState.create({ extensions: liveSnapshotHistory });
+          },
+          capture(commit = true) {
+            const editor = window.vditorEditorFixture;
+            const root = editor.element;
+            const committed = liveSnapshotDisplay(displayCaptureState.field(liveSnapshot));
+            const work = { rootClones: 0, rootHTMLReads: 0 };
+            const cloneNode = Node.prototype.cloneNode;
+            const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+            const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
+            Node.prototype.cloneNode = function(deep) {
+              if (this === root) work.rootClones++;
+              return cloneNode.call(this, deep);
+            };
+            for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
+              Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
+                if (this === root) work.rootHTMLReads++;
+                return descriptor.get.call(this);
+              } });
+            }
+            let captured;
+            try {
+              captured = editor.captureDisplay();
+              if (commit) displayCaptureState = displayCaptureState.update({ effects: captured.effect,
+                annotations: Transaction.addToHistory.of(false) }).state;
+            } finally {
+              Node.prototype.cloneNode = cloneNode;
+              Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
+              Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
+            }
+            const value = captured.effect.is(setLiveDisplay) ? captured.effect.value : undefined;
+            const kind = value?.kind ?? 'fallback';
+            const baseMatches = value?.kind === 'patch' ? value.before === committed : undefined;
+            const baseLengthMatches = value?.kind === 'patch' ? value.before.length === committed.length : undefined;
+            if (value?.kind === 'patch' && !value.displayChanges.apply(value.before).eq(value.snapshot.display)) {
+              throw new Error('Adapter display patch did not produce supplied display');
+            }
+            const actual = value ? { ...value.snapshot.context, html: value.snapshot.display.toString() } : captured.effect.value;
+            const expected = editor.capture();
+            const matches = snapshot => snapshot && snapshot.html === expected.html && snapshot.original === expected.original
+              && snapshot.baseline === expected.baseline && JSON.stringify(snapshot.selection) === JSON.stringify(expected.selection);
+            if (!matches(actual) || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
+              throw new Error('Adapter capture differs from public string capture');
+            }
+            if (commit && !matches(displayCaptureState.field(liveSnapshot))) {
+              throw new Error('Committed adapter snapshot differs from public string capture');
+            }
+            const displayIsSupplied = commit && value
+              ? liveSnapshotDisplay(displayCaptureState.field(liveSnapshot)) === value.snapshot.display : undefined;
+            return { kind, baseMatches, baseLengthMatches, displayIsSupplied, ...work };
+          }
+        };
+
         window.nativeIRFixture = cases => {
           const lute = Lute.New();
           lute.SetAutoSpace(false);
@@ -2310,4 +2377,133 @@ test('document units follow real edits and native history at first middle and la
   expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
   expect(await value(page)).toBe(edited);
   await page.evaluate(() => window.irDocumentFixture.destroy());
+});
+
+test('persistent adapter capture preserves committed bases and public string boundaries', async ({ page }) => {
+  const editor = await openEditor(page, 'First😀\n\nSecond中文\n');
+  const first = await editor.evaluate(root => {
+    root.innerHTML = '<p>First😀</p><p>Second中文</p>';
+    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
+    window.displayCaptureFixture.start();
+    return window.displayCaptureFixture.capture();
+  });
+  expect(first).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  await editor.locator('p').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('x');
+  const next = await page.evaluate(() => {
+    window.vditorEditorFixture.capture();
+    window.vditorEditorFixture.getMarkdown();
+    return window.displayCaptureFixture.capture();
+  });
+  expect(next).toMatchObject({ kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  const discarded = await editor.evaluate(root => {
+    (root.firstChild!.firstChild as Text).replaceData(0, 1, 'Z');
+    return window.displayCaptureFixture.capture(false);
+  });
+  expect(discarded).toMatchObject({ kind: 'patch', baseMatches: true, baseLengthMatches: true, rootClones: 0, rootHTMLReads: 0 });
+  const mismatch = await editor.evaluate(root => {
+    (root.lastChild!.firstChild as Text).replaceData(0, 1, 'Y');
+    return window.displayCaptureFixture.capture();
+  });
+  expect(mismatch).toMatchObject({ kind: 'patch', baseMatches: false, baseLengthMatches: true,
+    displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  expect(await page.evaluate(() => window.displayCaptureFixture.capture())).toMatchObject({
+    kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0,
+  });
+});
+
+test('persistent adapter capture uses replacement after fallback restore and Markdown reset', async ({ page }) => {
+  const editor = await openEditor(page, 'First\n\nLast\n');
+  const checks = await editor.evaluate(root => {
+    const adapter = window.vditorEditorFixture;
+    const fixture = window.displayCaptureFixture;
+    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 2, root.firstChild!.firstChild!, 1);
+    const saved = adapter.capture();
+    fixture.start();
+    const first = fixture.capture();
+    root.innerHTML = '<p>Before</p><blockquote><p>Quoted</p></blockquote>';
+    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 1, root.firstChild!.firstChild!, 1);
+    const fallback = fixture.capture();
+    root.innerHTML = '<p>Recovered😀</p><p>Last中文</p>';
+    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
+    const recovered = fixture.capture();
+    (root.firstChild!.firstChild as Text).appendData('x');
+    const resumed = fixture.capture();
+    adapter.restore(saved, true);
+    const restored = fixture.capture();
+    const original = '\uFEFF---\r\ntitle: Reset\r\n---\r\n\r\nReset 中文😀\r\n';
+    adapter.setMarkdown(original);
+    const reset = fixture.capture();
+    return { first, fallback, recovered, resumed, restored, reset, exactOriginal: adapter.getMarkdown() === original };
+  });
+  for (const name of ['first', 'recovered', 'restored', 'reset'] as const) {
+    expect(checks[name], name).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  }
+  expect(checks.fallback).toMatchObject({ kind: 'fallback', rootClones: 1 });
+  expect(checks.resumed).toMatchObject({ kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
+  expect(checks.exactOriginal).toBe(true);
+});
+
+test('public string capture creates no document observer until persistent capture is used', async ({ page }) => {
+  await page.goto(origin);
+  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+  const checks = await page.evaluate(async () => {
+    const observed: Node[] = [];
+    const disconnected: Node[] = [];
+    const observerTargets = new WeakMap<MutationObserver, Set<Node>>();
+    const observe = MutationObserver.prototype.observe;
+    const disconnect = MutationObserver.prototype.disconnect;
+    MutationObserver.prototype.observe = function(target, options) {
+      if (options?.childList && options.attributes && options.characterData && options.subtree) {
+        const targets = observerTargets.get(this) ?? new Set<Node>();
+        targets.add(target);
+        observerTargets.set(this, targets);
+        observed.push(target);
+      }
+      return observe.call(this, target, options);
+    };
+    MutationObserver.prototype.disconnect = function() {
+      disconnected.push(...(observerTargets.get(this) ?? []));
+      observerTargets.delete(this);
+      return disconnect.call(this);
+    };
+    try {
+      await window.mountVditorFixture('Native\n');
+      const adapter = window.vditorEditorFixture;
+      const root = adapter.element;
+      const starts = () => observed.filter(target => target === root).length;
+      const stops = () => disconnected.filter(target => target === root).length;
+      adapter.capture();
+      adapter.getMarkdown();
+      (root.firstChild!.firstChild as Text).appendData('x');
+      adapter.capture();
+      adapter.getMarkdown();
+      adapter.setMarkdown('Public reset\n');
+      adapter.capture();
+      adapter.getMarkdown();
+      const publicOnlyStarts = starts();
+      const publicOnlyStops = stops();
+      window.displayCaptureFixture.start();
+      const first = window.displayCaptureFixture.capture();
+      const persistentStarts = starts();
+      adapter.setMarkdown('Persistent reset\n');
+      adapter.capture();
+      adapter.getMarkdown();
+      const startsAfterReset = starts();
+      const stopsAfterReset = stops();
+      const reset = window.displayCaptureFixture.capture();
+      const finalStarts = starts();
+      adapter.destroy();
+      return { publicOnlyStarts, publicOnlyStops, persistentStarts, startsAfterReset, stopsAfterReset,
+        finalStarts, finalStops: stops(), first, reset };
+    } finally {
+      MutationObserver.prototype.observe = observe;
+      MutationObserver.prototype.disconnect = disconnect;
+    }
+  });
+  expect(checks).toMatchObject({ publicOnlyStarts: 0, publicOnlyStops: 0, persistentStarts: 1,
+    startsAfterReset: 1, stopsAfterReset: 1, finalStarts: 2, finalStops: 2 });
+  expect(checks.first).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
+  expect(checks.reset).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
 });

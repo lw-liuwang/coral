@@ -12,16 +12,71 @@ export interface LiveEditorSnapshot {
   baseline: string;
 }
 
+export type LiveSnapshotContext = Omit<LiveEditorSnapshot, 'html'>;
+
+export interface PersistentLiveSnapshot {
+  display: Text;
+  context: LiveSnapshotContext;
+}
+
+export type LiveDisplayEffect =
+  | { kind: 'patch'; before: Text; snapshot: PersistentLiveSnapshot; displayChanges: ChangeSet }
+  | { kind: 'replace'; snapshot: PersistentLiveSnapshot | null };
+
 interface SnapshotPatch {
   changes: ChangeSet;
   display: ChangeSet;
-  context: Omit<LiveEditorSnapshot, 'html'> | null;
+  context: LiveSnapshotContext | null;
+}
+
+interface SnapshotFrame {
+  snapshot: LiveEditorSnapshot | null;
+  history: Text;
+  display: Text;
+  drift: ChangeSet;
+}
+
+interface SnapshotReduction {
+  before: SnapshotFrame;
+  after: SnapshotFrame;
+  changes: ChangeSet;
+  snapshotUpdated: boolean;
 }
 
 export const setLiveSnapshot = StateEffect.define<LiveEditorSnapshot | null>();
+export const setLiveDisplay = StateEffect.define<LiveDisplayEffect>();
 const restoreLiveSnapshot = StateEffect.define<SnapshotPatch>();
+const snapshotDisplays = new WeakMap<LiveEditorSnapshot, Text>();
+const legacySnapshotDisplays = new WeakMap<LiveEditorSnapshot, { html: string; display: Text }>();
+const reductions = new WeakMap<Transaction, SnapshotReduction>();
 const htmlDiffer = new DiffMatchPatch();
 htmlDiffer.Diff_Timeout = 0;
+
+export function liveSnapshotDisplay(snapshot: LiveEditorSnapshot | null): Text {
+  if (!snapshot) return Text.empty;
+  const managed = snapshotDisplays.get(snapshot);
+  if (managed) return managed;
+  const html = snapshot.html;
+  const previous = legacySnapshotDisplays.get(snapshot);
+  if (previous?.html === html) return previous.display;
+  const display = Text.of(html.split('\n'));
+  legacySnapshotDisplays.set(snapshot, { html, display });
+  return display;
+}
+
+function publicSnapshot(snapshot: PersistentLiveSnapshot | null): LiveEditorSnapshot | null {
+  if (!snapshot) return null;
+  const { context } = snapshot;
+  let pendingDisplay = snapshot.display;
+  let html: string | undefined;
+  const value = {
+    ...context,
+    get html() { return html ??= pendingDisplay.toString(); },
+    set html(value: string) { html = value; pendingDisplay = Text.empty; snapshotDisplays.delete(this); },
+  };
+  snapshotDisplays.set(value, pendingDisplay);
+  return value;
+}
 
 export function markdownChange(before: string, after: string) {
   let from = 0;
@@ -80,55 +135,106 @@ function htmlChanges(before: string, after: string) {
   return ChangeSet.of(changes, before.length, '\n');
 }
 
-function nextSnapshot(snapshot: LiveEditorSnapshot | null, transaction: Transaction): { snapshot: LiveEditorSnapshot | null; html: Text } {
-  let html = transaction.startState.field(historyHTML);
+function changesBetweenDisplays(before: Text, after: Text) {
+  if (before === after) return ChangeSet.empty(before.length);
+  if (!before.length || !after.length) return ChangeSet.of({ from: 0, to: before.length, insert: after }, before.length, '\n');
+  return htmlChanges(before.toString(), after.toString());
+}
+
+function nextSnapshot(transaction: Transaction): SnapshotReduction {
+  const previous = reductions.get(transaction);
+  if (previous) return previous;
+  const snapshot = transaction.startState.field(liveSnapshot);
+  const stored = transaction.startState.field(historyHTML);
+  const display = liveSnapshotDisplay(snapshot);
+  const before = stored.snapshot === snapshot && stored.display === display ? stored : {
+    snapshot,
+    history: stored.history,
+    display,
+    drift: changesBetweenDisplays(stored.history, display),
+  };
+  let after = before;
+  let changes = ChangeSet.empty(before.history.length);
   let updated = false;
+  const historical = transaction.annotation(Transaction.addToHistory) !== false;
   for (const effect of transaction.effects) {
+    let snapshot: LiveEditorSnapshot | null;
+    let display: Text;
+    let displayChanges: ChangeSet;
     if (effect.is(setLiveSnapshot)) {
       snapshot = effect.value;
-      if (transaction.annotation(Transaction.addToHistory) !== false) html = Text.of((snapshot?.html ?? '').split('\n'));
-      updated = true;
+      display = liveSnapshotDisplay(snapshot);
+      displayChanges = changesBetweenDisplays(after.display, display);
+    } else if (effect.is(setLiveDisplay)) {
+      const update = effect.value;
+      snapshot = publicSnapshot(update.snapshot);
+      display = update.snapshot?.display ?? Text.empty;
+      displayChanges = update.kind === 'patch' && update.before === after.display
+        ? update.displayChanges : changesBetweenDisplays(after.display, display);
     } else if (effect.is(restoreLiveSnapshot)) {
-      const { changes, display, context } = effect.value;
-      html = changes.apply(html);
-      snapshot = context && {
-        ...context,
-        html: display.apply(html).toString(),
+      const restore = effect.value;
+      const history = restore.changes.apply(after.history);
+      const display = restore.context ? restore.display.apply(history) : Text.empty;
+      changes = changes.compose(restore.changes);
+      after = {
+        snapshot: publicSnapshot(restore.context && { display, context: restore.context }),
+        history,
+        display,
+        drift: restore.display,
       };
       updated = true;
-    }
+      continue;
+    } else continue;
+    const drift = after.drift.compose(displayChanges);
+    if (historical) changes = changes.compose(drift);
+    after = {
+      snapshot,
+      history: historical ? display : after.history,
+      display,
+      drift: historical ? ChangeSet.empty(display.length) : drift,
+    };
+    updated = true;
   }
-  return transaction.docChanged && !updated ? { snapshot: null, html: Text.empty } : { snapshot, html };
+  if (transaction.docChanged && !updated) {
+    changes = changes.compose(changesBetweenDisplays(after.history, Text.empty));
+    after = { snapshot: null, history: Text.empty, display: Text.empty, drift: ChangeSet.empty(0) };
+  }
+  const result = { before, after, changes, snapshotUpdated: updated || transaction.docChanged };
+  reductions.set(transaction, result);
+  return result;
 }
 
 export const liveSnapshot: StateField<LiveEditorSnapshot | null> = StateField.define<LiveEditorSnapshot | null>({
   create: () => null,
-  update: (snapshot, transaction) => nextSnapshot(snapshot, transaction).snapshot,
+  update: (snapshot, transaction) => {
+    const result = nextSnapshot(transaction);
+    return result.snapshotUpdated ? result.after.snapshot : snapshot;
+  },
 });
 
-const historyHTML: StateField<Text> = StateField.define<Text>({
-  create: state => Text.of((state.field(liveSnapshot)?.html ?? '').split('\n')),
-  update: (_html, transaction) => nextSnapshot(transaction.startState.field(liveSnapshot), transaction).html,
+const historyHTML: StateField<SnapshotFrame> = StateField.define<SnapshotFrame>({
+  create: state => {
+    const snapshot = state.field(liveSnapshot);
+    const display = liveSnapshotDisplay(snapshot);
+    return { snapshot, history: display, display, drift: ChangeSet.empty(display.length) };
+  },
+  update: (_frame, transaction) => nextSnapshot(transaction).after,
 });
 
 export const liveSnapshotHistory = [
   liveSnapshot,
   historyHTML,
   invertedEffects.of(transaction => {
-    const before = transaction.startState.field(liveSnapshot);
-    const after = nextSnapshot(before, transaction);
-    const beforeHTML = transaction.startState.field(historyHTML);
-    if (before === after.snapshot && beforeHTML.eq(after.html)) return [];
-    const html = beforeHTML.toString();
-    const updatedHTML = after.html.toString();
-    const context = before && {
-      selection: before.selection,
-      original: before.original,
-      baseline: before.baseline,
+    const { before, after, changes } = nextSnapshot(transaction);
+    if (before.snapshot === after.snapshot && before.history.eq(after.history)) return [];
+    const context = before.snapshot && {
+      selection: before.snapshot.selection,
+      original: before.snapshot.original,
+      baseline: before.snapshot.baseline,
     };
     return [restoreLiveSnapshot.of({
-      changes: htmlChanges(updatedHTML, html),
-      display: htmlChanges(html, before?.html ?? ''),
+      changes: changes.invert(before.history),
+      display: before.drift,
       context,
     })];
   }),

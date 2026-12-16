@@ -14,7 +14,7 @@ import { reveal, show, setBusy } from './motion.js';
 import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { changedCharacterCount } from './editor-count.js';
 import { mountVditorEditor } from './vditor-editor.js';
-import { liveSnapshot, liveSnapshotHistory, markdownChange, setLiveSnapshot } from './editor-history.js';
+import { liveSnapshot, liveSnapshotHistory, markdownChange } from './editor-history.js';
 
 export function mountEditor(preserveSelection = false) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -420,21 +420,21 @@ export function mountEditor(preserveSelection = false) {
   }
   function rememberLiveSelection() {
     if (!liveEditor) return;
-    const snapshot = liveEditor.capture();
+    const capture = liveEditor.captureDisplay();
     const previous = view.state.field(liveSnapshot);
-    const moved = JSON.stringify(snapshot.selection) !== JSON.stringify(previous?.selection);
-    view.dispatch({ effects: setLiveSnapshot.of(snapshot), annotations: [Transaction.addToHistory.of(false),
+    const moved = JSON.stringify(capture.selection) !== JSON.stringify(previous?.selection);
+    view.dispatch({ effects: capture.effect, annotations: [Transaction.addToHistory.of(false),
       ...(moved ? [isolateHistory.of('before')] : [])] });
   }
   function receiveLiveInput(markdown: string, userEvent: string) {
     if (!liveEditor) return;
     const previous = view.state.doc.toString();
     if (markdown === previous) { rememberLiveSelection(); return; }
-    const snapshot = liveEditor.capture();
+    const capture = liveEditor.captureDisplay();
     const changes = markdownChange(previous, markdown);
     receivingLiveInput = true;
     try {
-      view.dispatch({ changes, effects: setLiveSnapshot.of(snapshot),
+      view.dispatch({ changes, effects: capture.effect,
         ...(userEvent === 'input.format' ? { annotations: isolateHistory.of('full') } : {}), userEvent });
     } finally { receivingLiveInput = false; }
   }

@@ -138,6 +138,27 @@ function readIRTable(table: Element): string | undefined {
   return output.join('');
 }
 
+export function projectIRTextBlock(node: Element): string | undefined {
+  if (!/^(?:P|H[1-6])$/.test(node.tagName) || !hasIRAttributes(node, true)) return undefined;
+  const heading = node.tagName !== 'P';
+  const level = Number(node.tagName.slice(1));
+  if (heading) {
+    const first = irChildren(node)[0];
+    const marker = first?.kind === 'node' ? first.node : undefined;
+    if (!(marker instanceof Element) || marker.tagName !== 'SPAN' || !hasIRAttributes(marker, false, true)
+      || marker.getAttribute('data-type') !== 'heading-marker' || marker.childNodes.length !== 1
+      || marker.firstChild?.nodeType !== Node.TEXT_NODE || marker.textContent !== '#'.repeat(level) + ' '
+      || node.getAttribute('data-marker') !== '#') return undefined;
+  }
+  const body = readIRChildren(node, false, heading ? 1 : 0);
+  if (body === undefined || body.replaceAll('\u200b', '').includes('[[')) return undefined;
+  return (heading ? '#'.repeat(level) + ' ' : '') + body;
+}
+
+export function finalizeIRMarkdown(source: string) {
+  return trimCharacters(source, ' \t\n').replaceAll('\u200b', '') + '\n';
+}
+
 export function projectIRMarkdown(root: DocumentFragment): string | undefined {
   const blocks: string[] = [];
   for (let node = root.firstChild; node; node = node.nextSibling) {
@@ -147,22 +168,11 @@ export function projectIRMarkdown(root: DocumentFragment): string | undefined {
       blocks.push('', blocks.length ? '\n' : '\n\n', table, node.nextSibling ? '\n' : '');
       continue;
     }
-    if (!(node instanceof Element) || !/^(?:P|H[1-6])$/.test(node.tagName) || !hasIRAttributes(node, true)) return undefined;
-    const heading = node.tagName !== 'P';
-    const level = Number(node.tagName.slice(1));
-    if (heading) {
-      const first = irChildren(node)[0];
-      const marker = first?.kind === 'node' ? first.node : undefined;
-      if (!(marker instanceof Element) || marker.tagName !== 'SPAN' || !hasIRAttributes(marker, false, true)
-        || marker.getAttribute('data-type') !== 'heading-marker' || marker.childNodes.length !== 1
-        || marker.firstChild?.nodeType !== Node.TEXT_NODE || marker.textContent !== '#'.repeat(level) + ' '
-        || node.getAttribute('data-marker') !== '#') return undefined;
-    }
-    const body = readIRChildren(node, false, heading ? 1 : 0);
-    if (body === undefined || body.replaceAll('\u200b', '').includes('[[')) return undefined;
-    const block = (heading ? '#'.repeat(level) + ' ' : '') + body;
+    if (!(node instanceof Element)) return undefined;
+    const block = projectIRTextBlock(node);
+    if (block === undefined) return undefined;
     const endsWithNewline = block ? block.endsWith('\n') : blocks.length > 0;
     blocks.push(block, endsWithNewline ? '\n' : '\n\n');
   }
-  return trimCharacters(blocks.join(''), ' \t\n').replaceAll('\u200b', '') + '\n';
+  return finalizeIRMarkdown(blocks.join(''));
 }

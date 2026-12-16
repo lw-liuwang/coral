@@ -36,6 +36,8 @@ interface LuteSnapshot {
 interface NativeIRResult {
   html: string;
   projected?: string;
+  textBlocks: (string | undefined)[];
+  composed?: string;
   expected: string;
   actual: string;
   fullExports: number;
@@ -54,6 +56,21 @@ interface NativeIRBoundaryCase extends NativeIRCase {
   expectedProjection?: string;
 }
 
+interface DocumentCheck {
+  accepted: boolean;
+  markdown?: string;
+  rawSource?: string;
+  sourceChanged?: boolean;
+  displayChanged?: boolean;
+  hadBefore?: boolean;
+  sourceRanges?: number;
+  displayRanges?: number;
+  rootClones: number;
+  rootHTMLReads: number;
+  rootChildReads: number;
+  blockClones: number;
+}
+
 declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
@@ -67,6 +84,7 @@ declare global {
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
     nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
+    irDocumentFixture: { start(): void; read(): DocumentCheck; destroy(): void };
     outlineFixture: {
       mount(options: { markdown: string; mode?: 'ir' | 'wysiwyg'; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -100,7 +118,96 @@ test.beforeAll(async () => {
       resolveDir: process.cwd(), loader: 'ts',
       contents: `import { mountVditorEditor } from './src/vditor-editor.ts';
         import { installVditorCompatibility } from './src/vditor-compat.ts';
-        import { projectIRMarkdown } from './src/vditor-export.ts';
+        import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
+        import { IRDocument, irDocumentMarkdown } from './src/vditor-document.ts';
+        import { Text } from '@codemirror/state';
+        let irDocument;
+        let documentStates = [];
+        window.irDocumentFixture = {
+          start() {
+            irDocument?.destroy();
+            irDocument = new IRDocument(window.vditorEditorFixture.element);
+            documentStates = [];
+          },
+          read() {
+            const root = window.vditorEditorFixture.element;
+            const nodes = () => {
+              const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+              const result = [];
+              while (walker.nextNode()) result.push(walker.currentNode);
+              return result;
+            };
+            const beforeNodes = nodes();
+            const beforeHTML = root.innerHTML;
+            const selection = getSelection();
+            const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
+            const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+              ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
+            const beforeSelection = selected();
+            const work = { rootClones: 0, rootHTMLReads: 0, rootChildReads: 0, blockClones: 0 };
+            const cloneNode = Node.prototype.cloneNode;
+            const childNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');
+            const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+            const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
+            Node.prototype.cloneNode = function(deep) {
+              if (this === root) work.rootClones++;
+              else if (this.parentNode === root) work.blockClones++;
+              return cloneNode.call(this, deep);
+            };
+            Object.defineProperty(Node.prototype, 'childNodes', { ...childNodes, get() {
+              if (this === root) work.rootChildReads++;
+              return childNodes.get.call(this);
+            } });
+            for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
+              Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
+                if (this === root) work.rootHTMLReads++;
+                return descriptor.get.call(this);
+              } });
+            }
+            let update;
+            try { update = irDocument.read(); }
+            finally {
+              Node.prototype.cloneNode = cloneNode;
+              Object.defineProperty(Node.prototype, 'childNodes', childNodes);
+              Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
+              Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
+            }
+            const afterNodes = nodes();
+            if (root.innerHTML !== beforeHTML || beforeNodes.length !== afterNodes.length ||
+              beforeNodes.some((node, index) => node !== afterNodes[index])) throw new Error('Document read changed live DOM');
+            if (selection.rangeCount !== ranges.length || ranges.some((range, index) => range !== selection.getRangeAt(index)) ||
+              beforeSelection.some((point, index) => point !== selected()[index])) throw new Error('Document read changed live selection');
+            for (const previous of documentStates) {
+              if (previous.state.rawSource.toString() !== previous.source || previous.state.display.toString() !== previous.display ||
+                JSON.stringify(previous.state.selection) !== previous.selection) throw new Error('Document read changed retained state');
+            }
+            if (!update) return { accepted: false, ...work };
+            const { before, state, sourceChanges, displayChanges } = update;
+            const oldSource = before?.rawSource ?? Text.empty;
+            const oldDisplay = before?.display ?? Text.empty;
+            if (!sourceChanges.apply(oldSource).eq(state.rawSource) || !displayChanges.apply(oldDisplay).eq(state.display)) {
+              throw new Error('Document patch did not produce current state');
+            }
+            if (!sourceChanges.invert(oldSource).apply(state.rawSource).eq(oldSource) ||
+              !displayChanges.invert(oldDisplay).apply(state.display).eq(oldDisplay)) throw new Error('Document inverse did not restore before state');
+            const expected = window.vditorEditorFixture.capture();
+            const actual = { html: state.display.toString(), selection: state.selection };
+            if (JSON.stringify(actual) !== JSON.stringify({ html: expected.html, selection: expected.selection })) {
+              throw new Error('Document display/selection mismatch: ' + JSON.stringify({ actual, expected }));
+            }
+            const markdown = irDocumentMarkdown(state);
+            const complete = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
+            if (markdown !== complete) throw new Error('Document source mismatch: ' + JSON.stringify({ markdown, complete }));
+            documentStates.push({ state, source: state.rawSource.toString(), display: state.display.toString(), selection: JSON.stringify(state.selection) });
+            let sourceRanges = 0;
+            let displayRanges = 0;
+            sourceChanges.iterChanges(() => sourceRanges++);
+            displayChanges.iterChanges(() => displayRanges++);
+            return { accepted: true, markdown, rawSource: state.rawSource.toString(), sourceChanged: !sourceChanges.empty, displayChanged: !displayChanges.empty,
+              hadBefore: Boolean(before), sourceRanges, displayRanges, ...work };
+          },
+          destroy() { irDocument?.destroy(); irDocument = undefined; documentStates = []; }
+        };
         window.nativeIRFixture = cases => {
           const lute = Lute.New();
           lute.SetAutoSpace(false);
@@ -128,10 +235,16 @@ test.beforeAll(async () => {
             const beforeTree = template.content.cloneNode(true);
             const expected = complete(before);
             const projected = projectIRMarkdown(template.content);
+            const textBlocks = Array.from(template.content.childNodes, node => node instanceof Element ? projectIRTextBlock(node) : undefined);
+            const newline = String.fromCharCode(10);
+            const composed = textBlocks.every(block => block !== undefined)
+              ? textBlocks.map((block, index) => block + (block.endsWith(newline) || !block && index > 0 ? newline : newline + newline))
+                .join('').replace(/^[ \\t\\n]+|[ \\t\\n]+$/g, '').replaceAll(String.fromCharCode(0x200b), '') + newline
+              : undefined;
             const unchanged = template.innerHTML === before && template.content.isEqualNode(beforeTree);
             fullExports = 0;
             const actual = lute.VditorIRDOM2Md(html);
-            return { html, projected, expected, actual, fullExports, unchanged };
+            return { html, projected, textBlocks, composed, expected, actual, fullExports, unchanged };
           });
         };
         window.mountVditorFixture = async (markdown, renderContext) => {
@@ -1672,6 +1785,56 @@ test('native IR projection matches complete Lute for generated text and inline t
   }
 });
 
+test('raw text block contributions compose like complete Lute with one document trim', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const cases: (NativeIRCase & { raw?: string[] })[] = [
+    { html: '', raw: [] },
+    { html: '<p></p><p> </p><p>\n</p>', raw: ['', '', '\n'] },
+    { html: '<p> leading</p><p>trailing </p>', raw: [' leading', 'trailing '] },
+    { html: '<p>Before</p><p> leading</p><p>trailing </p><p>After</p>', raw: ['Before', ' leading', 'trailing ', 'After'] },
+    { html: '<p>first\nlast\n</p><p>After</p>', raw: ['first\nlast\n', 'After'] },
+    { html: '<p><span data-type="strong"><strong> leading </strong></span></p>', raw: ['\u200b leading \u200b'] },
+    { html: '<h2 data-marker="#"><span data-type="heading-marker">## </span></h2>', raw: ['## '] },
+    { html: '<h6 data-marker="#"><wbr>\u200b<span data-type="heading-marker">###### </span> Heading </h6>', raw: ['######  Heading '] },
+    { html: '<p>left<wbr>right</p><p>中文<wbr data-v-caret>😀e\u0301</p>', raw: ['leftright', '中文😀e\u0301'] },
+  ];
+  const values = ['', ' leading', 'trailing ', '中文😀e\u0301', '\u00a0edge\u00a0', '\n'];
+  const inline = [
+    (value: string) => value,
+    ...['strong', 'em', 's', 'code', 'a'].map(kind => (value: string) => '<span data-type="' + kind + '"><span>' + value + '</span></span>'),
+    (value: string) => '<span data-type="strong"><strong>' + value + '</strong></span>',
+    (value: string) => '<span data-type="em"><em>' + value + '</em></span>',
+  ];
+  const contexts = [
+    ['', '<p>After</p>'], ['<p>Before</p>', '<p>After</p>'], ['<p>Before</p>', ''],
+    ['<p></p><p>Before</p><p></p>', '<p></p><p>After</p><p></p>'],
+  ];
+  for (const level of [0, 1, 2, 3, 4, 5, 6]) for (const value of values) for (const wrap of inline) {
+    const body = wrap(value);
+    const block = level === 0 ? '<p>' + body + '</p>'
+      : '<h' + level + ' data-marker="#"><span data-type="heading-marker">' + '#'.repeat(level) + ' </span>' + body + '</h' + level + '>';
+    for (const [before, after] of contexts) cases.push({ html: before + block + after });
+  }
+  for (const source of [
+    'Plain 中文😀 e\u0301 text.',
+    'A **formatted** paragraph with *emphasis*, ~~strike~~ and [a link](https://example.org). 中文😀',
+    '## Heading **strong** *em* `x` [link](https://example.com/)',
+  ]) {
+    cases.push({ source }, { source: 'Before\n\n' + source + '\n\nAfter\n' });
+  }
+  const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
+  expect(results).toHaveLength(cases.length);
+  for (const [index, result] of results.entries()) {
+    expect(result.textBlocks, result.html).not.toContain(undefined);
+    if (cases[index].raw) expect(result.textBlocks, result.html).toEqual(cases[index].raw);
+    expect(result.composed, result.html).toBe(result.expected);
+    expect(result.projected, result.html).toBe(result.expected);
+    expect(result.actual, result.html).toBe(result.expected);
+    expect(result.fullExports, result.html).toBe(0);
+    expect(result.unchanged, result.html).toBe(true);
+  }
+});
+
 function generatedIRBoundaryCases(): NativeIRBoundaryCase[] {
   const cases: NativeIRBoundaryCase[] = [];
   const surround = (body: string) => '<p>Before</p>' + body + '<p>After</p>';
@@ -1786,7 +1949,11 @@ for (const group of ['attributes', 'children', 'namespace'] as const) {
         const expected = example.namespace ? example.expectedProjection : result.expected;
         expect(expected, label).toBeDefined();
         expect(result.projected, label).toBe(expected);
-      } else expect(result.projected, label).toBeUndefined();
+      } else {
+        expect(result.projected, label).toBeUndefined();
+        expect(result.textBlocks, label).toContain(undefined);
+        expect(result.composed, label).toBeUndefined();
+      }
       if (!example.namespace) {
         expect(result.actual, label).toBe(result.expected);
         expect(result.fullExports, label).toBe(example.supported ? 0 : 1);
@@ -1809,6 +1976,8 @@ test('unsupported IR retains complete conversion and known formatting-space boun
   const results = await page.evaluate(cases => window.nativeIRFixture(cases), cases);
   for (const result of results) {
     expect(result.projected, result.html).toBeUndefined();
+    expect(result.textBlocks, result.html).toContain(undefined);
+    expect(result.composed, result.html).toBeUndefined();
     expect(result.fullExports, result.html).toBe(1);
     expect(result.unchanged, result.html).toBe(true);
   }
@@ -1843,6 +2012,8 @@ test('generated plain tables keep complete-document Lute spacing and Unicode wid
   expect(results).toHaveLength(cases.length);
   for (const result of results) {
     expect(result.projected, result.html).toBeDefined();
+    expect(result.textBlocks, result.html).toContain(undefined);
+    expect(result.composed, result.html).toBeUndefined();
     expect(result.projected, result.html).toBe(result.expected);
     expect(result.actual, result.html).toBe(result.expected);
     expect(result.fullExports, result.html).toBe(0);
@@ -1878,4 +2049,265 @@ test('table structure and rich cells keep complete conversion', async ({ page })
     expect(result.fullExports, result.html).toBe(1);
     expect(result.unchanged, result.html).toBe(true);
   }
+});
+
+test('document units reconcile mutations and selections with complete source and snapshot oracles', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  await editor.evaluate(async root => {
+    root.innerHTML = '<p>First</p><p>Middle</p><p>Last</p>';
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    const caret = (node: Node, offset = 0) => selection.setBaseAndExtent(node, offset, node, offset);
+    const check = (label: string, expected: Partial<DocumentCheck> = {}) => {
+      let result: DocumentCheck;
+      try { result = fixture.read(); }
+      catch (error) { throw new Error(`${label}: ${String(error)}`); }
+      for (const [key, value] of Object.entries({ accepted: true, rootClones: 0, rootHTMLReads: 0, ...expected })) {
+        if (result[key as keyof DocumentCheck] !== value) throw new Error(`${label}: ${JSON.stringify(result)}`);
+      }
+      return result;
+    };
+    fixture.start();
+    caret(root.firstChild!.firstChild!, 1);
+    check('initial', { markdown: 'First\n\nMiddle\n\nLast\n', hadBefore: false });
+    const first = root.firstChild!.firstChild as Text;
+    first.insertData(1, 'X');
+    check('synchronous text mutation', { rootChildReads: 0, blockClones: 1, sourceChanged: true });
+    (root.lastChild!.firstChild as Text).appendData('Z');
+    await Promise.resolve();
+    check('callback delivered mutation', { rootChildReads: 0, blockClones: 2, sourceChanged: true });
+    const second = first.splitText(2);
+    caret(second, 1);
+    check('same HTML splitText', { rootChildReads: 0, blockClones: 1, sourceChanged: false, displayChanged: false });
+    const empty = document.createTextNode('');
+    root.firstChild!.insertBefore(empty, first);
+    caret(empty);
+    check('empty Text point', { rootChildReads: 0, sourceChanged: false, displayChanged: false });
+    selection.setBaseAndExtent(root.firstChild!, 1, root.firstChild!, 2);
+    check('Element boundaries', { rootChildReads: 0, sourceChanged: false, displayChanged: false });
+    caret(root, 1);
+    check('root point', { rootChildReads: 0, blockClones: 0 });
+    selection.setBaseAndExtent(root.lastChild!.firstChild!, 3, second, 1);
+    check('backward across blocks', { rootChildReads: 0, blockClones: 2, sourceChanged: false, displayChanged: false });
+    const template = document.createElement('template');
+    template.innerHTML = window.nativeIRFixture([{ source: '*Move*\n' }])[0].html;
+    const span = template.content.querySelector('span[data-type="em"]')!;
+    root.firstChild!.appendChild(span);
+    check('insert inline', { rootChildReads: 0 });
+    root.children[1].append(span);
+    check('move inline across blocks', { rootChildReads: 0, sourceChanged: true });
+    root.children[1].outerHTML = '<p>Replaced😀</p>';
+    caret(root.children[1].firstChild!, 2);
+    check('root block replacement', { rootChildReads: 0, blockClones: 1, sourceChanged: true });
+    const added = document.createElement('p');
+    added.textContent = 'Added';
+    root.prepend(added);
+    caret(added.firstChild!, 1);
+    check('root insertion', { rootChildReads: 0, blockClones: 1 });
+    root.append(added);
+    check('root move', { rootChildReads: 0, blockClones: 1 });
+    (root.firstChild!.firstChild as Text).appendData('one');
+    (root.lastChild!.firstChild as Text).appendData('two');
+    check('disjoint changes', { rootChildReads: 0, sourceRanges: 2, displayRanges: 2 });
+    root.children[1].replaceChildren(document.createElement('img'));
+    (root.firstChild!.firstChild as Text).appendData('valid');
+    check('atomic refusal', { accepted: false });
+    root.children[1].textContent = 'Recovered';
+    check('fresh baseline after refusal', { hadBefore: false });
+    (root.children[0] as HTMLElement).style.setProperty('--document-probe', '1');
+    (root.children[0] as HTMLElement).style.removeProperty('--document-probe');
+    check('empty style refusal', { accepted: false });
+    root.children[0].removeAttribute('style');
+    check('empty style recovery', { hadBefore: false });
+    root.children[0].setAttribute('class', 'vditor-ir__node--expand');
+    check('display only mutation', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
+    root.prepend(document.createTextNode(''));
+    check('root Text refusal', { accepted: false });
+    root.firstChild!.remove();
+    check('root Text recovery', { hadBefore: false });
+    selection.removeAllRanges();
+    check('no selection', { rootChildReads: 0, blockClones: 0 });
+    const outside = document.createTextNode('Outside');
+    document.body.append(outside);
+    try {
+      selection.setBaseAndExtent(root.children[0].firstChild!, 0, outside, 1);
+      check('outside selection', { rootChildReads: 0, blockClones: 0 });
+    } finally { outside.remove(); }
+    fixture.destroy();
+  });
+});
+
+test('document units preserve raw boundaries and patches through generated block schedules', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(async root => {
+    const fixture = window.irDocumentFixture;
+    getSelection()!.removeAllRanges();
+    let checks = 0;
+    const read = (label: string, expected: Partial<DocumentCheck> = {}) => {
+      const actual = fixture.read();
+      checks++;
+      for (const [key, value] of Object.entries({ accepted: true, rootClones: 0, rootHTMLReads: 0, ...expected })) {
+        if (actual[key as keyof DocumentCheck] !== value) throw new Error(`${label}: ${JSON.stringify(actual)}`);
+      }
+      return actual;
+    };
+    for (const example of [
+      { html: '<p></p><p>A</p>', raw: '\n\nA\n\n', moved: 'A\n\n\n', count: 1 },
+      { html: '<p></p><p></p><p>A</p>', raw: '\n\n\nA\n\n', moved: 'A\n\n\n\n', count: 2 },
+    ]) {
+      root.innerHTML = example.html;
+      fixture.start();
+      read('empty prefix', { rawSource: example.raw, markdown: 'A\n', hadBefore: false });
+      const empty = Array.from(root.children).slice(0, example.count);
+      root.append(...empty);
+      read('empty suffix', { rawSource: example.moved, markdown: 'A\n', rootChildReads: 0 });
+      root.prepend(...empty);
+      read('restored empty prefix', { rawSource: example.raw, markdown: 'A\n', rootChildReads: 0 });
+      root.replaceChildren();
+      read('all blocks removed', { rawSource: '', markdown: '\n', rootChildReads: 0 });
+      fixture.destroy();
+    }
+    root.innerHTML = '<p> leading</p><p>A</p>';
+    fixture.start();
+    read('trimmed leading boundary', { rawSource: ' leading\n\nA\n\n', markdown: 'leading\n\nA\n' });
+    const prefix = document.createElement('p');
+    prefix.textContent = 'B';
+    root.prepend(prefix);
+    read('unchanged block becomes interior', { rawSource: 'B\n\n leading\n\nA\n\n', markdown: 'B\n\n leading\n\nA\n', rootChildReads: 0 });
+    prefix.remove();
+    read('unchanged block becomes leading', { rawSource: ' leading\n\nA\n\n', markdown: 'leading\n\nA\n', rootChildReads: 0 });
+    fixture.destroy();
+    root.innerHTML = '<p>A</p><p>Middle</p><p>Last</p>';
+    fixture.start();
+    read('separate range baseline', { rawSource: 'A\n\nMiddle\n\nLast\n\n' });
+    root.children[0].textContent = 'A-long';
+    root.children[2].textContent = 'Z';
+    read('separate growth and shrink', { rawSource: 'A-long\n\nMiddle\n\nZ\n\n', sourceRanges: 2, displayRanges: 2, rootChildReads: 0 });
+    root.children[0].textContent = 'A';
+    root.children[2].textContent = 'Last';
+    read('reverse separate growth and shrink', { rawSource: 'A\n\nMiddle\n\nLast\n\n', sourceRanges: 2, displayRanges: 2, rootChildReads: 0 });
+    fixture.destroy();
+    const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    const documents = [
+      '<p>A😀</p><h2 data-marker="#"><span data-type="heading-marker">## </span>Title</h2><p>中é</p>',
+      '<p>Same</p><p>Same</p><p>Same</p>',
+      '<p></p><p>A</p><p></p>',
+    ];
+    for (const html of documents) for (const order of permutations) for (const delivered of [false, true]) {
+      root.innerHTML = html;
+      fixture.start();
+      read('schedule baseline', { hadBefore: false });
+      const nodes = Array.from(root.children);
+      root.append(...order.map(index => nodes[index]));
+      if (delivered) await Promise.resolve();
+      const reordered = read('permutation', { rootChildReads: 0, hadBefore: true });
+      for (let position = 0; position <= 3; position++) {
+        const inserted = document.createElement('p');
+        inserted.textContent = position % 2 ? '' : ' Added😀 ';
+        root.insertBefore(inserted, root.children[position] ?? null);
+        if (delivered) await Promise.resolve();
+        read('insert at each boundary', { rootChildReads: 0 });
+        inserted.remove();
+        if (delivered) await Promise.resolve();
+        read('remove insertion', { rawSource: reordered.rawSource, rootChildReads: 0 });
+      }
+      for (let position = 0; position < 3; position++) {
+        const removed = root.children[position];
+        removed.remove();
+        if (delivered) await Promise.resolve();
+        read('remove at each position', { rootChildReads: 0 });
+        root.insertBefore(removed, root.children[position] ?? null);
+        if (delivered) await Promise.resolve();
+        read('restore removed block', { rawSource: reordered.rawSource, rootChildReads: 0 });
+      }
+      root.children[1].replaceWith(root.children[1].cloneNode(true));
+      if (delivered) await Promise.resolve();
+      read('identical node replacement', { rootChildReads: 0, sourceChanged: false, displayChanged: false });
+      root.children[1].classList.add('vditor-ir__node--expand');
+      if (delivered) await Promise.resolve();
+      read('display-only schedule', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
+      root.children[1].removeAttribute('class');
+      read('display-only reversal', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
+      fixture.destroy();
+    }
+    return checks;
+  });
+  expect(checks).toBe(698);
+});
+
+test('document units preserve Unicode partitions at every paragraph position', async ({ page }) => {
+  test.setTimeout(90_000);
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(root => {
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    const source = 'A😀é中';
+    let checks = 0;
+    for (let partition = 0; partition < 32; partition++) {
+      const cuts = [0, ...Array.from({ length: 5 }, (_, index) => index + 1).filter(cut => partition & (1 << (cut - 1))), 6];
+      for (const includeEmpty of [false, true]) {
+        for (const position of [0, 1, 2]) {
+          root.innerHTML = '<p>First</p><h2 data-marker="#"><span data-type="heading-marker">## </span>Title</h2><p>Middle</p><p>Last</p>';
+          const paragraph = root.querySelectorAll('p')[position];
+          const segments = cuts.slice(1).map((end, index) => ({ from: cuts[index], node: document.createTextNode(source.slice(cuts[index], end)) }));
+          paragraph.replaceChildren();
+          if (includeEmpty) paragraph.append(document.createTextNode(''));
+          for (const { node } of segments) {
+            paragraph.append(node);
+            if (includeEmpty) paragraph.append(document.createTextNode(''));
+          }
+          fixture.start();
+          const read = (changed: boolean, initial = false) => {
+            const result = fixture.read();
+            if (!result.accepted || result.rootClones || result.rootHTMLReads || !initial && result.rootChildReads ||
+              result.sourceChanged !== changed && !initial) throw new Error(`${partition}/${includeEmpty}/${position}: ${JSON.stringify(result)}`);
+            checks++;
+          };
+          const last = segments.at(-1)!.node;
+          selection.setBaseAndExtent(last, last.length, segments[0].node, 0);
+          read(true, true);
+          for (const { from, node } of segments) {
+            for (let offset = 0; offset <= node.length; offset++) {
+              if ((from + offset) % 2) selection.setBaseAndExtent(last, last.length, node, offset);
+              else selection.setBaseAndExtent(node, offset, last, last.length);
+              read(false);
+            }
+          }
+          segments[0].node.insertData(0, 'x');
+          read(true);
+          segments[0].node.deleteData(0, 1);
+          read(true);
+        }
+      }
+    }
+    fixture.destroy();
+    return checks;
+  });
+  expect(checks).toBeGreaterThan(1_000);
+});
+
+test('document units follow real edits and native history at first middle and last paragraphs', async ({ page }) => {
+  const source = 'First **bold** text\n\n## Heading\n\nMiddle *marked* text\n\nLast 中文😀 text\n';
+  const editor = await openEditor(page, source);
+  await page.evaluate(() => { window.irDocumentFixture.start(); window.irDocumentFixture.read(); });
+  for (const position of [0, 1, 2]) {
+    await editor.locator('p').nth(position).click();
+    await page.keyboard.press('End');
+    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    await page.keyboard.type('x');
+    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    await page.keyboard.press('Backspace');
+    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    expect(await value(page)).toBe(source);
+  }
+  await page.keyboard.type('q');
+  await page.evaluate(() => window.irDocumentFixture.read());
+  const edited = await value(page);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
+  expect(await value(page)).toBe(source);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
+  expect(await value(page)).toBe(edited);
+  await page.evaluate(() => window.irDocumentFixture.destroy());
 });

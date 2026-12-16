@@ -126,3 +126,37 @@ test('a removable first sibling does not hide later markers or nested table and 
     compareWysiwyg(wysiwyg, `first=${first}`, 3);
   }
 });
+
+test('list adjustment matches the original through table cells, wrappers and HTML parser repairs', () => {
+  const items = [
+    '',
+    '<li>中文😀 &amp; text<wbr data-v-caret="one"></li>',
+    '<li><p>First <strong>bold</strong></p><p>Second<br>line</p></li>',
+    '<li>Outer<ul><li>Inner<ol><li>Deep</li></ol></li></ul></li>',
+    '<li>One</li><li>Two <code>code</code></li>',
+  ];
+  for (const tag of ['ul', 'ol', 'UL', 'oL']) {
+    for (const item of items) {
+      const list = `<${tag}>${item}</${tag}>`;
+      for (const depth of [0, 1, 8, 32]) {
+        const wrapped = '<div>'.repeat(depth) + list + '</div>'.repeat(depth);
+        const inputs = [
+          wrapped,
+          `<blockquote>${wrapped}</blockquote>`,
+          `<table><tr><td>${wrapped}</td><th>${wrapped}</th></tr></table>`,
+          `<TABLE><TR><TH>${wrapped}</TH></TR><TR><TD>${wrapped}</TD></TR></TABLE>`,
+          `<table><tbody><tr><td>${wrapped}${list}</td></tr></tbody></table>${list}`,
+          `<ul><li><table><tr><td>${wrapped}</td></tr></table></li></ul>`,
+          `<table><tr><td>${wrapped}<td>${list}`,
+          `<p>Before<table><tr><td><!-- cell -->${wrapped}</table>After</p>`,
+          `<table><tr><td><noscript>${wrapped}</noscript></td></tr></table>`,
+        ];
+        for (const [index, html] of inputs.entries()) {
+          const label = `tag=${tag}, item=${item}, depth=${depth}, repair=${index}, input=${html}`;
+          compareIR(html, label, 2);
+          compareWysiwyg(html, label, 2);
+        }
+      }
+    }
+  }
+});

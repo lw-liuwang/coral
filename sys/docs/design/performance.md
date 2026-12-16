@@ -1586,3 +1586,52 @@ the local baseline. The JavaScript assets are unchanged. No new latency
 measurement was made. This retirement does not establish a speed gain.
 Source inventories, failed fixtures, checks, and proof records remain in
 workspace `tmp/vditor-retirement-20261215/`. The four broad goals remain open.
+
+## Rejected Lute list guard and shared history calculation
+
+This candidate tested list type before table-cell ancestor searches in Lute.
+It also calculated the ordinary live history state once per transaction.
+Runtime snapshot reconfiguration kept its original initialization rule after
+a focused original-versus-candidate test exposed a regression.
+
+One fixed A1/B1/B2/A2 application series used plain, formatted, and table notes
+with 100 and 1,600 sections. A is the baseline. B is the candidate.
+Edits were at the end of each note. Each phase had five warm and fifteen
+measured insert/Backspace pairs per case. Each variant has thirty measured
+samples per case and operation. CPU profiling was off. The main measure runs
+from a trusted keydown to the first canonical Markdown update. The separate
+animation-frame measure ends before physical paint. Statistics use the
+conventional pooled median and nearest-rank p95. Times below are milliseconds.
+
+| 1,600-section note | Operation | A median | B median | A p95 | B p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Plain | Insert | 190.00 | 195.60 | 207.50 | 216.40 |
+| Plain | Delete | 196.00 | 200.25 | 214.70 | 242.30 |
+| Formatted | Insert | 784.55 | 590.05 | 985.10 | 705.20 |
+| Formatted | Delete | 797.45 | 616.90 | 1018.50 | 831.20 |
+| Tables | Insert | 412.00 | 332.15 | 488.30 | 422.70 |
+| Tables | Delete | 410.75 | 333.30 | 477.10 | 431.70 |
+
+The geometric mean of the six long-note median ratios is 0.85849.
+However, plain-note deletion p95 fails both preset control gates.
+Canonical p95 rises from 214.70 to 242.30 against a 238.17 limit.
+Next-frame p95 rises from 219.10 to 248.30 against a 243.01 limit.
+The candidate is rejected. Both runtime files are restored to the baseline.
+The series was not repeated and its gates were not changed to accept it.
+These samples do not establish the cause of the tail increase or a separate
+gain from either change.
+
+All recorded output hashes agree across variants. Every deletion returns
+the exact original source. The candidate's complete 340-path source snapshot,
+111 generated assets, binary, and installed manifest match after timing.
+A1 working source changed during preparation, while its frozen baseline
+binary and embedded assets stayed fixed. Runtime asset records cover loaded
+JavaScript, not every served resource. The method was written before A1;
+the phase reports do not independently anchor its earlier hash.
+
+Keep the new original-runtime table/list differential cases and snapshot
+initialization and inverse-read cases. The rejected source, full samples,
+counterexamples, and validation records remain in workspace
+`tmp/vditor-export-next/`. This step retains no new speed gain. Finite headless
+Linux samples do not establish native Windows, IME, physical display latency,
+or a 100-fold gain. The four broad goals remain open.

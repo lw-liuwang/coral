@@ -1603,3 +1603,29 @@ Code, reference, pipe, break, and source encoding steps keep their paths.
 The source-fork tests use the real DOM codec and Lute for finite generated
 encodings and repeated conversions. This is a conditional source argument,
 not a formal proof of DOM semantics, the parser, or the whole codec.
+
+## Live snapshot initialization
+
+Runtime reconfiguration can supply a new public snapshot initializer.
+It must retain that snapshot even when no content edit occurs.
+Inverse effects still use the starting snapshot and history HTML.
+The public snapshot and canonical history HTML can therefore represent
+separate versions during that transaction. A private reducer that always
+uses the starting snapshot can discard the new initializer.
+A fixed reconfiguration case reproduces this counterexample. It checks
+later live edits, undo, and redo. Another case reads inverse effects before
+the transaction state is first requested. It checks repeated restoration
+and both extension orders. The generated history cases still check source
+changes, effect order, and nonhistorical display drift. These finite tests
+do not prove every CodeMirror configuration or history.
+
+## Fragment export does not always compose
+
+Whole-note export is not always a join of independent block exports.
+In a middle `<p> leading</p>`, complete export retains the leading space.
+The standalone fragment export trims it. Empty paragraphs, reference and
+footnote definitions, and tables also have context-dependent separators.
+The isolated native-DOM conversion checks retain these counterexamples in
+workspace `tmp/vditor-export-next/`. Certifying one normalized baseline does
+not certify a later changed block. Keep complete export until the changed
+block and its context have a valid composition rule.

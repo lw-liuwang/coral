@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { history, invertedEffects, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
-import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state';
+import { EditorState, StateEffect, Transaction, type TransactionSpec } from '@codemirror/state';
 import {
   liveSnapshot,
   liveSnapshotHistory,
@@ -146,6 +146,68 @@ test('multiple source changes and ordered live effects restore exact documents a
   assert.deepEqual(view.read(), source);
   assert.equal(view.redo(), true);
   assert.deepEqual(view.read(), { ...source, snapshot: final });
+});
+
+test('runtime snapshot initialization survives reconfiguration and later undo and redo', () => {
+  const initial = { doc: 'A', snapshot: snapshot('<p>A</p>', 1) };
+  const reinitialized = snapshot('<p class="expanded">A</p><span>preview</span>', 2);
+  const view = editor(initial);
+  view.update({
+    effects: StateEffect.reconfigure.of([history(), liveSnapshotHistory, liveSnapshot.init(() => reinitialized)]),
+  });
+  assert.deepEqual(view.read(), { doc: 'A', snapshot: reinitialized });
+  assert.equal(undoDepth(view.state), 0);
+  const updated = { doc: 'AB', snapshot: snapshot('<p>AB</p>', 3) };
+  view.update({
+    changes: { from: 1, insert: 'B' },
+    effects: setLiveSnapshot.of(updated.snapshot),
+    annotations: isolateHistory.of('full'),
+  });
+  assert.deepEqual(view.read(), updated);
+  assert.equal(view.undo(), true);
+  assert.deepEqual(view.read(), { doc: 'A', snapshot: reinitialized });
+  assert.equal(view.redo(), true);
+  assert.deepEqual(view.read(), updated);
+});
+
+test('snapshot inverses read before the transaction state preserve initialization and repeated restoration', () => {
+  const initial = { doc: 'A', snapshot: snapshot('<p>A\r\n😀</p>', 1) };
+  const updated = snapshot('<p>AB</p><span>中文</span>', 2);
+  for (const historyFirst of [true, false]) {
+    let state = EditorState.create({
+      doc: initial.doc,
+      extensions: [
+        ...(historyFirst ? [history(), liveSnapshotHistory] : [liveSnapshotHistory, history()]),
+        liveSnapshot.init(() => initial.snapshot),
+      ],
+    });
+    const transaction = state.update({
+      changes: { from: 1, insert: 'B' },
+      effects: [setLiveSnapshot.of(snapshot('<p>intermediate</p>', 3)), setLiveSnapshot.of(updated)],
+      annotations: isolateHistory.of('full'),
+    });
+    const inverses = state.facet(invertedEffects).flatMap(invert => invert(transaction));
+    const repeated = state.facet(invertedEffects).flatMap(invert => invert(transaction));
+    for (const effects of [inverses, repeated]) {
+      const restored = transaction.state.update({
+        changes: transaction.changes.invert(transaction.startState.doc),
+        effects,
+        annotations: Transaction.addToHistory.of(false),
+      }).state;
+      assert.equal(restored.doc.toString(), initial.doc);
+      assert.deepEqual(restored.field(liveSnapshot), initial.snapshot);
+    }
+    state = transaction.state;
+    assert.equal(state.doc.toString(), 'AB');
+    assert.deepEqual(state.field(liveSnapshot), updated);
+    assert.equal(undoDepth(state), 1);
+    assert.equal(undo({ state, dispatch: transaction => { state = transaction.state; } }), true);
+    assert.equal(state.doc.toString(), initial.doc);
+    assert.deepEqual(state.field(liveSnapshot), initial.snapshot);
+    assert.equal(redo({ state, dispatch: transaction => { state = transaction.state; } }), true);
+    assert.equal(state.doc.toString(), 'AB');
+    assert.deepEqual(state.field(liveSnapshot), updated);
+  }
 });
 
 test('grouped keystrokes retain HTML differences and undo and redo the complete live snapshot', () => {

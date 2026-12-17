@@ -30,11 +30,16 @@ Each changed read updates these position rules for all retained units,
 including clean tables that become first or last after a move.
 
 Direct table reads reject namespaced attributes and noncanonical WBR
-elements. WBR must be an empty HTML `wbr`. Each raw text run between WBR
-elements must have paired UTF-16 surrogates. Adjacent Text nodes can split
-a valid pair. A WBR between those halves forces complete export instead.
-Without this boundary, direct cleanup can join the pair while serialized
-complete export treats the separated halves as damaged input.
+elements. WBR must be an empty HTML `wbr`.
+
+All accepted text blocks, inline elements, and table cells validate raw
+adjacent Text runs before removing WBR or U+200B. Every non-Text node ends
+a run. Each run must have paired UTF-16 surrogates. Adjacent Text nodes,
+including empty Text nodes, can split a valid pair. WBR or U+200B between
+those halves forces complete export instead. Without this boundary,
+cleanup can join the pair while serialized complete export treats the
+separated halves as damaged input. Complete fallback preserves the pinned
+exporter's behavior; it does not repair that malformed input.
 
 ## Updates and selection
 

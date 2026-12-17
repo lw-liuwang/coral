@@ -27,9 +27,15 @@ function hasIRAttributes(element: Element, root = false, headingMarker = false) 
   return true;
 }
 
-function irChildren(element: Element): IRChild[] {
+function irChildren(element: Element): IRChild[] | undefined {
   const children: IRChild[] = [];
+  let rawText = '';
   for (const node of Array.from(element.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) rawText += node.textContent;
+    else {
+      if (/[\uD800-\uDFFF]/u.test(rawText)) return undefined;
+      rawText = '';
+    }
     if (node instanceof Element && node.tagName === 'WBR' && !node.attributes.length) continue;
     if (node.nodeType !== Node.TEXT_NODE) {
       children.push({ kind: 'node', node });
@@ -41,6 +47,7 @@ function irChildren(element: Element): IRChild[] {
     if (previous?.kind === 'text') previous.value += value;
     else children.push({ kind: 'text', value });
   }
+  if (/[\uD800-\uDFFF]/u.test(rawText)) return undefined;
   for (const child of children) {
     if (child.kind === 'text') child.value = child.value.replaceAll('\t\n', '\n').replaceAll('    \n', '  \n');
   }
@@ -53,6 +60,7 @@ function isInline(child: IRChild | undefined) {
 
 function readIRChildren(element: Element, flattened = false, from = 0): string | undefined {
   const children = irChildren(element);
+  if (!children) return undefined;
   let output = '';
   for (let index = from; index < children.length; index++) {
     const child = children[index];
@@ -115,19 +123,12 @@ export function projectIRTable(table: Element): string | undefined {
     if (!cells?.length || rowIndex > 0 && cells.length !== widths.length) return undefined;
     const values: { text: string; width: number }[] = [];
     for (const [column, cell] of cells.entries()) {
-      let run = '';
       for (let child = cell.firstChild; child; child = child.nextSibling) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          run += child.textContent;
-          continue;
-        }
+        if (child.nodeType === Node.TEXT_NODE) continue;
         if (!(child instanceof Element && child.namespaceURI === 'http://www.w3.org/1999/xhtml'
           && child.localName === 'wbr' && !child.childNodes.length
           && Array.from(child.attributes).every(attribute => attribute.namespaceURI === null))) return undefined;
-        if (/[\uD800-\uDFFF]/u.test(run)) return undefined;
-        run = '';
       }
-      if (/[\uD800-\uDFFF]/u.test(run)) return undefined;
       const text = readIRChildren(cell);
       if (text === undefined || /[\x00-\x1f\x7f\u2038\[\]\\|]/u.test(text) || text !== trimCharacters(text, ' ')) return undefined;
       let width = 0;
@@ -154,7 +155,7 @@ export function projectIRTextBlock(node: Element): string | undefined {
   const heading = node.tagName !== 'P';
   const level = Number(node.tagName.slice(1));
   if (heading) {
-    const first = irChildren(node)[0];
+    const first = irChildren(node)?.[0];
     const marker = first?.kind === 'node' ? first.node : undefined;
     if (!(marker instanceof Element) || marker.tagName !== 'SPAN' || !hasIRAttributes(marker, false, true)
       || marker.getAttribute('data-type') !== 'heading-marker' || marker.childNodes.length !== 1

@@ -1750,6 +1750,18 @@ between its halves is a counterexample: direct cleanup joins the emoji,
 but serialized complete Lute export damages the separated surrogates.
 The same refusal applies to an attributed WBR between the halves and to
 isolated halves.
+
+Paragraphs, headings, and inline elements apply the same raw-run rule.
+Every non-Text node ends a run, before WBR cleanup. Validation also runs
+before U+200B removal. Otherwise, a high surrogate followed by U+200B and
+a low surrogate would become an accepted pair only after cleanup. The
+complete exporter does not perform that repair. Adjacent and empty Text
+nodes remain in one run and can split a valid pair. The boundary property
+checks these cases with pending and delivered mutation records, selection
+directions and endpoints, complete export, and fresh recovery after
+refusal. These are constructed DOM cases. They do not establish that
+ordinary keyboard input can create the malformed structures.
+
 Generated model checks cover first and last positions, moves, row and
 column changes, Unicode selections, these refusals, and fresh recovery.
 Each accepted read checks complete source and snapshot output, retained

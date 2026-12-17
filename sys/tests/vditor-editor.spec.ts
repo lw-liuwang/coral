@@ -3134,6 +3134,97 @@ test('document table units preserve cell widths structure selections and refusal
   expect(checks).toBe(980);
 });
 
+test('raw text runs keep Unicode boundaries before WBR and zero-width cleanup', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const schedules = await editor.evaluate(async root => {
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    type Part = string | { marker: 'bare' | 'attributed' };
+    const cases: { label: string; parts: Part[]; accepted: boolean }[] = [
+      { label: 'one paired Text', parts: ['A😀Z'], accepted: true },
+      { label: 'pair split across adjacent Text', parts: ['A\uD83D', '\uDE00Z'], accepted: true },
+      { label: 'pair split across empty Text', parts: ['A\uD83D', '', '\uDE00Z'], accepted: true },
+      { label: 'zero-width beside paired scalar', parts: ['A\u200b😀Z'], accepted: true },
+      { label: 'bare WBR before paired scalar', parts: ['A', { marker: 'bare' }, '😀Z'], accepted: true },
+      { label: 'attributed WBR before paired scalar', parts: ['A', { marker: 'attributed' }, '😀Z'], accepted: true },
+      { label: 'bare WBR splits pair', parts: ['A\uD83D', { marker: 'bare' }, '\uDE00Z'], accepted: false },
+      { label: 'attributed WBR splits pair', parts: ['A\uD83D', { marker: 'attributed' }, '\uDE00Z'], accepted: false },
+      { label: 'zero-width splits pair in one Text', parts: ['A\uD83D\u200b\uDE00Z'], accepted: false },
+      { label: 'zero-width splits pair across Text', parts: ['A\uD83D', '\u200b', '\uDE00Z'], accepted: false },
+      { label: 'isolated high surrogate', parts: ['A\uD83DZ'], accepted: false },
+      { label: 'isolated low surrogate', parts: ['A\uDE00Z'], accepted: false },
+    ];
+    let schedules = 0;
+    for (const kind of ['paragraph', 'heading', 'inline']) {
+      for (const delivered of [false, true]) for (const example of cases) {
+        const label = `${kind}/${delivered}/${example.label}`;
+        const body = kind === 'heading'
+          ? '<h1 data-block="0" data-marker="#"><span data-type="heading-marker"># </span></h1>'
+          : kind === 'inline' ? '<p data-block="0"><span data-type="strong"><strong></strong></span></p>'
+            : '<p data-block="0"></p>';
+        root.innerHTML = '<p>Before</p>' + body + '<p>After</p>';
+        const block = root.children[1];
+        const field = kind === 'inline' ? block.querySelector('strong')! : block;
+        const prefix = Array.from(field.childNodes);
+        const setParts = (parts: Part[]) => {
+          const nodes = parts.map(part => {
+            if (typeof part === 'string') return document.createTextNode(part);
+            const marker = document.createElement('wbr');
+            if (part.marker === 'attributed') marker.setAttribute('data-v-caret', '');
+            return marker;
+          });
+          field.replaceChildren(...prefix, ...nodes);
+          return nodes.filter((node): node is Text => node.nodeType === Node.TEXT_NODE);
+        };
+        const expected = kind === 'heading' ? 'Before\n\n# A😀Z\n\nAfter\n' : 'Before\n\nA😀Z\n\nAfter\n';
+        const read = (accepted: boolean, stage: string) => {
+          const actual = fixture.read();
+          if (actual.accepted !== accepted || actual.rootClones || actual.rootHTMLReads ||
+            accepted && actual.markdown !== expected) throw new Error(`${label}/${stage}: ${JSON.stringify(actual)}`);
+          return actual;
+        };
+        const initial = setParts(['A😀Z']);
+        selection.setBaseAndExtent(initial[0], 1, initial[0], 1);
+        fixture.start();
+        if (read(true, 'baseline').hadBefore) throw new Error(label + ': baseline was retained');
+        let texts = setParts(example.parts);
+        selection.setBaseAndExtent(texts[0], 0, texts.at(-1)!, texts.at(-1)!.length);
+        if (delivered) await Promise.resolve();
+        const parsed = window.nativeIRFixture([{ html: root.innerHTML }])[0];
+        if (example.accepted) {
+          if (parsed.projected !== expected || parsed.expected !== expected || parsed.actual !== expected || parsed.fullExports !== 0 || !parsed.unchanged) {
+            throw new Error(`${label}/parsed acceptance: ${JSON.stringify(parsed)}`);
+          }
+        } else if (parsed.projected !== undefined || parsed.textBlocks[1] !== undefined ||
+          parsed.actual !== parsed.expected || parsed.fullExports !== 1 || !parsed.unchanged) {
+          throw new Error(`${label}/parsed refusal: ${JSON.stringify(parsed)}`);
+        }
+        read(example.accepted, 'changed raw run');
+        if (!example.accepted) {
+          texts = setParts(['A\uD83D', '', '\uDE00Z']);
+          selection.setBaseAndExtent(texts.at(-1)!, texts.at(-1)!.length, texts[0], 0);
+          if (delivered) await Promise.resolve();
+          if (read(true, 'recovery').hadBefore) throw new Error(label + ': refusal kept its accepted base');
+        }
+        const first = texts[0];
+        const last = texts.at(-1)!;
+        selection.setBaseAndExtent(first, 0, last, last.length);
+        read(true, 'forward selection');
+        selection.setBaseAndExtent(last, last.length, first, 0);
+        read(true, 'backward selection');
+        selection.setBaseAndExtent(first, first.length, first, first.length);
+        read(true, 'Text endpoint');
+        selection.setBaseAndExtent(field, prefix.length, field, field.childNodes.length);
+        read(true, 'element endpoints');
+        fixture.destroy();
+        schedules++;
+      }
+    }
+    return schedules;
+  });
+  expect(schedules).toBe(72);
+});
+
 test('document units preserve Unicode partitions at every paragraph position', async ({ page }) => {
   test.setTimeout(90_000);
   const editor = await openEditor(page, 'Host\n');

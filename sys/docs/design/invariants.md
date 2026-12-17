@@ -378,7 +378,7 @@ The 2026-12-01 audit of public history through `5aa06f6` recorded **47 active re
 | Drawer preferences and fresh confirmation approval: `217e2f3`, `25e0bf5` | The two generated browser traces described above | Clipboard, focus, reading restoration, motion timing, and no-JavaScript behavior retain their scenario tests. |
 | Move/trash/restore ownership: `80d2dae`, `fe0c841`, current counterexample fixes | [lifecycle properties](../../tests/lifecycle_properties.rs) for plain-note lifecycles; [recovery tests](../../rust/recovery_tests.rs) for transfer, wrapper, and batch recovery | Selected replacement/rollback schedules and private-namespace assumptions, not all interruptions or power failures. The removed Go concurrent-editor fuzz domain is not fully reproduced. |
 | Offline package contents and usable interface URLs: `a89a545` | [archives.property.test.ts](../../tests/archives.property.test.ts): tar/ar checks, whitelist, determinism, and structural ELF rejection; [Rust CLI properties](../../tests/runtime_properties.rs) and private URL-set properties | Current Rust checks empty discovery, duplicates, permutations, and a fixed address catalog. Rust and former Go rules differ for broadcast, mapped IPv6, and adapter state. These checks do not establish executable loading, systemd installation state, arbitrary network discovery, or full former Go fuzz coverage. |
-| Cache freshness, Git staging, forms/import outcomes, and service startup: `816e59a`, `217e2f3`, `a89a545` | Current cache/snapshot and Git properties, regression and browser scenarios, finite real-binary help/version and occupied-port properties, cross-platform server cancellation properties, native stdio EOF lifecycle properties, and one Unix HTTP SIGTERM lifecycle case | Full generated coverage remains incomplete. Desktop initialization, SIGINT, stdio signal shutdown, Windows console signals, active connection-drain schedules, and arbitrary filesystem schedules remain outside these checks. Release-language/branding requirements from `5aa06f6` also require editorial review. |
+| Cache freshness, Git staging, forms/import outcomes, and service startup: `816e59a`, `217e2f3`, `a89a545` | Current cache/snapshot, Git, and [import outcome properties](../../tests/import_outcomes_properties.rs), regression and browser scenarios, finite real-binary help/version and occupied-port properties, cross-platform server cancellation properties, native stdio EOF lifecycle properties, and one Unix HTTP SIGTERM lifecycle case | Full generated coverage remains incomplete. Desktop initialization, SIGINT, stdio signal shutdown, Windows console signals, active connection-drain schedules, and arbitrary filesystem schedules remain outside these checks. Release-language/branding requirements from `5aa06f6` also require editorial review. |
 | Linux new-file sharing permissions: `af819863` | [stdio properties](../../tests/stdio_transport_properties.rs) create notes and directories under the packaged mask and the historical private mask | Finite Unix creation inputs, exact permission bits, owner IDs, group IDs, and bytes. No separate-user read, installed systemd service, ACL, or mount-policy check. |
 
 Seven retired families concern the removed Python/LLM wiki, journals/jobs, templates/pins, old editor routes, and Docker build path. Their removal was recorded in the earlier rebuilds, including `c651c5c` and `3bca84a`; it is not code reduction achieved by this iteration. Remaining reference-only TypeScript tests do not by themselves validate Rust. Native HTTP scenarios in that directory exercise Rust directly.
@@ -458,7 +458,7 @@ The final 132 release inputs match the prior successful no-expiry Windows build 
 
 ## Go page layer retirement
 
-The finite Go HTTP and page assertions now run against the Rust program. The [native HTTP tests](../../tests/reference/web-mcp.test.ts) retain the first deletion receipt after a second deletion, restore from the form returned after result storage fails, and check all six outcomes in one mixed upload. They also retain form input and context, logical sibling order, translation selection, the four-page navigation matrix, shared Web/MCP writes, and cross-origin rejection. Existing native read properties retain the Web pagination bounds. The migration map records every old assertion and its current check.
+The finite Go HTTP and page assertions now run against the Rust program. The [native HTTP tests](../../tests/reference/web-mcp.test.ts) retain the first deletion receipt after a second deletion and restore from the form returned after result storage fails. The [native import properties](../../tests/import_outcomes_properties.rs) replace the former six-file mixed-upload example with generated per-input outcome checks. The native HTTP tests also retain form input and context, logical sibling order, translation selection, the four-page navigation matrix, shared Web/MCP writes, and cross-origin rejection. Existing native read properties retain the Web pagination bounds. The migration map records every old assertion and its current check.
 
 The [concurrent HTTP properties](../../tests/concurrent_http_properties.rs) use three fixed content pairs and a real loopback server. Four Web reads, four MCP reads, and one versioned Web write start at a barrier. Each read must match a complete validated before or after response. Independent disk bytes fix the expected body and metadata. The tests check their hashes, public fields, final saved bytes, and stale-write rejection. Two preview lock states check that preview creates no write lock and completes while a separately opened file holds the OS lock. The complete data tree must stay unchanged.
 
@@ -1852,3 +1852,29 @@ indices, cleanup, outside endpoints, and no range. Capture must preserve
 live node and Range identities as well as their values. These finite checks
 cover ordinary, synchronously stable IR DOM. They do not prove browser
 Range behavior, custom-element clone reactions, arbitrary DOM, or native IME.
+
+## Generated import outcomes
+
+Historical commit `217e2f3` replaced aggregate import counts with one result
+for each input file. The native [import properties](../../tests/import_outcomes_properties.rs)
+check the real multipart extractor, router, saved result, rendered report,
+and successful document routes.
+
+The five-file catalog contains two identical filenames with distinct
+bodies, invalid YAML, invalid UTF-8, and an unsupported extension.
+All 120 input orders run for two names and two directories.
+Forty further cases block result storage and require the complete result
+in the immediate response. Twenty-four cases place a file of exactly
+16 MiB + 1 in each batch position. Each fixture preserves an existing
+same-name note and an attachment. Successful imports must keep their
+independent input bodies and use the expected collision suffix in input
+order. The download and API must return the complete saved bytes.
+
+The source from before the historical change drops individual rejection
+details. A separate Rust mutation restores that loss while retaining
+the current transport. The generated property rejects this mutation.
+This is a sensitivity check, not execution of the historical Go binary.
+The checks replace one fixed mixed-upload scenario. The other upload
+scenario still checks `.markdown`, Unicode names, and typed metadata.
+These finite inputs do not prove arbitrary multipart parsing, storage
+failures, filesystem schedules, crashes, or native Windows behavior.

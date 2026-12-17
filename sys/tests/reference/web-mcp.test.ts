@@ -638,57 +638,6 @@ test('upload preserves Unicode filenames, rejects unsupported files, and never o
   assert.deepEqual(docs[0].metadata.custom, ['one', 'two']);
 });
 
-test('one mixed upload records every outcome, preserves successes and keeps the report out of its URL', async () => {
-  const { base, registry } = await fixture();
-  const files = [
-    ['valid.md', '# Valid'],
-    ['valid.md', '# Duplicate'],
-    ['broken.md', '---\nbad: [\n---\n# Broken'],
-    ['encoding.md', new Uint8Array([0xff, 0xfe])],
-    ['plain.txt', 'Unsupported'],
-    ['large.md', 'a'.repeat(16 * 1024 * 1024 + 1)],
-  ] as const;
-  const form = new FormData();
-  form.append('vault', 'default');
-  for (const [name, content] of files) form.append('files', new Blob([content]), name);
-  const response = await fetch(base + '/upload', { method: 'POST', body: form, redirect: 'manual' });
-  assert.equal(response.status, 303);
-  const destination = new URL(response.headers.get('location')!, base);
-  const result = destination.searchParams.get('result');
-  assert.ok(result);
-  assert.match(result, /^[0-9a-f-]{36}$/);
-  assert.equal(destination.pathname, '/');
-  assert.equal(destination.searchParams.get('vault'), 'default');
-  assert.equal(destination.searchParams.get('directory'), '');
-  assert.deepEqual([...destination.searchParams.keys()].sort(), ['directory', 'result', 'vault']);
-  for (const [name] of files) assert.ok(!decodeURIComponent(destination.search).includes(name));
-  const saved = JSON.parse(readFileSync(join(registry.config.data_dir, '.coral/web-results', result + '.json'), 'utf8'));
-  assert.equal(saved.imports.length, 6);
-  assert.deepEqual(saved.imports.map((item: { name: string }) => item.name), files.map(([name]) => name));
-  assert.deepEqual(saved.imports.slice(0, 2).map((item: { path: string }) => item.path), ['valid.md', 'valid-2.md']);
-  for (const [index, reason] of [[2, /YAML/], [3, /UTF-8/], [4, /\.md/], [5, /16 MiB/]] as const) {
-    assert.match(saved.imports[index].reason, reason);
-    assert.equal(saved.imports[index].uri, undefined);
-  }
-  assert.deepEqual(registry.scan('default').documents.map(doc => doc.relative).sort(), ['valid-2.md', 'valid.md']);
-  for (const [index, body] of ['# Valid', '# Duplicate'].entries()) {
-    const uri = saved.imports[index].uri;
-    assert.equal(registry.document(uri).body, body);
-    const page = await fetch(base + '/document?' + new URLSearchParams({ uri }));
-    assert.equal(page.status, 200);
-    const read = await fetch(base + '/api/document?' + new URLSearchParams({ uri }));
-    assert.equal(read.status, 200);
-    assert.ok((await read.json()).content.endsWith(body));
-  }
-  const report = await fetch(destination);
-  assert.equal(report.status, 200);
-  const html = await report.text();
-  assert.ok(html.includes('已导入 2 个文档，4 个文件未导入'));
-  assert.ok(html.includes('查看逐文件结果'));
-  for (const name of ['valid.md', 'valid-2.md', 'broken.md', 'encoding.md', 'plain.txt', 'large.md']) assert.ok(html.includes(name));
-  for (const reason of [/YAML/, /UTF-8/, /\.md/, /16 MiB/]) assert.match(html, reason);
-});
-
 test('directory browsing and uploads preserve arbitrary YAML types as ordinary properties', async () => {
   const { base, registry, project } = await fixture();
   writeFileSync(join(project, 'docs/legacy.md'), '---\ntype: custom-type\ntags: [研发]\n---\n旧文档');

@@ -1115,6 +1115,18 @@ source and live edits. Inverse history effects store HTML changes and
 selection context. Selection and preview updates can replace the current
 snapshot without adding an undo step.
 
+The current host does not change canonical source in transactions with
+`Transaction.addToHistory.of(false)`. The two explicit nonhistorical
+dispatches leave canonical source unchanged. The shared
+history extension does not support arbitrary nonhistorical source changes.
+A pure-state counterexample starts with `A`, appends live `B`, appends
+source-only `C` outside history, and then calls undo. The current extension
+throws a change-set length error. CodeMirror alone restores `AC`. Other
+schedules can restore source with a mismatched live snapshot. No ordinary
+host producer was found for this unsupported input. These are executable
+counterexamples and a source audit, not a proof of all browser schedules.
+Records remain in workspace `tmp/history-source-boundary-a530a5b/`.
+
 A mode change flushes pending live input and separates history groups.
 When a source change has no matching live snapshot, the adapter rebuilds
 the live DOM from Markdown. There is no general mapping between source

@@ -280,12 +280,13 @@ export function createVditorRenderer(context: RenderContext) {
       if (selection?.anchorNode && wiki.contains(selection.anchorNode)) wiki.classList.add('vditor-ir__node--expand');
     }
     root.querySelectorAll<HTMLElement>('.vditor-ir__preview').forEach(previewRender);
+    let referenceDefinitions: string | undefined;
     for (const image of Array.from(root.querySelectorAll<HTMLImageElement>('[data-type="img"] > img'))) {
       const node = image.parentElement!;
       const destination = node.querySelector('.vditor-ir__marker--link')?.textContent ?? '';
       if (!destination || /^(?:[a-z][a-z\d+.-]*:|\/\/|#|\/)/i.test(destination)) continue;
-      const definitions = root.querySelectorAll('[data-type="link-ref-defs-block"]');
-      const source = sourceText(node) + (destination.startsWith('[') ? '\n\n' + Array.from(definitions, definition => definition.textContent).join('\n') : '');
+      const source = sourceText(node) + (destination.startsWith('[')
+        ? '\n\n' + (referenceDefinitions ??= Array.from(root.querySelectorAll('[data-type="link-ref-defs-block"]'), definition => definition.textContent).join('\n')) : '');
       if (states.get(image)?.key === source) continue;
       states.set(image, { key: source });
       void resolveMarkdown(source).then(html => {
@@ -294,6 +295,7 @@ export function createVditorRenderer(context: RenderContext) {
         const src = resolved.getAttribute('src');
         if (src !== null) image.src = src;
       }).catch(() => {});
+      referenceDefinitions = undefined;
     }
   }
 

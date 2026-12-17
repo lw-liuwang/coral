@@ -96,6 +96,19 @@ Each adjacent raw Text run must have paired UTF-16 surrogates before WBR
 or U+200B cleanup. Splitting a pair across WBR or U+200B requires complete
 export. Fallback keeps the pinned exporter's behavior for damaged input.
 
+## Image reference rendering
+
+Direct relative images do not read reference definitions. Between image
+resolver calls, reference images share one definitions string within the
+render call. An empty definitions string is a valid shared value.
+
+The image resolver can call a language function before it reads the
+request cache. That function can change the definition blocks. The
+renderer therefore clears its local definitions value after every
+resolver call, including direct images and cached requests. The next
+reference image reads the current definitions. Each render starts with
+no shared value, so later definition edits remain visible.
+
 ## History and verification limits
 
 The session owns application history. Known display and selection changes

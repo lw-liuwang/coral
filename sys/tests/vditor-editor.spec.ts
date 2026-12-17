@@ -1384,6 +1384,240 @@ test('image references retain the destination, title and usage through edits', a
   });
 });
 
+async function renderWithImageDefinitionReads(page: Page) {
+  return page.evaluate(() => {
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const query = root.querySelectorAll;
+    let definitionReads = 0;
+    Object.defineProperty(root, 'querySelectorAll', { configurable: true, value(selector: string) {
+      if (selector === '[data-type="link-ref-defs-block"]') definitionReads++;
+      return query.call(root, selector);
+    } });
+    try {
+      adapter.render();
+      return { definitionReads, editorRoot: root.matches('pre.vditor-reset[contenteditable="true"]') };
+    } finally { Reflect.deleteProperty(root, 'querySelectorAll'); }
+  });
+}
+
+test('direct relative image renders do not read reference definitions in the real editor root', async ({ page }) => {
+  const original = '![First](fixture-image.svg?direct=one "One")\n\n![Second](./fixture-image.svg?direct=two "Two")\n\nTail marker\n\n[unused]: fixture-image.svg?unused "Unused"\n';
+  await openEditor(page, 'Host\n');
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, true), original);
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  await expect(editor.locator('[data-type="img"] > img')).toHaveCount(2);
+  for (const image of await editor.locator('[data-type="img"] > img').all()) {
+    await expect(image).toHaveAttribute('src', '/fixture-image.svg');
+  }
+  expect(await value(page)).toBe(original);
+  for (let render = 0; render < 2; render++) {
+    expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 0, editorRoot: true });
+    expect(await value(page)).toBe(original);
+  }
+});
+
+test('reference image renders share unchanged definitions and retain exact session history', async ({ page }) => {
+  const original = '![First][shared]\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?old "Old"\n';
+  const changed = '![First][shared]\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?new "New"\n';
+  const withoutDefinitions = '![First][shared]\n\n![Second][shared]\n\nTail marker\n';
+  const oldSources = ['![First][shared]\n\n[shared]: fixture-image.svg?old "Old"\n', '![Second][shared]\n\n[shared]: fixture-image.svg?old "Old"\n'];
+  const newSources = ['![First][shared]\n\n[shared]: fixture-image.svg?new "New"\n', '![Second][shared]\n\n[shared]: fixture-image.svg?new "New"\n'];
+  const emptySources = ['![First][shared]\n\n', '![Second][shared]\n\n'];
+  const previews = new Map([
+    ...oldSources.map(source => [source, '/fixture-image.svg?phase=old'] as const),
+    ...newSources.map(source => [source, '/fixture-image.svg?phase=new'] as const),
+    ...emptySources.map(source => [source, '/fixture-image.svg?phase=empty'] as const),
+  ]);
+  const requests: string[] = [];
+  await page.route('**/api/preview', async route => {
+    const body: { markdown: string } = route.request().postDataJSON();
+    const destination = previews.get(body.markdown);
+    if (!destination) throw new Error('Unexpected image preview source: ' + JSON.stringify(body.markdown));
+    requests.push(body.markdown);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: `<p><img src="${destination}" alt="Resolved"></p>` }) });
+  });
+  await openEditor(page, 'Host\n');
+  await page.evaluate(markdown => window.mountVditorFixture(markdown, true), original);
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  const images = editor.locator('[data-type="img"] > img');
+  const definitions = editor.locator('[data-type="link-ref-defs-block"]');
+  await expect(images).toHaveCount(2);
+  await expect(definitions).toHaveCount(1);
+  await expect.poll(() => requests.slice().sort()).toEqual(oldSources.slice().sort());
+  for (const image of await images.all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg?phase=old');
+  expect(await value(page)).toBe(original);
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 1, editorRoot: true });
+
+  await definitions.evaluate(definition => { definition.textContent = '[shared]: fixture-image.svg?new "New"\n'; });
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 2, editorRoot: true });
+  await expect.poll(() => requests.slice().sort()).toEqual([...oldSources, ...newSources].sort());
+  for (const image of await images.all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg?phase=new');
+  expect(await value(page)).toBe(changed);
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 1, editorRoot: true });
+  await verifyUndoRedo(page, original, changed);
+
+  await definitions.evaluate(definition => { definition.textContent = ''; });
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 2, editorRoot: true });
+  await expect.poll(() => requests.slice().sort()).toEqual([...oldSources, ...newSources, ...emptySources].sort());
+  for (const image of await images.all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg?phase=empty');
+  expect(await value(page)).toBe(withoutDefinitions);
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 1, editorRoot: true });
+  await verifyUndoRedo(page, changed, withoutDefinitions);
+
+  await definitions.evaluate(definition => { definition.textContent = '[shared]: fixture-image.svg?new "New"\n'; });
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 2, editorRoot: true });
+  for (const image of await images.all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg?phase=new');
+  expect(await value(page)).toBe(changed);
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 1, editorRoot: true });
+  await definitions.evaluate(definition => definition.remove());
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 2, editorRoot: true });
+  await expect(definitions).toHaveCount(0);
+  for (const image of await images.all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg?phase=empty');
+  expect(await value(page)).toBe(withoutDefinitions);
+  expect(await renderWithImageDefinitionReads(page)).toEqual({ definitionReads: 1, editorRoot: true });
+  await verifyUndoRedo(page, changed, withoutDefinitions);
+  expect(requests.slice().sort()).toEqual([...oldSources, ...newSources, ...emptySources].sort());
+});
+
+test('generated mixed image renders keep the definition query bound and exact original source', async ({ page }) => {
+  type ImageKind = 'direct' | 'reference' | 'absolute';
+  const cases: ImageKind[][] = [[], ['direct'], ['reference'], ['absolute'], ['direct', 'reference', 'absolute']];
+  const kinds: ImageKind[] = ['direct', 'reference', 'absolute'];
+  let random = 0x3e7e7e;
+  const next = () => { random = (Math.imul(random, 1664525) + 1013904223) >>> 0; return random >>> 8; };
+  for (let count = 0; count <= 24; count++) cases.push(Array.from({ length: count }, () => kinds[next() % kinds.length]));
+  await page.goto(origin);
+  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+  await page.evaluate(() => window.mountVditorFixture('Host\n', true));
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  for (const [index, images] of cases.entries()) {
+    const definitions = ['[unused]: fixture-image.svg?unused "Unused"'];
+    const contributions = images.map((kind, image) => {
+      if (kind === 'direct') return `![Direct ${image}](fixture-image.svg?direct=${image} "Direct")`;
+      if (kind === 'absolute') return `![Absolute ${image}](/fixture-image.svg?absolute=${image} "Absolute")`;
+      definitions.push(`[ref-${image}]: fixture-image.svg?reference=${image} "Reference"`);
+      return `![Reference ${image}][ref-${image}]`;
+    });
+    const original = [...contributions, 'Tail marker', ...definitions].join('\n\n') + '\n';
+    const label = `case=${index}, kinds=${images.join(',')}`;
+    await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), original);
+    expect(await editor.locator('[data-type="img"] > img').count(), label).toBe(images.length);
+    for (let render = 0; render < 2; render++) {
+      expect(await renderWithImageDefinitionReads(page), label).toEqual({
+        definitionReads: Number(images.includes('reference')), editorRoot: true,
+      });
+      expect(await value(page), label).toBe(original);
+    }
+  }
+});
+
+test('a language callback can update definitions for later reference images in the same render', async ({ page }) => {
+  const original = '![First][shared]\n\n![Middle](fixture-image.svg?direct=old)\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?old "Old"\n';
+  const oldSources = ['![First][shared]\n\n[shared]: fixture-image.svg?old "Old"\n', '![Middle](fixture-image.svg?direct=old)', '![Second][shared]\n\n[shared]: fixture-image.svg?old "Old"\n'];
+  const changedOld = '![Changed][shared]\n\n[shared]: fixture-image.svg?old "Old"\n';
+  const changedNew = '![Changed][shared]\n\n[shared]: fixture-image.svg?new "New"\n';
+  const firstNew = '![First][shared]\n\n[shared]: fixture-image.svg?new "New"\n';
+  const secondNew = '![Second][shared]\n\n[shared]: fixture-image.svg?new "New"\n';
+  const directChanged = '![Middle](fixture-image.svg?direct=changed)';
+  const directPrimed = '![Middle](fixture-image.svg?direct=primed)';
+  const schedules = [
+    {
+      boundary: 'reference',
+      changed: '![Changed][shared]\n\n![Middle](fixture-image.svg?direct=old)\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?new "New"\n',
+      afterArmedRequests: [...oldSources, changedOld, secondNew],
+      afterNextRenderRequests: [...oldSources, changedOld, secondNew, changedNew],
+      firstDestination: '/fixture-image.svg?phase=changed-old',
+      directDestination: '/fixture-image.svg?phase=direct-old',
+    },
+    {
+      boundary: 'direct',
+      changed: '![First][shared]\n\n![Middle](fixture-image.svg?direct=changed)\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?new "New"\n',
+      afterArmedRequests: [...oldSources, directChanged, secondNew],
+      afterNextRenderRequests: [...oldSources, directChanged, secondNew, firstNew],
+      firstDestination: '/fixture-image.svg?phase=old',
+      directDestination: '/fixture-image.svg?phase=direct-changed',
+    },
+    {
+      boundary: 'request-cache',
+      changed: '![First][shared]\n\n![Middle](fixture-image.svg?direct=old)\n\n![Second][shared]\n\nTail marker\n\n[shared]: fixture-image.svg?new "New"\n',
+      afterArmedRequests: [...oldSources, directPrimed, secondNew],
+      afterNextRenderRequests: [...oldSources, directPrimed, secondNew, firstNew],
+      firstDestination: '/fixture-image.svg?phase=old',
+      directDestination: '/fixture-image.svg?phase=direct-old',
+    },
+  ];
+  const previews = new Map([
+    [oldSources[0], '/fixture-image.svg?phase=old'],
+    [oldSources[1], '/fixture-image.svg?phase=direct-old'],
+    [oldSources[2], '/fixture-image.svg?phase=old'],
+    [changedOld, '/fixture-image.svg?phase=changed-old'],
+    [changedNew, '/fixture-image.svg?phase=new'],
+    [firstNew, '/fixture-image.svg?phase=new'],
+    [secondNew, '/fixture-image.svg?phase=new'],
+    [directChanged, '/fixture-image.svg?phase=direct-changed'],
+    [directPrimed, '/fixture-image.svg?phase=direct-primed'],
+  ]);
+  const requests: string[] = [];
+  await page.route('**/api/preview', async route => {
+    const body: { markdown: string } = route.request().postDataJSON();
+    const destination = previews.get(body.markdown);
+    if (!destination) throw new Error('Unexpected callback image source: ' + JSON.stringify(body.markdown));
+    requests.push(body.markdown);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ html: `<p><img src="${destination}" alt="Resolved"></p>` }) });
+  });
+  for (const schedule of schedules) await test.step(schedule.boundary, async () => {
+    await page.goto(origin);
+    await page.waitForFunction(() => Boolean(window.mountVditorFixture));
+    requests.length = 0;
+    await page.evaluate(markdown => {
+      let armedCalls = 0;
+      return window.mountVditorFixture(markdown, { language: () => {
+        const root = document.querySelector<HTMLElement>('#fixture-editor pre.vditor-reset[contenteditable="true"]');
+        if (root?.dataset.definitionCallback === 'armed' && ++armedCalls === 2) {
+          root.querySelector('[data-type="link-ref-defs-block"]')!.textContent = '[shared]: fixture-image.svg?new "New"\n';
+          root.dataset.definitionCallback = 'done';
+        }
+        return 'zh';
+      } });
+    }, original);
+    const editor = page.locator('#fixture-editor pre.vditor-reset[contenteditable="true"]');
+    const images = editor.locator('[data-type="img"] > img');
+    await expect(images).toHaveCount(3);
+    await expect.poll(() => requests.slice().sort()).toEqual(oldSources.slice().sort());
+    await expect(images.nth(0)).toHaveAttribute('src', '/fixture-image.svg?phase=old');
+    await expect(images.nth(1)).toHaveAttribute('src', '/fixture-image.svg?phase=direct-old');
+    await expect(images.nth(2)).toHaveAttribute('src', '/fixture-image.svg?phase=old');
+    expect(await value(page)).toBe(original);
+    if (schedule.boundary === 'request-cache') {
+      await editor.evaluate(root => {
+        root.querySelectorAll('[data-type="img"]')[1].querySelector('.vditor-ir__marker--link')!.textContent = 'fixture-image.svg?direct=primed';
+        window.vditorEditorFixture.render();
+      });
+      await expect.poll(() => requests.slice().sort()).toEqual([...oldSources, directPrimed].sort());
+      await expect(images.nth(1)).toHaveAttribute('src', '/fixture-image.svg?phase=direct-primed');
+    }
+    await editor.evaluate((root, boundary) => {
+      if (boundary === 'reference') root.querySelectorAll('[data-type="img"]')[0].querySelectorAll('.vditor-ir__marker--bracket')[1].textContent = 'Changed';
+      else root.querySelectorAll('[data-type="img"]')[1].querySelector('.vditor-ir__marker--link')!.textContent = boundary === 'direct' ? 'fixture-image.svg?direct=changed' : 'fixture-image.svg?direct=old';
+      (root as HTMLElement).dataset.definitionCallback = 'armed';
+      window.vditorEditorFixture.render();
+    }, schedule.boundary);
+    await expect(editor).toHaveAttribute('data-definition-callback', 'done');
+    await expect.poll(() => requests.slice().sort()).toEqual(schedule.afterArmedRequests.slice().sort());
+    await expect(images.nth(0)).toHaveAttribute('src', schedule.firstDestination);
+    await expect(images.nth(1)).toHaveAttribute('src', schedule.directDestination);
+    await expect(images.nth(2)).toHaveAttribute('src', '/fixture-image.svg?phase=new');
+    expect(await value(page)).toBe(schedule.changed);
+    await page.evaluate(() => window.vditorEditorFixture.render());
+    await expect.poll(() => requests.slice().sort()).toEqual(schedule.afterNextRenderRequests.slice().sort());
+    await expect(images.nth(0)).toHaveAttribute('src', '/fixture-image.svg?phase=new');
+    await expect(images.nth(1)).toHaveAttribute('src', schedule.directDestination);
+    await expect(images.nth(2)).toHaveAttribute('src', '/fixture-image.svg?phase=new');
+    await verifyUndoRedo(page, original, schedule.changed);
+  });
+});
+
 test('hard breaks remain real line breaks through edits, history and reopening', async ({ page }) => {
   const cases = [
     { source: 'Line one  \nLine two\n\nTail marker\n', selector: 'p', first: 'Line one', before: 'Line two', after: 'Edited line', breaks: 1 },

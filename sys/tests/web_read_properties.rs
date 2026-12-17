@@ -2,7 +2,11 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request},
 };
-use coral::{config::Config, web::App};
+use coral::{
+    config::Config,
+    content::{digest, resource_uri},
+    web::App,
+};
 use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
 use serde_json::{Value, json};
@@ -55,6 +59,153 @@ async fn get(app: &Arc<App>, target: &str) -> (u16, HeaderMap, Value) {
     })
     .await
     .unwrap()
+}
+
+async fn document_version(app: &Arc<App>, uri: &str) -> Value {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("uri", uri)
+        .finish();
+    let (status, headers, version) = get(app, &format!("/api/document/version?{query}")).await;
+    assert_eq!(status, 200, "{uri}: {version}");
+    assert_eq!(headers["cache-control"], "no-store");
+    let (status, headers, document) = get(app, &format!("/api/document?{query}&max_chars=1")).await;
+    assert_eq!(status, 200, "{uri}: {document}");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(
+        version,
+        json!({
+            "version": document["version"],
+            "note_version": document["note_version"].as_str().unwrap_or_default(),
+        }),
+        "{uri}"
+    );
+    version
+}
+
+#[tokio::test]
+async fn generated_web_document_versions_keep_only_versions_for_unicode_titles() {
+    for repeats in [1, 4096] {
+        for newline in ["\n", "\r\n"] {
+            let (directory, app) = fixture();
+            let title = "版本 中文😀 e\u{301} ".repeat(repeats);
+            let source = format!(
+                "---\ntitle: {}\n---\n# {title}\n\nBody 中文😀.\n",
+                serde_json::to_string(&title).unwrap()
+            )
+            .replace('\n', newline);
+            let name = "标题 #%.md";
+            let path = directory.path().join("obsdian/default").join(name);
+            fs::write(&path, &source).unwrap();
+            let uri = resource_uri("default", name);
+            let version = document_version(&app, &uri).await;
+            assert_eq!(version["version"], digest(source.as_bytes()));
+            assert!(!version["note_version"].as_str().unwrap().is_empty());
+            assert_eq!(document_version(&app, &uri).await, version);
+            assert_eq!(fs::read(path).unwrap(), source.as_bytes());
+        }
+    }
+}
+
+#[tokio::test]
+async fn generated_web_document_versions_follow_refresh_and_application_writes() {
+    for (name, newline) in [("01.md", "\n"), ("中文😀 #%.md", "\r\n")] {
+        let (directory, app) = fixture();
+        let path = directory.path().join("obsdian/default").join(name);
+        let uri = resource_uri("default", name);
+        let initial_source = format!("# Initial{newline}中文😀.{newline}");
+        fs::write(&path, &initial_source).unwrap();
+        let initial = document_version(&app, &uri).await;
+        assert_eq!(initial["version"], digest(initial_source.as_bytes()));
+        let external_source = format!("# External{newline}Changed 中文😀.{newline}");
+        fs::write(&path, &external_source).unwrap();
+        assert_eq!(document_version(&app, &uri).await, initial);
+        app.refresh();
+        let external = document_version(&app, &uri).await;
+        assert_eq!(external["version"], digest(external_source.as_bytes()));
+        assert_ne!(external["version"], initial["version"]);
+        assert_ne!(external["note_version"], initial["note_version"]);
+        app.execute(true, |registry| {
+            registry.update(
+                &uri,
+                "# Saved\nApplication write 中文😀.\n",
+                external["version"].as_str().unwrap(),
+            )
+        })
+        .unwrap();
+        let saved_bytes = fs::read(&path).unwrap();
+        assert!(
+            std::str::from_utf8(&saved_bytes)
+                .unwrap()
+                .contains("Application write 中文😀.")
+        );
+        let saved = document_version(&app, &uri).await;
+        assert_eq!(saved["version"], digest(&saved_bytes));
+        assert_ne!(saved["version"], external["version"]);
+        assert_ne!(saved["note_version"], external["note_version"]);
+        assert_eq!(document_version(&app, &uri).await, saved);
+    }
+}
+
+#[tokio::test]
+async fn generated_web_document_versions_track_peers_and_keep_incomplete_families_readable() {
+    for primary in [false, true] {
+        let (directory, app) = fixture();
+        let root = directory.path().join("obsdian/default");
+        let selected = format!(
+            "---\ncoral_note_id: 00000000-0000-0000-0000-000000000001\ncoral_language: zh\ncoral_primary: {primary}\n---\n# 中文😀\n"
+        );
+        let peer = format!(
+            "---\ncoral_note_id: 00000000-0000-0000-0000-000000000001\ncoral_language: en\ncoral_primary: {}\n---\n# English\n",
+            !primary
+        );
+        fs::write(root.join("01.md"), &selected).unwrap();
+        fs::write(root.join("02.md"), &peer).unwrap();
+        let initial = document_version(&app, URI).await;
+        assert_eq!(initial["version"], digest(selected.as_bytes()));
+        assert!(!initial["note_version"].as_str().unwrap().is_empty());
+        fs::write(root.join("02.md"), format!("{peer}Peer changed 中文😀.\n")).unwrap();
+        assert_eq!(document_version(&app, URI).await, initial);
+        app.refresh();
+        let changed_peer = document_version(&app, URI).await;
+        assert_eq!(changed_peer["version"], initial["version"]);
+        assert_ne!(changed_peer["note_version"], initial["note_version"]);
+        fs::write(root.join("02.md"), [0xff]).unwrap();
+        app.refresh();
+        let incomplete = document_version(&app, URI).await;
+        assert_eq!(
+            incomplete,
+            json!({"version": digest(selected.as_bytes()), "note_version": ""})
+        );
+        assert_eq!(fs::read(root.join("01.md")).unwrap(), selected.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn generated_web_document_versions_keep_read_errors_after_cached_file_deletion() {
+    let (directory, app) = fixture();
+    for (uri, expected_status) in [
+        (None, 400),
+        (Some("not-a-coral-uri"), 400),
+        (Some("coral://vault/default/missing.md"), 404),
+    ] {
+        let query = uri.map_or_else(String::new, |uri| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("uri", uri)
+                .finish()
+        });
+        let (status, _, actual) = get(&app, &format!("/api/document/version?{query}")).await;
+        let (read_status, _, expected) = get(&app, &format!("/api/document?{query}")).await;
+        assert_eq!(status, expected_status, "{uri:?}: {actual}");
+        assert_eq!(read_status, expected_status, "{uri:?}: {expected}");
+        assert_eq!(actual, expected);
+    }
+    document_version(&app, URI).await;
+    fs::remove_file(directory.path().join("obsdian/default/01.md")).unwrap();
+    let (status, _, actual) = get(&app, &format!("/api/document/version?uri={URI}")).await;
+    let (read_status, _, expected) = get(&app, &format!("/api/document?uri={URI}")).await;
+    assert_eq!(status, 404, "{actual}");
+    assert_eq!(read_status, 404, "{expected}");
+    assert_eq!(actual, expected);
 }
 
 fn assert_bytes(directory: &tempfile::TempDir) {

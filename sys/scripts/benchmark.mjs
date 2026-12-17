@@ -72,7 +72,7 @@ try {
     catalog: '/', directory: '/?vault=bench&directory=group-00',
     root_directory: '/?vault=bench',
     document: '/document?' + new URLSearchParams({ uri }),
-    version_check: '/api/document?' + new URLSearchParams({ uri, max_chars: '1' }),
+    version_check: '/api/document/version?' + new URLSearchParams({ uri }),
     search: '/api/search?vault=bench&q=KV%20bandwidth',
   };
   const request = async path => {

@@ -1312,7 +1312,7 @@ async function expectNoRefreshControls(page: Page) {
 async function waitForReadingVersion(page: Page, uri: string): Promise<string> {
   const response = await page.waitForResponse(response => {
     const url = new URL(response.url());
-    return url.pathname === '/api/document' && url.searchParams.get('uri') === uri && url.searchParams.get('max_chars') === '1';
+    return url.pathname === '/api/document/version' && url.searchParams.get('uri') === uri;
   });
   expect(response.ok()).toBe(true);
   expect(response.request().isNavigationRequest()).toBe(false);
@@ -2046,13 +2046,13 @@ test('deep folder stays visible and long reading resumes after editing and an MC
     await expect(page.locator('[data-reading-update]')).toBeVisible();
     await expect(page.locator('article')).not.toContainText('Agent 添加的新内容。');
     const articleTop = await page.locator('article').evaluate(element => element.getBoundingClientRect().top);
-    await page.route('**/api/document?**', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '更新检查暂时不可用' }) }));
+    await page.route('**/api/document/version?**', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '更新检查暂时不可用' }) }));
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await expect(page.locator('[data-document-update-error]')).toBeVisible();
     await expect(page.locator('[data-document-update-error]')).toHaveText('更新检查暂时不可用');
     await expect(page.locator('[data-reading-update]')).toBeHidden();
     expect(await page.locator('article').evaluate(element => element.getBoundingClientRect().top)).toBe(articleTop);
-    await page.unroute('**/api/document?**');
+    await page.unroute('**/api/document/version?**');
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     await expect(page.locator('[data-reading-update]')).toBeVisible();
     await expect(page.locator('[data-document-update-error]')).toBeHidden();
@@ -2065,7 +2065,7 @@ test('deep folder stays visible and long reading resumes after editing and an MC
     page.on('framenavigated', () => navigations++);
     await page.waitForLoadState('networkidle');
     await Promise.all([
-      page.waitForResponse(response => response.url().includes('/api/document?')),
+      page.waitForResponse(response => response.url().includes('/api/document/version?')),
       page.evaluate(() => dispatchEvent(new Event('focus'))),
     ]);
     expect(navigations).toBe(0);

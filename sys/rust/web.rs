@@ -279,14 +279,19 @@ impl App {
                         )?,
                     ));
                 }
-                "/api/document" => {
-                    let value = r.read(
-                        uri,
-                        number(q, "offset", 0)?,
-                        number(q, "max_chars", 16000)?,
-                        q.get("heading").map(String::as_str),
-                        s("version"),
-                    )?;
+                "/api/document" | "/api/document/version" => {
+                    let value = if path == "/api/document/version" {
+                        let document = r.describe(r.document(uri)?);
+                        json!({"version":document.version,"note_version":document.note_version})
+                    } else {
+                        r.read(
+                            uri,
+                            number(q, "offset", 0)?,
+                            number(q, "max_chars", 16000)?,
+                            q.get("heading").map(String::as_str),
+                            s("version"),
+                        )?
+                    };
                     let mut response = response_json(200, value);
                     set_header(&mut response, "cache-control", "no-store");
                     return Ok(response);

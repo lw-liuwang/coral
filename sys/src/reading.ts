@@ -130,7 +130,7 @@ export function mountReading() {
       checking = true;
       let errorMessage = '无法检查笔记更新，请重试。';
       try {
-        const response = await fetch('/api/document?' + new URLSearchParams({ uri, max_chars: '1' }), { cache: 'no-store', headers: { Accept: 'application/json' } });
+        const response = await fetch('/api/document/version?' + new URLSearchParams({ uri }), { cache: 'no-store', headers: { Accept: 'application/json' } });
         const latest = await response.json() as { version?: string; note_version?: string; error?: string };
         if (!response.ok) {
           if (typeof latest.error === 'string') errorMessage = latest.error;

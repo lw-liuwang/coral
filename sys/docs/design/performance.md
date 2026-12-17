@@ -1947,3 +1947,40 @@ and duplicate-parse controls both fail this case. The ownership, writer,
 fingerprint, and recovery-graph code is unchanged. The solver source hash
 was updated after that review; its proof domain did not expand. Evidence
 remains in workspace `tmp/draft-navigation-audit-20261217/`.
+
+## Reading version checks
+
+The reader uses `GET /api/document/version?uri=...` on page show, focus,
+and return to a visible tab. The response contains only `version` and
+`note_version`. The old `GET /api/document?max_chars=1` request still
+allocated UTF-16 units and extracted headings from the complete document.
+The new route skips this work. The content-reading API keeps its existing
+pagination contract.
+
+The new route uses the same document access checks, read epoch, and family
+description as the content-reading API. Application writes reset the read
+epoch. Browser reload and MCP refresh discover external changes. A failed
+family description still returns the selected file version with an empty
+`note_version`. Successful responses use `Cache-Control: no-store`.
+
+A frozen Linux loopback HTTP A/B/B/A comparison uses the same four files.
+Each variant has 64 measured requests per file. All 512 measured requests
+and 128 warmups remain in the record. Timing ends after the full response
+body arrives and before JSON parsing. No build or test runs during timing.
+Median and p95 use the nearest-rank rule.
+
+| File | Old median, ms | New median, ms | Old p95, ms | New p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Small ASCII, 13 KB | 1.234 | 0.830 | 1.643 | 1.052 |
+| Large ASCII, 6.94 MB | 9.821 | 0.839 | 11.207 | 1.152 |
+| Small CJK, 33 KB | 1.218 | 0.841 | 1.580 | 1.038 |
+| Large CJK, 16.67 MB | 17.851 | 0.846 | 19.564 | 1.334 |
+
+The large-file median gains are 11.70 and 21.10 times. Both large cases
+meet the fixed twofold gain rule. Small cases meet the fixed limits of
+1 ms added median time and 2 ms added p95 time. New responses are 160 bytes
+for these fixtures. Old responses range from 1,582 to 6,548 bytes.
+
+This measures a warm version request. It does not measure first open,
+directory navigation, typing, native Windows input, or whole-application
+speed. The evidence remains in workspace `tmp/reading-version-20261218/`.

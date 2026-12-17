@@ -289,7 +289,7 @@ test('reading preserves position and selection until an explicit update, honors 
   try {
     let version = 'v1', fail = false;
     await context.route('http://coral.test/**', route => {
-      if (route.request().url().includes('/api/document')) return route.fulfill({ status: fail ? 404 : 200, json: fail ? { error: '文档不存在' } : { version } });
+      if (new URL(route.request().url()).pathname === '/api/document/version') return route.fulfill({ status: fail ? 404 : 200, json: fail ? { error: '文档不存在' } : { version } });
       let html = fixture(false).replace('data-reading-version="v1"', `data-reading-version="${version}"`);
       if (version === 'v2') html = html.replace('<h2 id="second">', '<div style="height:400px">New material</div><h2 id="second">');
       return route.fulfill({ contentType: 'text/html', body: html });
@@ -401,8 +401,10 @@ for (const [traceIndex, trace] of readingVersionTraces.entries()) for (let event
       let checks = 0;
       await context.route('http://coral.test/**', async route => {
         const request = route.request();
-        const path = new URL(request.url()).pathname;
-        if (path === '/api/document') {
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (path === '/api/document/version') {
+          assert.deepEqual(Array.from(url.searchParams), [['uri', 'coral://vault/default/note.md']]);
           checks++;
           const response = readingVersions[result];
           await route.fulfill({ status: response.status, json: response.json });
@@ -439,7 +441,7 @@ for (const [traceIndex, trace] of readingVersionTraces.entries()) for (let event
         const event = readingVersionEvents[(step + eventOffset) % readingVersionEvents.length];
         const expected = readingVersions[outcome];
         const checksBefore = checks;
-        const received = page.waitForResponse(response => new URL(response.url()).pathname === '/api/document');
+        const received = page.waitForResponse(response => new URL(response.url()).pathname === '/api/document/version');
         await page.evaluate(name => {
           if (name === 'visibilitychange') document.dispatchEvent(new Event(name));
           else if (name === 'pageshow') window.dispatchEvent(new PageTransitionEvent(name, { persisted: true }));

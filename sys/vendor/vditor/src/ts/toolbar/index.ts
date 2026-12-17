@@ -170,9 +170,6 @@ export class Toolbar {
                 break;
         }
 
-        if (!menuItemObj) {
-            return;
-        }
         menuItemObj.element.querySelectorAll("button").forEach((button) => {
             button.setAttribute("type", "button");
         });

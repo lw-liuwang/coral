@@ -15,21 +15,6 @@ export const hasTopClosestByClassName = (element: Node, className: string) => {
     return closest || false;
 };
 
-export const hasTopClosestByAttribute = (element: Node, attr: string, value: string) => {
-    let closest = hasClosestByAttribute(element, attr, value);
-    let parentClosest: boolean | HTMLElement = false;
-    let findTop = false;
-    while (closest && !closest.classList.contains("vditor-reset") && !findTop) {
-        parentClosest = hasClosestByAttribute(closest.parentElement, attr, value);
-        if (parentClosest) {
-            closest = parentClosest;
-        } else {
-            findTop = true;
-        }
-    }
-    return closest || false;
-};
-
 export const hasTopClosestByTag = (element: Node, nodeName: string) => {
     let closest = hasClosestByTag(element, nodeName);
     let parentClosest: boolean | HTMLElement = false;

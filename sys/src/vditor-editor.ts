@@ -163,7 +163,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return { selection: context.selection, effect: setLiveDisplay.of(value) };
   }
 
-  function captureDocumentInput() {
+  function captureInput(): LiveInputCapture {
     const update = readDocument();
     if (update && sourceMemo?.rawSource !== update.state.rawSource) {
       const normalized = update.state.source.normalized;
@@ -203,14 +203,10 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return capture;
   }
 
-  function captureInput(): LiveInputCapture {
-    return captureDocumentInput();
-  }
-
   function emit(userEvent = 'input') {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
-    const capture = options.onTransaction ? captureDocumentInput() : undefined;
+    const capture = options.onTransaction ? captureInput() : undefined;
     const markdown = options.onChange ? capture ? capture.markdown : getMarkdown() : undefined;
     const changed = markdown !== undefined && markdown !== previous;
     if (markdown !== undefined) previous = markdown;

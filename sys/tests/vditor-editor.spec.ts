@@ -3739,11 +3739,150 @@ interface ParagraphKeyboardResult {
   changes: string[];
 }
 
+interface KeyupHTMLRead {
+  key: string;
+  trusted: boolean;
+  rootHTMLReads: number;
+}
+
 declare global {
   interface Window {
     paragraphKeyboardProbe: { stop(): ParagraphKeyboardResult; restore(): void };
+    keyupHTMLProbe: { stop(): KeyupHTMLRead[]; restore(): void };
   }
 }
+
+async function prepareKeyupHTMLProbe(page: Page) {
+  await page.evaluate(() => {
+    const root = window.vditorEditorFixture.element;
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!;
+    const rows: KeyupHTMLRead[] = [];
+    let current: KeyupHTMLRead | undefined;
+    const capture = (event: KeyboardEvent) => {
+      current = { key: event.key, trusted: event.isTrusted, rootHTMLReads: 0 };
+    };
+    const bubble = () => {
+      if (current) rows.push(current);
+      current = undefined;
+    };
+    Object.defineProperty(Element.prototype, 'innerHTML', { ...descriptor, get() {
+      if (this === root && current) current.rootHTMLReads++;
+      return descriptor.get!.call(this);
+    } });
+    root.addEventListener('keyup', capture, true);
+    root.addEventListener('keyup', bubble);
+    const restore = () => {
+      Object.defineProperty(Element.prototype, 'innerHTML', descriptor);
+      root.removeEventListener('keyup', capture, true);
+      root.removeEventListener('keyup', bubble);
+    };
+    window.keyupHTMLProbe = { restore, stop() { restore(); return rows; } };
+  });
+}
+
+test('real deletion keyups keep source and carets without reading root HTML', async ({ page }, testInfo) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await openEditor(page, 'Host\n');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const results = [];
+  try {
+    for (const blocks of [1, 40]) {
+      for (const rich of [false, true]) {
+        for (const key of ['Backspace', 'Delete']) {
+          const target = (rich ? '**bold** *emphasis* ~~strike~~ [link](https://example.org) ' : 'Plain ') + 'ProbeZ';
+          const prefix = Array.from({ length: blocks - 1 }, (_, index) => `Paragraph ${index}`).join('\n\n');
+          const source = (prefix ? prefix + '\n\n' : '') + target + '\n';
+          const expected = source.replace('ProbeZ', key === 'Backspace' ? 'ProbZ' : 'Probe');
+          await page.evaluate(source => window.mountVditorFixture(source, false, true, true), source);
+          await page.clock.runFor(1000);
+          const beforeCaret = await page.evaluate(() => {
+            const root = window.vditorEditorFixture.element;
+            const paragraph = Array.from(root.querySelectorAll('p')).find(node => node.textContent!.includes('ProbeZ'))!;
+            paragraph.scrollIntoView();
+            root.focus({ preventScroll: true });
+            const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+            for (let node; (node = walker.nextNode());) {
+              const text = node as Text;
+              const index = text.data.indexOf('ProbeZ');
+              if (index < 0) continue;
+              const offset = index + 'Probe'.length;
+              getSelection()!.setBaseAndExtent(text, offset, text, offset);
+              const range = document.createRange();
+              range.selectNodeContents(paragraph); range.setEnd(text, offset);
+              return range.toString().length;
+            }
+            throw new Error('Deletion target was not found');
+          });
+          await prepareKeyupHTMLProbe(page);
+          await page.keyboard.press(key);
+          await page.clock.runFor(1000);
+          const result = await page.evaluate(() => {
+            const keyups = window.keyupHTMLProbe.stop();
+            const root = window.vditorEditorFixture.element;
+            const selection = getSelection()!;
+            const paragraph = selection.anchorNode?.parentElement?.closest('p');
+            const point = (node: Node | null, offset: number) => {
+              if (!node || !paragraph?.contains(node)) return null;
+              const range = document.createRange();
+              range.selectNodeContents(paragraph); range.setEnd(node, offset);
+              return range.toString().length;
+            };
+            const captured = window.vditorEditorFixture.capture();
+            const transaction = window.vditorInputTransactions.at(-1)!;
+            return { keyups, markdown: window.vditorEditorFixture.getMarkdown(),
+              complete: window.nativeIRFixture([{ html: root.innerHTML }])[0].expected,
+              focused: document.activeElement === root, collapsed: selection.isCollapsed,
+              anchor: point(selection.anchorNode, selection.anchorOffset), focus: point(selection.focusNode, selection.focusOffset),
+              transactionMatchesDisplay: transaction.html === captured.html,
+              transactionMatchesSelection: JSON.stringify(transaction.selection) === JSON.stringify(captured.selection) };
+          });
+          results.push({ blocks, rich, key, ...result });
+          expect(result).toMatchObject({ markdown: expected, complete: expected, focused: true, collapsed: true,
+            anchor: beforeCaret - Number(key === 'Backspace'), focus: beforeCaret - Number(key === 'Backspace'),
+            transactionMatchesDisplay: true, transactionMatchesSelection: true });
+        }
+      }
+    }
+    await testInfo.attach('deletion-keyup-work.json', { contentType: 'application/json', body: Buffer.from(JSON.stringify(results, null, 2)) });
+    for (const result of results) expect(result.keyups, JSON.stringify({ blocks: result.blocks, rich: result.rich, key: result.key }))
+      .toEqual([{ key: result.key, trusted: true, rootHTMLReads: 0 }]);
+  } finally { await page.evaluate(() => window.keyupHTMLProbe?.restore()); }
+});
+
+test('empty paragraph deletion keyups keep the placeholder without reading root HTML', async ({ page }, testInfo) => {
+  await openEditor(page, 'Host\n');
+  const results = [];
+  try {
+    for (const text of ['', '\n']) {
+      for (const key of ['Backspace', 'Delete']) {
+        await page.evaluate(text => {
+          const root = window.vditorEditorFixture.element;
+          const paragraph = document.createElement('p');
+          paragraph.setAttribute('data-block', '0');
+          paragraph.textContent = text;
+          root.replaceChildren(paragraph);
+          root.setAttribute('placeholder', 'Type here');
+          root.focus();
+          getSelection()!.setBaseAndExtent(paragraph, 0, paragraph, 0);
+        }, text);
+        await prepareKeyupHTMLProbe(page);
+        await page.keyboard.up(key);
+        const result = await page.evaluate(() => {
+          const keyups = window.keyupHTMLProbe.stop();
+          const root = window.vditorEditorFixture.element;
+          return { keyups, html: root.innerHTML, empty: root.matches(':empty'),
+            placeholder: getComputedStyle(root, '::before').content };
+        });
+        results.push({ text, key, ...result });
+        expect(result).toMatchObject({ html: '', empty: true, placeholder: '"Type here"' });
+      }
+    }
+    await testInfo.attach('empty-paragraph-keyup-work.json', { contentType: 'application/json', body: Buffer.from(JSON.stringify(results, null, 2)) });
+    for (const result of results) expect(result.keyups, JSON.stringify({ text: result.text, key: result.key }))
+      .toEqual([{ key: result.key, trusted: true, rootHTMLReads: 0 }]);
+  } finally { await page.evaluate(() => window.keyupHTMLProbe?.restore()); }
+});
 
 async function prepareParagraphKeyboardProbe(page: Page, offset: number) {
   await page.evaluate(offset => {

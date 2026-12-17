@@ -148,6 +148,96 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 
+for (const count of [8, 64]) {
+  test(`generated plain input keeps ${count} unchanged headings outside recapture`, async ({ page, applicationUrl }) => {
+    const labels = ['Repeated', '重复标题', 'Emoji 😀'];
+    const paragraphs = Array.from({ length: count }, (_, index) => `Paragraph ${index} 中文😀`);
+    const markdown = paragraphs.map((paragraph, index) => `${'#'.repeat(index % 6 + 1)} ${labels[index % labels.length]}\n\n${paragraph}`).join('\n\n');
+    const { uri, original } = await openEditor(page, applicationUrl, markdown);
+    const editor = liveEditor(page);
+    await expect(editor).toBeVisible();
+    const ids = await editor.locator('h1,h2,h3,h4,h5,h6').evaluateAll(headings => headings.map(heading => heading.id));
+    expect(ids).toHaveLength(count);
+    expect(new Set(ids).size).toBe(count);
+    expect(ids.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(paragraphs.map((_paragraph, index) => String(index * 2)));
+    for (const index of [0, Math.floor(count / 2), count - 1]) {
+      const paragraph = editor.locator('p').filter({ hasText: new RegExp(`^Paragraph ${index} 中文😀$`) });
+      await paragraph.evaluate(element => {
+        const root = element.closest<HTMLElement>('[contenteditable="true"]')!;
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        range.collapse(false);
+        root.focus();
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+      });
+      await page.keyboard.press('x');
+      await expect.poll(() => editorContent(page)).toBe(original.replace(paragraphs[index], paragraphs[index] + 'x'));
+      await page.keyboard.press('Backspace');
+      await expect.poll(() => editorContent(page)).toBe(original);
+      const probe = await editor.evaluateHandle(root => {
+        const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6'), node => ({ node, id: node.id }));
+        const mutations: string[] = [];
+        const record = (records: MutationRecord[]) => {
+          for (const entry of records) {
+            if (entry.target instanceof HTMLHeadingElement && entry.target.parentNode === root) mutations.push(entry.target.id);
+          }
+        };
+        const observer = new MutationObserver(record);
+        observer.observe(root, { attributes: true, attributeFilter: ['id'], subtree: true });
+        const clone = Node.prototype.cloneNode;
+        let clones = 0;
+        Node.prototype.cloneNode = function(deep?: boolean) {
+          if (this instanceof HTMLHeadingElement && this.parentNode === root) clones++;
+          return clone.call(this, deep);
+        };
+        return {
+          snapshot() {
+            record(observer.takeRecords());
+            return { mutations: [...mutations], clones, retained: headings.every(value => value.node.parentNode === root && value.node.id === value.id) };
+          },
+          stop() { observer.disconnect(); Node.prototype.cloneNode = clone; },
+        };
+      });
+      try {
+        for (const key of ['x', 'Backspace']) {
+          await page.keyboard.press(key);
+          const expected = key === 'x' ? original.replace(paragraphs[index], paragraphs[index] + 'x') : original;
+          await expect.poll(() => editorContent(page)).toBe(expected);
+          const current = editor.locator('p').filter({ hasText: new RegExp(`^Paragraph ${index} 中文😀${key === 'x' ? 'x' : ''}$`) });
+          await expect(current).toHaveCount(1);
+          expect(await current.evaluate(element => {
+            const selection = getSelection()!;
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            range.setEnd(selection.focusNode!, selection.focusOffset);
+            return { collapsed: selection.isCollapsed, offset: range.toString().length,
+              focused: document.activeElement === element.closest('[contenteditable="true"]') };
+          })).toEqual({ collapsed: true, offset: paragraphs[index].length + (key === 'x' ? 1 : 0), focused: true });
+        }
+        expect(await probe.evaluate(value => value.snapshot())).toEqual({ mutations: [], clones: 0, retained: true });
+      } finally {
+        await probe.evaluate(value => value.stop());
+        await probe.dispose();
+      }
+    }
+    expect(await editor.locator('h1,h2,h3,h4,h5,h6').evaluateAll(headings => headings.map(heading => heading.id))).toEqual(ids);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.press('x');
+    const edited = original.replace(paragraphs[count - 1], paragraphs[count - 1] + 'x');
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    const undo = page.getByRole('button', { name: '撤销', exact: true });
+    let undone = 0;
+    while (undone < 8 && await editorContent(page) !== original) { await undo.click(); undone++; }
+    await expect.poll(() => editorContent(page)).toBe(original);
+    expect(undone).toBeGreaterThan(0);
+    const redo = page.getByRole('button', { name: '重做', exact: true });
+    for (let step = 0; step < undone; step++) await redo.click();
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(edited);
+  });
+}
+
 for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '8', '9']) {
   test(`delivered ${modifier}+Alt+${digit} keeps Coral IR editing and source round trips`, async ({ page, applicationUrl }) => {
     const tail = 'Tail marker 中文😀';

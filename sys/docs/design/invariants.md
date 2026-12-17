@@ -1564,6 +1564,11 @@ The call also updates heading IDs. A ToC block uses its returned HTML.
 Skipping the complete call would leave heading targets out of date.
 The fork keeps the original ID update for each top-level heading.
 The suffix uses that child's index among all children, including paragraphs.
+It writes the ID only when the value changes.
+Writing the same ID creates an attribute mutation in Chromium.
+The document model would then copy that unchanged heading again.
+Generated browser checks require stable IDs to create no ID mutations.
+Real paragraph input checks also require no copies of unchanged headings.
 It skips heading HTML conversion only when there is no outline or ToC consumer.
 The preview consumer search includes the complete preview element because
 the preview parse hook can add a ToC outside its content root.

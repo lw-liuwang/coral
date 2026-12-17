@@ -8,7 +8,10 @@ export const outlineRender = (contentElement: HTMLElement, targetElement: Elemen
         if (hasClosestByHeadings(item)) {
             if (vditor) {
                 const lastIndex = item.id.lastIndexOf("_");
-                item.id = item.id.substring(0, lastIndex === -1 ? undefined : lastIndex) + "_" + index;
+                const id = item.id.substring(0, lastIndex === -1 ? undefined : lastIndex) + "_" + index;
+                if (item.id !== id) {
+                    item.id = id;
+                }
             }
             if (renderOutline) {
                 ids.push(item.id);

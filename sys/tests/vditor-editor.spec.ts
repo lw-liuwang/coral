@@ -18,6 +18,12 @@ interface OutlineSnapshot {
   scrollTop: number;
 }
 
+interface OutlineRenderCheck {
+  headingIds: string[];
+  changes: { before: string | null; after: string }[];
+  selectionUnchanged: boolean;
+}
+
 interface BrowserDiagnostics {
   errors: string[];
   external: string[];
@@ -180,6 +186,7 @@ declare global {
       setMarkdown(markdown: string): void;
       insertAtBodyEnd(text: string): void;
       render(): string;
+      renderObserved(): OutlineRenderCheck;
       toggle(show: boolean): void;
       showPreview(): void;
       renderStatic(): { html: string; targets: string[]; ids: string[] };
@@ -650,6 +657,26 @@ test.beforeAll(async () => {
             outlineEngine.insertValue(text);
           },
           render() { return outlineEngine.vditor.outline.render(outlineEngine.vditor); },
+          renderObserved() {
+            const vditor = outlineEngine.vditor;
+            const content = vditor.preview.element.style.display === 'block'
+              ? vditor.preview.previewElement : vditor.ir.element;
+            const selection = getSelection();
+            const before = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
+            const observer = new MutationObserver(() => {});
+            observer.observe(content, { attributes: true, attributeFilter: ['id'], attributeOldValue: true, subtree: true });
+            try {
+              vditor.outline.render(vditor);
+              return {
+                headingIds: Array.from(content.children).filter(item => /^H[1-6]$/.test(item.tagName)).map(item => item.id),
+                changes: observer.takeRecords().map(record => ({ before: record.oldValue, after: record.target.id })),
+                selectionUnchanged: selection.anchorNode === before[0] && selection.anchorOffset === before[1]
+                  && selection.focusNode === before[2] && selection.focusOffset === before[3]
+              };
+            } finally {
+              observer.disconnect();
+            }
+          },
           toggle(show) { outlineEngine.vditor.outline.toggle(outlineEngine.vditor, show, false); },
           showPreview() {
             outlineEngine.vditor.preview.element.style.display = 'block';
@@ -2112,6 +2139,75 @@ test.describe('outline consumers', () => {
       expect(moved.calls).toEqual([]);
       expect(await page.evaluate(() => window.outlineFixture.render())).toBe('');
       expect((await page.evaluate(() => window.outlineFixture.snapshot())).headingIds).toEqual(moved.headingIds);
+    });
+  }
+
+  for (const heading of ['Repeated', '重复标题', 'Emoji 😀_suffix']) {
+    test(`outline ID writes are idempotent across heading edits and index changes for ${heading}`, async ({ page }) => {
+      const markdown = Array.from({ length: 6 }, (_, index) => {
+        const marker = '#'.repeat(index + 1);
+        return `${marker} ${heading}\n\nBody ${index + 1}\n\n${marker} ${heading}\n\nTail ${index + 1}\n`;
+      }).join('\n');
+      await page.evaluate(options => window.outlineFixture.mount(options), { markdown });
+      const initial = await page.evaluate(() => window.outlineFixture.snapshot());
+      const initialIndices = ['0', '2', '4', '6', '8', '10', '12', '14', '16', '18', '20', '22'];
+      expect(initial.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(initialIndices);
+      expect(new Set(initial.headingIds).size).toBe(12);
+      for (let repeat = 0; repeat < 3; repeat++) {
+        const rendered = await page.evaluate(() => window.outlineFixture.renderObserved());
+        expect(rendered.headingIds).toEqual(initial.headingIds);
+        expect(rendered.changes).toEqual([]);
+        expect(rendered.selectionUnchanged).toBe(true);
+      }
+
+      await page.locator('.vditor-ir [contenteditable="true"] > h1').first().click();
+      await page.keyboard.press('End');
+      await page.keyboard.insertText(' edited');
+      const editedMarkdown = markdown.replace(`${heading}\n`, `${heading} edited\n`);
+      await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toBe(editedMarkdown);
+      const edited = await page.evaluate(() => window.outlineFixture.renderObserved());
+      expect(edited.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(initialIndices);
+      expect(new Set(edited.headingIds).size).toBe(12);
+      expect(edited.changes).toEqual([]);
+      expect(edited.selectionUnchanged).toBe(true);
+
+      await page.evaluate(() => window.outlineFixture.toggle(true));
+      const outline = page.locator('.vditor-outline');
+      await expect(outline).toContainText(`${heading} edited`);
+      expect(await outline.locator('[data-target-id]').evaluateAll(items => items.map(item => item.getAttribute('data-target-id')))).toEqual(edited.headingIds);
+      const visible = await page.evaluate(() => window.outlineFixture.renderObserved());
+      expect(visible.changes).toEqual([]);
+      expect(visible.selectionUnchanged).toBe(true);
+
+      await page.locator('.vditor-ir [contenteditable="true"]').evaluate(root => {
+        const paragraph = document.createElement('p');
+        paragraph.setAttribute('data-block', '0');
+        paragraph.textContent = 'Intro';
+        root.prepend(paragraph);
+      });
+      const moved = await page.evaluate(() => window.outlineFixture.renderObserved());
+      expect(moved.headingIds.map(id => id.slice(id.lastIndexOf('_') + 1))).toEqual(['1', '3', '5', '7', '9', '11', '13', '15', '17', '19', '21', '23']);
+      expect(new Set(moved.headingIds).size).toBe(12);
+      expect(moved.changes).toHaveLength(12);
+      expect(moved.changes.every(change => change.before !== change.after)).toBe(true);
+      expect(moved.selectionUnchanged).toBe(true);
+      expect((await page.evaluate(() => window.outlineFixture.renderObserved())).changes).toEqual([]);
+
+      await page.locator('.vditor-ir [contenteditable="true"]').evaluate(root => root.firstElementChild!.remove());
+      const restored = await page.evaluate(() => window.outlineFixture.renderObserved());
+      expect(restored.headingIds).toEqual(edited.headingIds);
+      expect(restored.changes).toHaveLength(12);
+      expect(restored.changes.every(change => change.before !== change.after)).toBe(true);
+      expect(restored.selectionUnchanged).toBe(true);
+      expect((await page.evaluate(() => window.outlineFixture.renderObserved())).changes).toEqual([]);
+
+      await page.evaluate(() => window.outlineFixture.showPreview());
+      await expect(page.locator('.vditor-preview h1').first()).toHaveText(`${heading} edited`);
+      const preview = await page.evaluate(() => window.outlineFixture.renderObserved());
+      expect(preview.headingIds).toHaveLength(12);
+      expect(new Set(preview.headingIds).size).toBe(12);
+      expect(preview.changes).toEqual([]);
+      expect(preview.selectionUnchanged).toBe(true);
     });
   }
 

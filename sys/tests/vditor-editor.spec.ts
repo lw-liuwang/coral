@@ -2758,6 +2758,7 @@ test('dirty model reads share the retained node index for source and display pat
       accepted: true, hadBefore: change !== 'initial', sourceChanged: true, displayChanged: true,
       rootClones: 0, rootHTMLReads: 0, fullIndexMaps: 1,
     });
+    expect(actual.unitListReads, `${blocks} blocks, ${change}`).toBeLessThanOrEqual(2 * blocks);
   }
 });
 

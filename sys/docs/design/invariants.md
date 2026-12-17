@@ -1803,6 +1803,23 @@ mount policies, installed-service identity, and all OS schedules remain
 outside this finite check. This closes one historical coverage gap.
 It does not establish complete coverage of fixed bugs.
 
+## IR patch input length
+
+`unitChanges` keeps `from` at the end of the processed old units.
+It starts at zero. Each accepted anchor adds the lengths of the removed
+units, then the anchor unit. Old indices only increase. Skipped anchors
+leave this value unchanged. The final anchor is the old unit count.
+It adds every remaining old unit and has no anchor text of its own.
+Thus the final `from` is the complete old text length for either field.
+The patch builder can use it without another complete length scan.
+
+This argument requires the private node index to refer to the same old
+unit array. It also requires exact integer length arithmetic. The browser
+properties check complete source, display, patch lengths, and inverses
+through block changes and moves. They do not prove arbitrary DOM behavior
+or the complete editor. The work check counts selected array operations;
+it does not measure total work or input latency.
+
 ## IR snapshot normalization
 
 Snapshot capture must retain complete cleaned HTML and optional selection

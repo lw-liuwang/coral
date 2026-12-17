@@ -63,8 +63,7 @@ function unitChanges(before: Unit[], after: Unit[], field: 'source' | 'display',
     oldIndex = anchor + 1;
     newIndex = index + 1;
   }
-  const length = before.reduce((length, unit) => length + unit[field].length, 0);
-  return ChangeSet.of(changes, length, '\n');
+  return ChangeSet.of(changes, from, '\n');
 }
 
 export function irDocumentMarkdown(state: IRDocumentState) {

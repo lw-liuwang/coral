@@ -1097,63 +1097,38 @@ error and unchanged-disk checks. The original independent heading check
 remains. These finite cases allow removal of one duplicate model. They
 do not prove all Markdown forms, crash schedules, or every invariant.
 
-## Legacy live editor source and history
+## Legacy live editor model retirement
 
-This section describes the former application path. Compatibility APIs
-and their direct tests still use it. The application now uses the
-[editor session](editor-session.md) described in the next section.
+The application uses the [editor session](editor-session.md). Its adapter
+captures complete IR structure. The old incremental source projection,
+normalization state, and CodeMirror snapshot-history modules are removed.
+Their last consumers were adapter fixtures. The writing page no longer
+used those APIs after the session integration.
 
-The legacy host uses Vditor IR mode for live editing. CodeMirror provides
-source editing and the shared Markdown document. Saves, drafts, counts,
-and dirty-state checks read that document. Vditor converts its editable
-DOM to Markdown through the host adapter and compatibility codec. The
-adapter retains the original source when its converted value still
-matches the baseline. It keeps frontmatter outside the editable body.
+The retained session properties cover the user contracts: one content
+history, selection restoration, branches, display changes outside content
+history, saved frames, exact source checkpoints, and deferred exports.
+Adapter browser cases use structure captures and complete vendor snapshots.
+They retain fixed source and selection expectations where applicable.
+The removed patch, effect-order, reconfiguration, and mutable-snapshot
+properties described the retired implementation.
 
-Live input updates the CodeMirror document and its `liveSnapshot` in one
-transaction. A snapshot contains IR HTML, source conversion context, and
-optional DOM selection endpoints. Each endpoint uses a child-node path
-and a node offset. The application disables Vditor's native undo history.
-CodeMirror history and `liveSnapshotHistory` provide undo and redo across
-source and live edits. Inverse history effects store HTML changes and
-selection context. Selection and preview updates can replace the current
-snapshot without adding an undo step.
+The [export properties](../../tests/vditor-export.property.test.ts)
+retain raw boundary examples and generated contribution edits. They check
+that trimming occurs before U+200B removal. Protected edge spaces, CR,
+NBSP, BOM, and UTF-16 code units have separate expectations. Direct export
+still uses the checked compatibility grammar and complete Lute fallback.
 
-The former application host did not change canonical source in
-transactions with `Transaction.addToHistory.of(false)`. The two explicit nonhistorical
-dispatches leave canonical source unchanged. The shared
-history extension does not support arbitrary nonhistorical source changes.
-A pure-state counterexample starts with `A`, appends live `B`, appends
-source-only `C` outside history, and then calls undo. The legacy extension
-throws a change-set length error. CodeMirror alone restores `AC`. Other
-schedules can restore source with a mismatched live snapshot. No ordinary
-host producer was found for this unsupported input. These are executable
-counterexamples and a source audit, not a proof of all browser schedules.
-Records remain in workspace `tmp/history-source-boundary-a530a5b/`.
+The retired history extension had an unsupported input counterexample:
+historical `A -> AB`, nonhistorical source-only `AB -> ABC`, then undo.
+It threw a change-set length error; CodeMirror alone restored `AC`.
+No ordinary host producer was established for that trace. The historical
+records remain in workspace `tmp/history-source-boundary-a530a5b/`.
+This is not a current-session failure or a proof of all browser schedules.
 
-A mode change flushes pending live input and separates history groups.
-When a source change has no matching live snapshot, the adapter rebuilds
-the live DOM from Markdown. There is no general mapping between source
-offsets and DOM selection endpoints. Exact caret transfer between modes
-is not an established invariant.
-
-The [history properties](../../tests/editor-history.property.test.ts)
-exercise the real CodeMirror state and history extension. Generated traces
-compare source and live edits, selections, branches, undo, and redo with
-an independent history stack. Fixed cases check ordered effects, grouped
-Unicode input, source/live transitions, carriage returns, preview changes
-that do not enter history, and the size of stored HTML changes. The
-Markdown-change property checks exact source results for short Unicode
-inputs. These are finite executable checks. Their snapshots contain
-constructed HTML strings, not browser DOM trees.
-
-The [Vditor browser fixtures](../../tests/vditor-editor.spec.ts) exercise
-the source fork and host adapter. The
-[application editor cases](../../tests/live-editor.spec.ts) exercise the
-mounted editor session, history, drafts, and saving. These fixed
-browser scenarios do not prove all DOM paths, Markdown conversions,
-browser schedules, or native Windows IME behavior. The session model below
-does not model the legacy CodeMirror history extension or Vditor.
+The [IR capture document](ir-document.md) describes the current snapshot,
+selection, and export boundaries. The session model below does not prove
+Vditor, Lute, DOM equality, or the retired CodeMirror extension.
 
 ## Structured editor session
 

@@ -75,6 +75,84 @@ test('a saved frame acknowledges only its submitted content after later input', 
   assert.equal(exported(), 1);
 });
 
+test('generated save acknowledgements retain submitted content across edits history and display changes', () => {
+  const atoms = ['a', '中', '😀', 'e\u0301', '👩‍💻'];
+  for (let seed = 1; seed <= Number(process.env.CORAL_PROPERTY_CASES ?? 100); seed++) {
+    let random = seed;
+    const next = (bound: number) => { random = (Math.imul(random, 1664525) + 1013904223) >>> 0; return (random >>> 8) % bound; };
+    const original = (seed % 2 ? '\uFEFF' : '') + 'base' + ['\n', '\r\n', '\r'][seed % 3];
+    const { session, snapshot } = fixture(original);
+    const past: string[] = [], future: string[] = [];
+    const retained: { frame: SessionFrame; raw: string }[] = [];
+    let raw = original, saved = original;
+    let pending: { frame: SessionFrame; raw: string } | undefined;
+    const edit = (source: boolean, suffix: string) => {
+      past.push(raw);
+      future.length = 0;
+      raw += suffix;
+      session.closeGroup();
+      if (source) {
+        session.commitSource(raw, sourceCaret(EditorState.create({ doc: raw }).doc.length));
+        session.attachLive(snapshot(raw));
+      } else session.commitLive(snapshot(raw));
+    };
+    const submit = () => {
+      assert.equal(pending, undefined);
+      pending = { frame: session.current(), raw };
+      assert.equal(session.materialize(pending.frame), pending.raw);
+    };
+    const acknowledge = () => {
+      assert.ok(pending);
+      session.markSaved(pending.frame);
+      saved = pending.raw;
+      pending = undefined;
+    };
+    const undo = () => {
+      const expected = past.pop();
+      assert.equal(Boolean(session.undo()), expected !== undefined);
+      if (expected !== undefined) { future.push(raw); raw = expected; }
+    };
+    const redo = () => {
+      const expected = future.pop();
+      assert.equal(Boolean(session.redo()), expected !== undefined);
+      if (expected !== undefined) { past.push(raw); raw = expected; }
+    };
+    const check = (step: number) => {
+      const context = `seed=${seed}, step=${step}`;
+      assert.equal(session.isDirty(), raw !== saved, context);
+      assert.equal(session.materialize(), raw, context);
+      if (pending) assert.equal(session.materialize(pending.frame), pending.raw, context);
+      retained.push({ frame: session.current(), raw });
+      for (const entry of retained.filter((_, index) => index % 17 === 0)) {
+        assert.equal(session.materialize(entry.frame), entry.raw, context);
+      }
+    };
+    edit(seed % 2 === 0, atoms[next(atoms.length)]);
+    submit();
+    edit(seed % 2 !== 0, atoms[next(atoms.length)]);
+    acknowledge();
+    check(-3);
+    undo();
+    check(-2);
+    redo();
+    check(-1);
+    for (let step = 0; step < 120; step++) {
+      const command = next(8);
+      if (command < 2) edit(command === 1, atoms[next(atoms.length)]);
+      else if (command === 2) undo();
+      else if (command === 3) redo();
+      else if (command === 4) session.captureLiveSelection({ display: text(`display-${seed}-${step}`), selection: caret(next(raw.length + 1)) });
+      else if (command === 5 || command === 6) {
+        if (pending) acknowledge();
+        else submit();
+      } else session.commitLive(snapshot(raw));
+      check(step);
+    }
+    if (pending) { acknowledge(); check(120); }
+    for (const entry of retained) assert.equal(session.materialize(entry.frame), entry.raw, `seed=${seed}`);
+  }
+});
+
 test('source and live mode share history, exact bytes, selections and saved state', () => {
   const original = '\uFEFF---\r\ntitle: First\r\n---\r\n\r\nA\r\n';
   const first = original.replace('A\r\n', 'AB\r\n');

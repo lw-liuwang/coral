@@ -1,235 +1,120 @@
-# Legacy IR source projection and CodeMirror history
+# IR structure capture and Markdown export
 
-`src/vditor-document.ts` and `src/editor-history.ts` provide the legacy
-source projection and CodeMirror history API. Adapter tests still use this
-API. The application uses the [editor session](editor-session.md) instead.
-The remaining sections describe the legacy host contract. They do not
-describe the current application input path.
+`src/vditor-capture.ts` captures live IR for the
+[editor session](editor-session.md). The writing page uses
+`captureStructure()`, `restoreStructure()`, and `exportStructure()`.
+It does not keep an incremental Markdown document during live input.
 
-## Accepted content
+The old source projection, source normalization state, and CodeMirror
+snapshot-history modules are removed. Their patch and effect APIs are
+not part of the current adapter.
 
-The model accepts paragraphs, ATX headings, and plain rectangular tables
-with the existing checked grammar in `vditor-export.ts`. It rejects other blocks, unknown
-attributes, and root Text nodes. Empty `style` attributes also cause
-rejection. The model checks the live block before it cleans a clone.
+## Snapshot values
 
-A unit retains its live node, raw Markdown contribution, and cleaned,
-normalized HTML. Source and display use separate immutable CodeMirror
-Text values. Source contributions include document separators. Whole
-document export trims the combined source once, removes U+200B characters,
-and adds the final LF.
+A snapshot contains immutable CodeMirror Text values for display and
+content identity. It also contains optional selection endpoints and the
+import context. The context retains the exact original Markdown and its
+Lute import baseline. The session copies and freezes the context and
+selection when it accepts a snapshot.
 
-For example, an empty paragraph before `A` contributes `\n\nA\n\n`.
-Moving it after `A` gives `A\n\n\n`. Both export as `A\n`. Tests check
-these raw values as well as the complete output.
+Display is the complete normalized IR HTML. Capture cleans empty style
+attributes and runtime preview styles on clones. It normalizes adjacent
+Text nodes on those clones. It does not normalize the live DOM.
 
-A table uses the same complete-table reader as public export. A changed
-cell can change padding in every row, so the unit covers the whole table.
-Its source starts with two LFs at the first position, or one LF otherwise.
-The formatted rows end with LF. A following root node adds one more LF.
-Each changed read updates these position rules for all retained units,
-including clean tables that become first or last after a move.
+Selection uses child-node paths and UTF-16 offsets in the normalized
+display. It retains anchor and focus direction. Capture leaves live nodes,
+the active Range, and its endpoints unchanged. A selection outside the
+editor has no snapshot selection.
 
-Direct table reads reject namespaced attributes and noncanonical WBR
-elements. WBR must be an empty HTML `wbr`.
+Content identity removes known display changes from a separate clone.
+These include preview content and attributes, expansion classes,
+paragraph indentation, generated table-of-contents entries, image
+captions, and resolved image URLs with a retained source marker.
+Other attributes and source markers remain part of content identity.
+The full display remains available for restoration.
 
-All accepted text blocks, inline elements, and table cells validate raw
-adjacent Text runs before removing WBR or U+200B. Every non-Text node ends
-a run. Each run must have paired UTF-16 surrogates. Adjacent Text nodes,
-including empty Text nodes, can split a valid pair. WBR or U+200B between
-those halves forces complete export instead. Without this boundary,
-cleanup can join the pair while serialized complete export treats the
-separated halves as damaged input. Complete fallback preserves the pinned
-exporter's behavior; it does not repair that malformed input.
+This equality rule requires engine-owned preview nodes. An injected
+preview class inside link text can hide a source edit from content
+identity while Lute exports that edit. The existing boundary
+counterexample remains valid. This rule does not establish equality
+for arbitrary DOM injection or extensions.
 
-## Updates and selection
+## Capture updates
 
-The model consumes both delivered mutation records and pending records.
-It replays root insertions and removals in order. It refreshes blocks
-changed through descendant mutations. If root replay cannot establish
-the order, it reads the full root again.
+The observer consumes delivered mutation records and pending records.
+It replays root insertions and removals in order. Descendant mutations
+refresh the containing top-level element. If replay cannot establish
+the root order, capture reads the root again.
 
-The model keeps accepted units, their node-to-index map, and their current
-state together. It publishes that group only after a complete accepted
-read. Rejection, failed root replay, and destroy clear the group.
+The retained units contain live element identities and separate display
+and content strings. Patches update the immutable Text values. A capture
+returns complete snapshot values, so a discarded capture does not require
+the caller to apply its patches before the next capture.
 
-When both consumed record queues are empty and that group exists, a read
-reuses the source and display Text objects. It returns empty ChangeSets
-with their current lengths and a new state object. Selection is read
-again through the same normalized clones. Endpoint blocks use the retained
-index map. An empty accepted root is eligible; a new model is not.
+With a retained capture and no mutation records, capture reuses the Text
+values and reads the selection again. Endpoint blocks still require
+clones and current normalized paths. With mutation records, capture scans
+unit metadata and builds the next node index. These operations do not
+establish constant work per edit.
 
-Each accepted read returns separate source and display ChangeSets. An
-unchanged node and field value can anchor a patch. An equal replacement
-region produces no change. Changing only expansion classes on retained
-nodes produces no source patch. Reordering equal-content nodes can still
-produce a nonempty patch. Applying either patch gives the new Text value.
-Applying its inverse restores the previous value.
-When an accepted state exists, both patch builders reuse its index.
-A changed read builds only the next index. It still scans the unit lists
-for anchors.
+All IR block types use the same structure capture. Root Text or other
+non-element nodes use a complete clone and clear the retained unit state.
+A later root containing only elements can start a new retained capture.
+An empty element root is also valid.
 
-Selection uses normalized clone paths and UTF-16 offsets. It retains
-anchor and focus direction. The model clones dirty blocks and blocks
-that contain selection endpoints. A read leaves live nodes, HTML, Range
-objects, and selection endpoints unchanged.
+Markdown replacement and snapshot restoration discard the old observer
+and retained capture. Destroy disconnects observation and clears pending
+records. The adapter does not publish input after destruction.
 
-Rejection returns no partial update and clears retained state. The next
-accepted read starts from empty Text values and has no previous state.
-`destroy()` disconnects observation and prevents later reads.
+## Export boundaries
 
-## Shared history
+`exportStructure()` converts only the supplied snapshot display through
+Lute. It uses that snapshot's import context. It does not substitute the
+current DOM or a later import context. Retained snapshots can therefore
+be exported after later edits, captures, replacements, or restores.
 
-The adapter creates the model on its first internal display or input capture.
-Public string capture and Markdown reads do not advance the model.
-Restore and Markdown replacement destroy the retained model. The next
-internal capture supplies a complete display replacement. Unsupported
-content uses the existing complete vendor capture. A return to supported
-content also supplies a replacement.
+If the converted body equals its import baseline, export returns the
+complete original string. Otherwise, it keeps the original BOM and
+frontmatter prefix, uses the first original newline sequence, and keeps
+the existing final-newline rule. A reset from an empty string to a BOM
+has a different import context even when the editable body is unchanged.
 
-`captureInput()` reads the model once. It finalizes the combined raw source
-and maps that normalized body to imported Markdown. If the body equals the
-import baseline, it returns the complete original string. Otherwise, it
-keeps a final newline only when the imported body had one, converts LF to
-the first newline sequence in the complete original, and adds the unchanged
-BOM or frontmatter prefix. Raw source patch offsets do not refer to this
-wrapped string. Canonical transactions still use the existing Markdown diff.
+The compatibility wrapper in `src/vditor-export.ts` still uses direct
+projection for checked paragraphs, ATX headings, and plain rectangular
+tables. Other grammar and unknown attributes use complete Lute export.
+This is an export optimization. It is not a second live document model.
 
-The source, display effect, and selection come from that same read. On
-rejection, the complete getter runs before the complete vendor snapshot.
-The getter can remove empty style attributes. A later accepted read starts
-fresh. Capture does not change the public input notification baseline.
+Direct export trims the combined raw contribution once, removes U+200B,
+and adds LF. Filtering before trimming is not equivalent. For example,
+U+200B around ` protected ` retains its edge spaces. CR and NBSP are not
+members of the trim set.
 
-The legacy host receives each input capture through `onTransaction`,
-including captures whose Markdown is unchanged. For unchanged Markdown,
-it records display and selection changes without adding a history step.
-It skips an empty display patch only when the display Text is the same
-object and the selection, original, and baseline are unchanged.
-Replacement and fallback effects keep their commit path. The legacy host
-does not capture again.
-Save, mode changes, visibility loss, and unload use the same input capture.
-The legacy host accepts input callbacks only in live mode. A delayed vendor
-callback after a mode change must not replace newer source-mode edits.
-The public `onChange` callback still fires only for changed Markdown.
-Callers without `onTransaction` keep complete input export and do not start
-a model through input notifications.
+Table export checks the complete table because a changed cell can change
+padding in every row. It retains first and last block separator rules.
+It rejects namespaced attributes and noncanonical WBR elements.
+Each adjacent raw Text run must have paired UTF-16 surrogates before WBR
+or U+200B cleanup. Splitting a pair across WBR or U+200B requires complete
+export. Fallback keeps the pinned exporter's behavior for damaged input.
 
-With shared history and `onTransaction`, the adapter also installs the
-internal vendor `dispatchIRTransaction()` hook. It renders, captures, and
-publishes once. The hook returns no value and does not supply Markdown to
-the vendor. The host adapter still creates Markdown for its current
-`onTransaction` consumer. This contract does not make that host path lazy.
-The vendor does not call the ordinary input callback for a handled hook.
-Each later DOM or timer callback remains a separate capture.
+## History and verification limits
 
-The vendor clears empty descendant style attributes before the hook runs,
-as it did before the ordinary callback. The selected callback stays bound
-for that notification if cleanup changes it. A hook failure propagates
-without a fallback notification. The adapter ignores notifications while
-uninitialized, destroyed, restoring, or composing. Native history, counter,
-cache, and DevTools configurations keep the ordinary complete path.
-Input-disabled work also keeps that path. Destroy removes the hook.
-If a transaction callback enables a text consumer, the delayed task exports
-Markdown when that consumer reads it. Counter and cache share that result.
+The session owns application history. Known display and selection changes
+do not add content history or clear redo. Source fallback and live input
+use that same history, with a boundary at editor handoff. The adapter
+requires host history and disables Vditor's native history. Separate raw
+vendor fixtures check the vendor's native history path.
 
-Accepted input captures retain one source result for the same immutable
-raw-source Text object. That result contains imported Markdown and an opaque
-`sourceVersion`. A hit still reads the model and builds the current display
-effect and selection. It skips only source
-string assembly and import mapping. A changed Text is a miss, even if its
-final Markdown is equal. Refusal, replacement, restore, and destroy clear
-the result. Every new result gets a new version object, including for the
-shared empty Text. Public getters and string snapshots keep their paths.
+The session properties check content history, selections, branches,
+saved frames, and retained exports. Browser cases check the real adapter,
+Lute conversion, DOM mutations, selection paths, import bytes, rich
+grammar, and input lifecycle. Complete native snapshots and fixed source
+strings provide separate expectations where applicable.
 
-The legacy host can skip its canonical string read after an exact source
-comparison. It retains the compared document object and source version
-only if the display commit leaves that document object unchanged. Both
-identities must match on a later capture. The legacy host still checks
-the current display and selection. Changed input uses the existing full
-comparison and contiguous replacement. A successful changed dispatch does
-not establish equality: CodeMirror can normalize CRLF and CR to LF.
-The live-mode guard runs before this shortcut.
+The retired CodeMirror effect implementation had an arbitrary
+nonhistorical-source counterexample: historical `A -> AB`, source-only
+`AB -> ABC` outside history, then undo. Its change-set length error remains
+in the historical records. It does not describe the current session API.
+No ordinary application trigger was established for that old trace.
 
-The CodeMirror document is the legacy host's current Markdown source.
-After mounting, the legacy host removes the fallback textarea. It does
-not keep a hidden form input with a second current copy. A `formdata`
-listener exports the current document as `content`. This listener does
-not capture live DOM changes. Submit keeps its explicit live capture
-before it builds the request.
-
-Drafts, downloads, previews, and live initialization export strings at
-their boundaries. The update listener does not export a complete string
-to keep a form field current. Live restoration can still export a string.
-Dirty checks compare Text content with the saved document. Equal content
-after undo or replacement is clean even when the Text objects differ.
-A successful save retains the document captured before the request.
-Changes that differ from the saved content or metadata stay dirty.
-Preview responses require the captured document
-object and language to remain current.
-
-History keeps a historical HTML base H, a current display D, and a patch
-F from H to D. A display patch E extends F with `F.compose(E)`.
-A historical update commits that result into H. A nonhistorical capture
-keeps H and retains the new drift. Inverse effects store the historical
-inverse patch, the previous drift, and the previous snapshot context.
-
-A patch is used only when its supplied before Text is the current D
-object. A different object uses a complete diff to the supplied after
-Text. Equal lengths alone cannot establish a patch base. Internal
-producers must supply a patch that yields that after Text.
-
-Effects are reduced in order from the transaction start state. Repeated
-inverse requests use the same reduction before or after state access.
-Configuration-only transactions retain a runtime public-field
-initializer's supplied snapshot. Explicit live effects and source changes
-still use the normal reducer rules.
-
-The public snapshot still has HTML, selection, original, and baseline
-fields. Internal snapshots build the HTML string only when it is read.
-Writing HTML removes that snapshot from the persistent display cache.
-Legacy snapshots retain their caller identity and mutable HTML. Their
-cache checks the current HTML value before it reuses a Text object.
-
-## Verification and limits
-
-Browser properties compare accepted source with complete native Lute
-export and compare display and selection with complete vendor capture.
-They check raw boundary examples, patch application and inverse, retained
-states, Unicode Text partitions, block schedules, and real input at the
-first, middle, and last paragraphs. Native fixture undo and redo are
-checked. Separate history properties cover mixed string and persistent
-effects, render drift, source edits, initializers, and history branches.
-
-The model work probe runs only during model reads. The checked mutations with
-a retained baseline avoid root clone, root HTML reads, and root child-list
-reads. Fresh capture and root replay fallback can read the full child
-list. Reads with mutation records still scan unit metadata and build an
-index map. An accepted read with no records avoids those full lists and
-maps. It still clones selected blocks and calculates current paths.
-The work in a large selected block can depend on that block's size.
-These counts do not prove constant total work or a speed improvement.
-
-Input-capture probes end before complete getter and snapshot oracles.
-The checked examples avoid root clone and root HTML reads during capture.
-These probes do not count all complete exports in the vendor input path.
-
-The model does not map normalized source patch coordinates to imported
-Markdown, frontmatter, BOM, or CRLF. The adapter preserves the original
-mapping rule above the model. Complete canonical strings, Markdown diff,
-and metadata scans can still cost work proportional
-to document size. Handled vendor space and delayed callbacks publish one
-host capture. Unsupported documents still use complete fallback there.
-Public Markdown reads and other vendor configurations keep complete export.
-Complete HTML capture, conversion,
-and diff remain at replacement and compatibility boundaries.
-CodeMirror Text operations can still copy long strings internally.
-The finite checks do not prove arbitrary DOM,
-native Windows input methods, or the whole editor.
-
-History equations require patches that are valid for their current bases.
-A module-level counterexample remains for arbitrary nonhistorical source
-changes: historical `A -> AB`, nonhistorical `AB -> ABC` without a live
-effect, then undo. The recorded history integration and its parent throw
-a wrong-length ChangeSet error. Clearing the current base does not keep an
-older saved inverse applicable. No application trigger was established by
-that trace.
+These finite checks do not prove arbitrary DOM, every Markdown conversion,
+native Windows input methods, all implicit invariants, or a latency ratio.

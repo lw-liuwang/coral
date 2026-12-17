@@ -6,6 +6,9 @@ import { extname, resolve, sep } from 'node:path';
 import { buildVditor } from '../scripts/build-vditor.mjs';
 import type { mountVditorEditor } from '../src/vditor-editor.js';
 import type { LiveSnapshot } from '../src/editor-session.js';
+
+type NativeSnapshot = { html: string; selection?: LiveSnapshot['selection'] };
+type FixtureEditor = MountedEditor & { captureNative(): NativeSnapshot; captureRetained(): NativeSnapshot; restoreCaptured(snapshot: NativeSnapshot, focus?: boolean): void; undo(): void; redo(): void; materialize(): string };
 import { parser } from '@lezer/markdown';
 
 type MountedEditor = Awaited<ReturnType<typeof mountVditorEditor>>;
@@ -64,45 +67,15 @@ interface NativeIRBoundaryCase extends NativeIRCase {
 }
 
 interface DocumentCheck {
-  accepted: boolean;
-  markdown?: string;
-  rawSource?: string;
-  sourceChanged?: boolean;
-  displayChanged?: boolean;
-  hadBefore?: boolean;
-  sourceRanges?: number;
-  displayRanges?: number;
-  freshState?: boolean;
-  beforeIsPrevious?: boolean;
-  sourceIsBefore?: boolean;
+  markdown: string;
+  sourceChanged: boolean;
+  displayChanged: boolean;
   displayIsBefore?: boolean;
-  selection?: ReturnType<MountedEditor['capture']>['selection'];
+  selection?: LiveSnapshot['selection'];
   rootClones: number;
   rootHTMLReads: number;
   rootChildReads: number;
   blockClones: number;
-  unitListReads: number;
-  nodeListReads: number;
-  fullIndexMaps: number;
-}
-
-interface DisplayCaptureCheck {
-  kind: 'patch' | 'replace' | 'fallback';
-  baseMatches?: boolean;
-  baseLengthMatches?: boolean;
-  displayIsSupplied?: boolean;
-  rootClones: number;
-  rootHTMLReads: number;
-  emptyStylesAfterCapture: number;
-}
-
-interface InputCaptureCheck extends DisplayCaptureCheck {
-  markdown: string;
-  sourceVersion?: number;
-  modelReads: number;
-  rawStringifications: number;
-  html: string;
-  selection: ReturnType<MountedEditor['capture']>['selection'];
 }
 
 interface InputTransactionCheck {
@@ -110,7 +83,7 @@ interface InputTransactionCheck {
   sourceVersion?: number;
   userEvent: string;
   html: string;
-  selection: ReturnType<MountedEditor['capture']>['selection'];
+  selection: LiveSnapshot['selection'];
 }
 
 interface DispatchWork {
@@ -127,6 +100,8 @@ interface DispatchProbe extends DispatchWork {
 
 interface ProbeEngine {
   enableCache(): void;
+  captureIRSnapshot(): Pick<NativeSnapshot, 'html' | 'selection'>;
+  restoreIRSnapshot(snapshot: Pick<NativeSnapshot, 'html' | 'selection'>): void;
   vditor: {
     currentMode: string;
     lute: {
@@ -162,7 +137,7 @@ interface ParagraphInputCase {
 
 declare global {
   interface Window {
-    vditorEditorFixture: MountedEditor;
+    vditorEditorFixture: FixtureEditor;
     mountVditorFixture(markdown: string, renderContext?: boolean | { language: () => string | undefined }, inputTransactions?: boolean, sharedHistory?: boolean): Promise<void>;
     mountVditorStructureFixture(markdown: string, renderContext?: boolean): Promise<void>;
     vditorStructureTransactions: { snapshot: LiveSnapshot; userEvent: string }[];
@@ -189,9 +164,7 @@ declare global {
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
     nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
-    irDocumentFixture: { start(): void; read(observeWork?: boolean): DocumentCheck; destroy(): boolean };
-    displayCaptureFixture: { start(): void; capture(commit?: boolean): DisplayCaptureCheck };
-    inputCaptureFixture: { start(): void; capture(commit?: boolean): InputCaptureCheck };
+    structureCaptureFixture: { start(): void; read(): DocumentCheck; destroy(): void };
     outlineFixture: {
       mount(options: { markdown: string; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
@@ -227,21 +200,22 @@ test.beforeAll(async () => {
       contents: `import { mountVditorEditor } from './src/vditor-editor.ts';
         import { installVditorCompatibility } from './src/vditor-compat.ts';
         import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
-        import { IRDocument, irDocumentMarkdown } from './src/vditor-document.ts';
+        import { IRStructureCapture } from './src/vditor-capture.ts';
+        import { EditorSession } from './src/editor-session.ts';
         import { dispatchIRInput } from './vendor/vditor/src/ts/markdown/getMarkdown.ts';
         import { processAfterRender } from './vendor/vditor/src/ts/ir/process.ts';
-        import { EditorState, Text, Transaction } from '@codemirror/state';
-        import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, setLiveDisplay } from './src/editor-history.ts';
-        let irDocument;
-        let documentStates = [];
-        window.irDocumentFixture = {
+        import { Text } from '@codemirror/state';
+        let structureReader;
+        let retainedStructures = [];
+        window.structureCaptureFixture = {
           start() {
-            irDocument?.destroy();
-            irDocument = new IRDocument(window.vditorEditorFixture.element);
-            documentStates = [];
+            structureReader?.destroy();
+            structureReader = new IRStructureCapture(window.vditorEditorFixture.element);
+            retainedStructures = [];
           },
-          read(observeWork = false) {
-            const root = window.vditorEditorFixture.element;
+          read() {
+            const editor = window.vditorEditorFixture;
+            const root = editor.element;
             const nodes = () => {
               const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
               const result = [];
@@ -255,39 +229,8 @@ test.beforeAll(async () => {
             const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
               ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
             const beforeSelection = selected();
-            const work = { rootClones: 0, rootHTMLReads: 0, rootChildReads: 0, blockClones: 0,
-              unitListReads: 0, nodeListReads: 0, fullIndexMaps: 0 };
-            const blockCount = root.childNodes.length;
-            const firstBlock = root.firstChild;
-            const lastBlock = root.lastChild;
-            const nativeMap = window.Map;
-            const constructedMaps = [];
-            const arrayMethods = ['map', 'reduce', 'entries', Symbol.iterator, 'indexOf', 'findIndex', 'forEach']
-              .map(key => [key, Object.getOwnPropertyDescriptor(Array.prototype, key)]);
-            let tracking = false;
-            const listKind = value => {
-              if (!value || !blockCount || value.length !== blockCount) return undefined;
-              if (value[0] === firstBlock && value[blockCount - 1] === lastBlock) return 'nodeListReads';
-              if (value[0]?.node === firstBlock && value[blockCount - 1]?.node === lastBlock) return 'unitListReads';
-              return undefined;
-            };
-            if (observeWork) {
-              for (const [key, descriptor] of arrayMethods) {
-                Object.defineProperty(Array.prototype, key, { ...descriptor, value: function(...args) {
-                  const kind = tracking ? listKind(this) : undefined;
-                  const receiver = kind ? new Proxy(this, { get(target, property, receiver) {
-                    if (tracking && typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) work[kind]++;
-                    return Reflect.get(target, property, receiver);
-                  } }) : this;
-                  return Reflect.apply(descriptor.value, receiver, args);
-                } });
-              }
-              window.Map = new Proxy(nativeMap, { construct(target, args, newTarget) {
-                const value = Reflect.construct(target, args, newTarget);
-                if (tracking) constructedMaps.push(value);
-                return value;
-              } });
-            }
+            const context = editor.captureStructure().context;
+            const work = { rootClones: 0, rootHTMLReads: 0, rootChildReads: 0, blockClones: 0 };
             const cloneNode = Node.prototype.cloneNode;
             const childNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');
             const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
@@ -307,22 +250,9 @@ test.beforeAll(async () => {
                 return descriptor.get.call(this);
               } });
             }
-            let update;
-            try {
-              tracking = true;
-              update = irDocument.read();
-            }
+            let snapshot;
+            try { snapshot = structureReader.read(context); }
             finally {
-              tracking = false;
-              if (observeWork) {
-                window.Map = nativeMap;
-                for (const [key, descriptor] of arrayMethods) Object.defineProperty(Array.prototype, key, descriptor);
-                for (const value of constructedMaps) {
-                  if (blockCount && value.size === blockCount &&
-                    typeof nativeMap.prototype.get.call(value, firstBlock) === 'number' &&
-                    typeof nativeMap.prototype.get.call(value, lastBlock) === 'number') work.fullIndexMaps++;
-                }
-              }
               Node.prototype.cloneNode = cloneNode;
               Object.defineProperty(Node.prototype, 'childNodes', childNodes);
               Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
@@ -330,180 +260,39 @@ test.beforeAll(async () => {
             }
             const afterNodes = nodes();
             if (root.innerHTML !== beforeHTML || beforeNodes.length !== afterNodes.length ||
-              beforeNodes.some((node, index) => node !== afterNodes[index])) throw new Error('Document read changed live DOM');
+              beforeNodes.some((node, index) => node !== afterNodes[index])) throw new Error('Structure read changed live DOM');
             if (selection.rangeCount !== ranges.length || ranges.some((range, index) => range !== selection.getRangeAt(index)) ||
-              beforeSelection.some((point, index) => point !== selected()[index])) throw new Error('Document read changed live selection');
-            for (const previous of documentStates) {
-              if (previous.state.rawSource.toString() !== previous.source || previous.state.display.toString() !== previous.display ||
-                JSON.stringify(previous.state.selection) !== previous.selection) throw new Error('Document read changed retained state');
+              beforeSelection.some((point, index) => point !== selected()[index])) throw new Error('Structure read changed live selection');
+            for (const previous of retainedStructures) {
+              if (previous.snapshot.content.toString() !== previous.content || previous.snapshot.display.toString() !== previous.display ||
+                JSON.stringify(previous.snapshot.selection) !== previous.selection) throw new Error('Structure read changed retained state');
             }
-            if (!update) return { accepted: false, ...work };
-            const { before, state, sourceChanges, displayChanges } = update;
-            const oldSource = before?.rawSource ?? Text.empty;
-            const oldMarkdown = before?.source.normalized ?? Text.empty;
-            const oldDisplay = before?.display ?? Text.empty;
-            const previous = documentStates.at(-1)?.state;
-            if (state === before || before && before !== previous) throw new Error('Document state did not advance from its previous accepted state');
-            if (sourceChanges.length !== oldSource.length || sourceChanges.newLength !== state.rawSource.length ||
-              displayChanges.length !== oldDisplay.length || displayChanges.newLength !== state.display.length) {
-              throw new Error('Document patch length does not match its states');
+            const expected = editor.captureNative();
+            if (snapshot.display.toString() !== expected.html || JSON.stringify(snapshot.selection) !== JSON.stringify(expected.selection)) {
+              throw new Error('Structure differs from native display and selection');
             }
-            if (!sourceChanges.apply(oldSource).eq(state.rawSource) || !displayChanges.apply(oldDisplay).eq(state.display)) {
-              throw new Error('Document patch did not produce current state');
-            }
-            if (!update.markdownChanges.apply(oldMarkdown).eq(state.source.normalized) ||
-              !update.markdownChanges.invert(oldMarkdown).apply(state.source.normalized).eq(oldMarkdown)) {
-              throw new Error('Normalized source patch did not preserve current and previous states');
-            }
-            const sourceInverse = sourceChanges.invert(oldSource);
-            const displayInverse = displayChanges.invert(oldDisplay);
-            if (sourceInverse.length !== state.rawSource.length || sourceInverse.newLength !== oldSource.length ||
-              displayInverse.length !== state.display.length || displayInverse.newLength !== oldDisplay.length ||
-              !sourceInverse.apply(state.rawSource).eq(oldSource) || !displayInverse.apply(state.display).eq(oldDisplay)) {
-              throw new Error('Document inverse did not restore before state');
-            }
-            if (sourceChanges.empty && (state.rawSource !== oldSource || sourceInverse.apply(state.rawSource) !== oldSource) ||
-              displayChanges.empty && (state.display !== oldDisplay || displayInverse.apply(state.display) !== oldDisplay)) {
-              throw new Error('Empty document patch replaced its immutable Text');
-            }
-            const expected = window.vditorEditorFixture.capture();
-            const actual = { html: state.display.toString(), selection: state.selection };
-            if (JSON.stringify(actual) !== JSON.stringify({ html: expected.html, selection: expected.selection })) {
-              throw new Error('Document display/selection mismatch: ' + JSON.stringify({ actual, expected }));
-            }
-            const markdown = irDocumentMarkdown(state);
-            if (state.source.normalized.toString() !== markdown) throw new Error('Persistent source differs from complete source normalization');
-            const complete = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
-            if (markdown !== complete) throw new Error('Document source mismatch: ' + JSON.stringify({ markdown, complete }));
-            documentStates.push({ state, source: state.rawSource.toString(), display: state.display.toString(), selection: JSON.stringify(state.selection) });
-            let sourceRanges = 0;
-            let displayRanges = 0;
-            sourceChanges.iterChanges(() => sourceRanges++);
-            displayChanges.iterChanges(() => displayRanges++);
-            return { accepted: true, markdown, rawSource: state.rawSource.toString(), sourceChanged: !sourceChanges.empty, displayChanged: !displayChanges.empty,
-              hadBefore: Boolean(before), sourceRanges, displayRanges, freshState: state !== before, beforeIsPrevious: before === previous,
-              sourceIsBefore: before ? state.rawSource === before.rawSource : undefined,
-              displayIsBefore: before ? state.display === before.display : undefined, selection: state.selection, ...work };
+            const markdown = editor.exportStructure(snapshot);
+            const complete = window.nativeIRFixture([{ html: expected.html }])[0].expected;
+            if (markdown !== complete) throw new Error('Structure export differs from complete Lute: ' + JSON.stringify({ markdown, complete }));
+            const previous = retainedStructures.at(-1);
+            retainedStructures.push({ snapshot, content: snapshot.content.toString(), display: snapshot.display.toString(),
+              selection: JSON.stringify(snapshot.selection), markdown });
+            return { markdown, sourceChanged: !previous || markdown !== previous.markdown,
+              displayChanged: !previous || !snapshot.display.eq(previous.snapshot.display),
+              displayIsBefore: previous ? snapshot.display === previous.snapshot.display : undefined,
+              selection: snapshot.selection, ...work };
           },
           destroy() {
-            const destroyed = irDocument;
-            destroyed?.destroy();
-            irDocument = undefined;
-            documentStates = [];
-            return destroyed?.read() === undefined;
+            structureReader?.destroy();
+            structureReader = undefined;
+            retainedStructures = [];
           }
         };
-        let displayCaptureState;
         const sourceVersions = new WeakMap();
         let nextSourceVersion = 1;
         const sourceVersionID = version => {
-          if (!version) return undefined;
           if (!sourceVersions.has(version)) sourceVersions.set(version, nextSourceVersion++);
           return sourceVersions.get(version);
-        };
-        const captureLiveFixture = (input, commit) => {
-          const editor = window.vditorEditorFixture;
-          const root = editor.element;
-          const committed = liveSnapshotDisplay(displayCaptureState.field(liveSnapshot));
-          const nodes = () => {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
-            const result = [];
-            while (walker.nextNode()) result.push(walker.currentNode);
-            return result;
-          };
-          const beforeHTML = root.innerHTML;
-          const beforeNodes = nodes();
-          const selection = getSelection();
-          const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
-          const selected = () => [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
-            ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
-          const beforeSelection = selected();
-          const work = { rootClones: 0, rootHTMLReads: 0, modelReads: 0, rawStringifications: 0 };
-          const cloneNode = Node.prototype.cloneNode;
-          const modelRead = IRDocument.prototype.read;
-          const stringify = Text.prototype.toString;
-          const rawSources = new WeakSet();
-          const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
-          const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
-          Node.prototype.cloneNode = function(deep) {
-            if (this === root) work.rootClones++;
-            return cloneNode.call(this, deep);
-          };
-          IRDocument.prototype.read = function() {
-            work.modelReads++;
-            const update = modelRead.call(this);
-            if (update) rawSources.add(update.state.rawSource);
-            return update;
-          };
-          Text.prototype.toString = function() {
-            if (rawSources.has(this)) work.rawStringifications++;
-            return stringify.call(this);
-          };
-          for (const [key, descriptor] of [['innerHTML', innerHTML], ['outerHTML', outerHTML]]) {
-            Object.defineProperty(Element.prototype, key, { ...descriptor, get() {
-              if (this === root) work.rootHTMLReads++;
-              return descriptor.get.call(this);
-            } });
-          }
-          let captured;
-          try {
-            captured = input ? editor.captureInput() : editor.captureDisplay();
-            if (commit) displayCaptureState = displayCaptureState.update({ effects: captured.effect,
-              annotations: Transaction.addToHistory.of(false) }).state;
-          } finally {
-            Node.prototype.cloneNode = cloneNode;
-            IRDocument.prototype.read = modelRead;
-            Text.prototype.toString = stringify;
-            Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
-            Object.defineProperty(Element.prototype, 'outerHTML', outerHTML);
-          }
-          const value = captured.effect.is(setLiveDisplay) ? captured.effect.value : undefined;
-          const afterHTML = root.innerHTML;
-          const afterNodes = nodes();
-          const emptyStylesAfterCapture = root.querySelectorAll('[style=""]').length;
-          if (value && (afterHTML !== beforeHTML || beforeNodes.length !== afterNodes.length ||
-            beforeNodes.some((node, index) => node !== afterNodes[index]))) throw new Error('Accepted adapter capture changed live DOM');
-          if (value && (selection.rangeCount !== ranges.length || ranges.some((range, index) => range !== selection.getRangeAt(index)) ||
-            beforeSelection.some((point, index) => point !== selected()[index]))) throw new Error('Accepted adapter capture changed live selection');
-          const kind = value?.kind ?? 'fallback';
-          const baseMatches = value?.kind === 'patch' ? value.before === committed : undefined;
-          const baseLengthMatches = value?.kind === 'patch' ? value.before.length === committed.length : undefined;
-          if (value?.kind === 'patch' && !value.displayChanges.apply(value.before).eq(value.snapshot.display)) {
-            throw new Error('Adapter display patch did not produce supplied display');
-          }
-          const actual = value ? { ...value.snapshot.context, html: value.snapshot.display.toString() } : captured.effect.value;
-          const markdown = input ? editor.getMarkdown() : undefined;
-          if (input && captured.markdown !== markdown) {
-            throw new Error('Adapter input differs from complete Markdown getter: ' + JSON.stringify({ actual: captured.markdown, expected: markdown }));
-          }
-          if (input && captured.source && (!captured.source.document.eq(EditorState.create({ doc: markdown }).doc) ||
-            !captured.source.changes.apply(captured.source.before ?? Text.empty).eq(captured.source.document))) {
-            throw new Error('Persistent adapter source differs from canonical Markdown');
-          }
-          const expected = editor.capture();
-          const matches = snapshot => snapshot && snapshot.html === expected.html && snapshot.original === expected.original
-            && snapshot.baseline === expected.baseline && JSON.stringify(snapshot.selection) === JSON.stringify(expected.selection);
-          if (!matches(actual) || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
-            throw new Error('Adapter capture differs from public string capture');
-          }
-          if (commit && !matches(displayCaptureState.field(liveSnapshot))) {
-            throw new Error('Committed adapter snapshot differs from public string capture');
-          }
-          const displayIsSupplied = commit && value
-            ? liveSnapshotDisplay(displayCaptureState.field(liveSnapshot)) === value.snapshot.display : undefined;
-          return { kind, baseMatches, baseLengthMatches, displayIsSupplied, markdown, emptyStylesAfterCapture,
-            sourceVersion: sourceVersionID(captured.sourceVersion), html: actual.html, selection: captured.selection, ...work };
-        };
-        const startCaptureFixture = () => {
-          displayCaptureState = EditorState.create({ extensions: liveSnapshotHistory });
-        };
-        window.displayCaptureFixture = {
-          start: startCaptureFixture,
-          capture(commit = true) { return captureLiveFixture(false, commit); }
-        };
-        window.inputCaptureFixture = {
-          start: startCaptureFixture,
-          capture(commit = true) { return captureLiveFixture(true, commit); }
         };
 
         window.nativeIRFixture = cases => {
@@ -552,7 +341,7 @@ test.beforeAll(async () => {
             const engine = window.vditorProbeEngine;
             const root = engine.vditor.ir.element;
             const options = engine.vditor.options;
-            const read = IRDocument.prototype.read;
+            const read = IRStructureCapture.prototype.read;
             const input = options.input;
             const hook = options.dispatchIRTransaction;
             const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md;
@@ -561,7 +350,7 @@ test.beforeAll(async () => {
             const initialPublications = window.vditorInputTransactions.length;
             const calls = [];
             const snapshot = () => ({ ...work, publications: window.vditorInputTransactions.length - initialPublications });
-            IRDocument.prototype.read = function() { work.reads++; return read.call(this); };
+            IRStructureCapture.prototype.read = function(context) { work.reads++; return read.call(this, context); };
             Object.defineProperty(Element.prototype, 'innerHTML', { ...innerHTML, get() {
               if (this === root) work.rootReads++;
               return innerHTML.get.call(this);
@@ -579,7 +368,7 @@ test.beforeAll(async () => {
             engine.vditor.lute.VditorIRDOM2Md = wrappedExport;
             window.vendorDispatchProbe.snapshot = () => ({ ...snapshot(), calls: calls.map(call => ({ ...call })) });
             stopDispatchProbe = () => {
-              IRDocument.prototype.read = read;
+              IRStructureCapture.prototype.read = read;
               Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
               if (options.input === wrappedInput) options.input = input;
               if (options.dispatchIRTransaction === wrappedHook) options.dispatchIRTransaction = hook;
@@ -597,42 +386,125 @@ test.beforeAll(async () => {
         window.dispatchVendorInput = () => dispatchIRInput(window.vditorProbeEngine.vditor);
         window.scheduleVendorInput = () => processAfterRender(window.vditorProbeEngine.vditor,
           { enableInput: true, enableAddUndoStack: false, enableHint: false });
-        window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false, sharedHistory = false) => {
+        window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false, sharedHistory = true) => {
           stopDispatchProbe?.();
+          structureReader?.destroy();
           window.vditorEditorFixture?.destroy();
-          window.vditorEditorChanges = [];
           window.vditorInputTransactions = [];
           window.vditorSharedHistoryCalls = { undo: 0, redo: 0 };
           window.vditorTransactionAction = undefined;
-          let transactionState = EditorState.create({ extensions: liveSnapshotHistory });
-          window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
-            markdown, onChange: value => window.vditorEditorChanges.push(value),
-            onTransaction: inputTransactions ? (captured, userEvent) => {
-              transactionState = transactionState.update({ effects: captured.effect,
-                annotations: Transaction.addToHistory.of(false) }).state;
-              const snapshot = transactionState.field(liveSnapshot);
-              window.vditorInputTransactions.push({ markdown: captured.markdown, sourceVersion: sourceVersionID(captured.sourceVersion), userEvent,
-                html: snapshot.html, selection: snapshot.selection });
+          let session;
+          let editor;
+          let changedFrames = [];
+          Object.defineProperty(window, 'vditorEditorChanges', { configurable: true,
+            get: () => changedFrames.map(frame => session.materialize(frame)) });
+          const publish = (snapshot, userEvent) => {
+            if (!session) return;
+            if (session.commitLive(snapshot, userEvent)) changedFrames.push(session.current());
+            if (inputTransactions) {
+              window.vditorInputTransactions.push({ get markdown() { return editor.exportStructure(snapshot); },
+                sourceVersion: sourceVersionID(snapshot.content), userEvent,
+                get html() { return snapshot.display.toString(); }, selection: snapshot.selection });
               window.vditorTransactionAction?.();
-            } : undefined,
-            history: sharedHistory ? { undo() { window.vditorSharedHistoryCalls.undo++; },
-              redo() { window.vditorSharedHistoryCalls.redo++; } } : undefined,
-            renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md',
-              ...(typeof renderContext === 'object' ? renderContext : {}) } : undefined,
-          });
+            }
+          };
+          const flush = () => {
+            if (!editor.composing) publish(editor.captureStructure(), 'input');
+          };
+          const restoreHistory = direction => {
+            if (editor.composing) return;
+            flush();
+            const frame = session[direction]();
+            if (frame?.live) editor.restoreStructure(frame.live, true);
+          };
+          const resetSession = raw => {
+            session = new EditorSession({ raw }, snapshot => editor.exportStructure(snapshot));
+            session.attachLive(editor.captureStructure());
+            changedFrames = [];
+          };
+          if (sharedHistory) {
+            editor = await mountVditorEditor(document.querySelector('#fixture-editor'), {
+              markdown,
+              onStructure: publish,
+              beforeChange: () => session.captureLiveSelection(editor.captureStructure()),
+              closeGroup: () => session.closeGroup(),
+              history: { undo() { window.vditorSharedHistoryCalls.undo++; restoreHistory('undo'); },
+                redo() { window.vditorSharedHistoryCalls.redo++; restoreHistory('redo'); } },
+              renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md',
+                ...(typeof renderContext === 'object' ? renderContext : {}) } : undefined,
+            });
+          } else {
+            const moduleUrl = '/static/vditor/index.js';
+            const { default: Vditor } = await import(moduleUrl);
+            const engine = new Vditor(document.querySelector('#fixture-editor'), {
+              cdn: '/static/vditor', mode: 'ir', value: '', height: '100%', minHeight: 300,
+              cache: { enable: false }, toolbar: ['headings', 'bold', 'italic', 'link', 'code', 'list', 'check', 'quote'],
+              nativeHistory: true, toolbarConfig: { hide: true }, icon: '',
+              preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
+              input: () => publish(editor.captureStructure(), 'input'),
+            });
+            await engine.ready;
+            installVditorCompatibility(engine.vditor.lute);
+            engine.setValue(markdown, true);
+            let context = { original: markdown, baseline: engine.getValue() };
+            let reader = new IRStructureCapture(engine.vditor.ir.element);
+            editor = {
+              element: engine.vditor.ir.element,
+              get composing() { return engine.vditor.ir.composingLock; },
+              getMarkdown: () => engine.getValue(),
+              captureStructure: () => reader.read(context),
+              exportStructure: snapshot => engine.vditor.lute.VditorIRDOM2Md(snapshot.display.toString()),
+              restoreStructure(snapshot, focus = false) { context = snapshot.context; engine.restoreIRSnapshot({ html: snapshot.display.toString(), selection: snapshot.selection }, { focus }); reader.destroy(); reader = new IRStructureCapture(this.element); },
+              setMarkdown(value) { engine.setValue(value, true); context = { original: value, baseline: engine.getValue() }; reader.destroy(); reader = new IRStructureCapture(this.element); },
+              focus: () => engine.focus(),
+              render() {},
+              setActive() {},
+              destroy() { reader.destroy(); engine.destroy(); },
+            };
+          }
+          const engine = window.vditorProbeEngine;
+          resetSession(markdown);
+          const snapshots = new WeakMap();
+          window.vditorEditorFixture = {
+            ...editor,
+            get composing() { return editor.composing; },
+            materialize() { flush(); return session.materialize(); },
+            captureNative() { return engine.captureIRSnapshot(); },
+            captureRetained() {
+              const snapshot = engine.captureIRSnapshot();
+              snapshots.set(snapshot, editor.captureStructure());
+              return snapshot;
+            },
+            restoreCaptured(value, focus = false) {
+              const snapshot = snapshots.get(value);
+              if (!snapshot) throw new Error('Unknown captured structure');
+              editor.restoreStructure(snapshot, focus);
+            },
+            setMarkdown(value) { editor.setMarkdown(value); resetSession(value); },
+            undo() {
+              if (sharedHistory) restoreHistory('undo');
+              else { engine.vditor.undo.addToUndoStack(engine.vditor); engine.vditor.undo.undo(engine.vditor); }
+            },
+            redo() {
+              if (sharedHistory) restoreHistory('redo');
+              else { engine.vditor.undo.redo(engine.vditor); }
+            },
+          };
         };
         window.mountVditorStructureFixture = async (markdown, renderContext = false) => {
           stopDispatchProbe?.();
           window.vditorEditorFixture?.destroy();
           window.vditorStructureTransactions = [];
           window.vditorStructureClosedGroups = 0;
-          window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
+          const editor = await mountVditorEditor(document.querySelector('#fixture-editor'), {
             markdown,
             onStructure: (snapshot, userEvent) => window.vditorStructureTransactions.push({ snapshot, userEvent }),
             closeGroup: () => window.vditorStructureClosedGroups++,
             history: { undo() {}, redo() {} },
             renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
           });
+          const engine = window.vditorProbeEngine;
+          window.vditorEditorFixture = { ...editor, captureNative: () => engine.captureIRSnapshot() };
         };
 
         let outlineEngine;
@@ -782,7 +654,12 @@ test.beforeAll(async () => {
   server = createServer(async (request, response) => {
     response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'report-sample'; style-src 'self' 'nonce-vditor-test' 'report-sample'; img-src 'self' https: http: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'");
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+    const path = requestUrl.pathname;
+    if (path === '/static/vditor/index.js' && !requestUrl.search) {
+      response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+      response.end("import Vditor from '/static/vditor/index.js?fixture-original'; export default class extends Vditor { constructor(...args) { super(...args); window.vditorProbeEngine = this; } }"); return;
+    }
     if (path === '/') {
       response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(html); return;
     }
@@ -978,10 +855,10 @@ async function paragraphInputChecks(page: Page, cases: ParagraphInputCase[]) {
   }, cases);
 }
 
-const value = (page: Page) => page.evaluate(() => window.vditorEditorFixture.getMarkdown());
+const value = (page: Page) => page.evaluate(() => window.vditorEditorFixture.materialize());
 
 async function settleChanges(page: Page, markdown: string) {
-  await expect.poll(() => page.evaluate(() => window.vditorEditorChanges.at(-1))).toBe(markdown);
+  await expect.poll(() => value(page)).toBe(markdown);
 }
 
 async function selectText(block: Locator, text: string) {
@@ -1269,11 +1146,11 @@ test('snapshots restore backward selections without changing live text nodes, in
     const beforeNodes = nodes();
     const beforeHTML = element.innerHTML;
     const changes = window.vditorEditorChanges.length;
-    const snapshot = window.vditorEditorFixture.capture();
+    const snapshot = window.vditorEditorFixture.captureRetained();
     const capturedNodes = nodes();
     const capturedHTML = element.innerHTML;
     selection.removeAllRanges();
-    window.vditorEditorFixture.restore(snapshot, true);
+    window.vditorEditorFixture.restoreCaptured(snapshot, true);
     const focusedHTML = element.innerHTML;
     const range = selection.getRangeAt(0);
     const focused = { text: selection.toString(), collapsed: selection.isCollapsed,
@@ -1282,7 +1159,7 @@ test('snapshots restore backward selections without changing live text nodes, in
     const input = document.createElement('input');
     document.body.append(input);
     input.focus();
-    window.vditorEditorFixture.restore(snapshot);
+    window.vditorEditorFixture.restoreCaptured(snapshot);
     const keptExternalFocus = document.activeElement === input;
     input.remove();
     return { selected, beforeNodes, capturedNodes, focused, keptExternalFocus, beforeHTML, capturedHTML, focusedHTML, restoredHTML: element.innerHTML, snapshot,
@@ -1324,10 +1201,10 @@ test('rich snapshots retain source selections before and after chart, HTML and c
         selection.setBaseAndExtent(split, target.text.length - 2, text, start);
         const selected = selection.toString();
         const liveNodes = Array.from(block.childNodes);
-        const snapshot = window.vditorEditorFixture.capture();
+        const snapshot = window.vditorEditorFixture.captureRetained();
         const keptNodes = liveNodes.every((node, index) => block.childNodes[index] === node);
         const changes = window.vditorEditorChanges.length;
-        window.vditorEditorFixture.restore(snapshot, true);
+        window.vditorEditorFixture.restoreCaptured(snapshot, true);
         const range = selection.getRangeAt(0);
         return { selected, restored: selection.toString(), keptNodes,
           backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset,
@@ -1616,15 +1493,37 @@ test('Wiki links keep their editable fields and table cell boundaries', async ({
     return { html: element.innerHTML, cell: parent?.closest<HTMLTableCellElement>('td')?.cellIndex, offset: selection?.anchorOffset }; });
   await testInfo.attach('wiki-space.json', { body: JSON.stringify(afterSpace, null, 2), contentType: 'application/json' });
   expect(afterSpace.cell).toBe(0);
-  await page.keyboard.type('[[New|', { delay: 20 });
+  const checkpoints = [edited, await value(page)];
+  for (const character of '[[New|') {
+    await page.keyboard.type(character, { delay: 20 });
+    checkpoints.push(await value(page));
+  }
   await page.keyboard.insertText('新');
-  await page.keyboard.type(']]', { delay: 20 });
+  checkpoints.push(await value(page));
+  for (const character of ']]') {
+    await page.keyboard.type(character, { delay: 20 });
+    checkpoints.push(await value(page));
+  }
   const withNewLink = await value(page);
   await testInfo.attach('wiki-typed.json', { body: JSON.stringify({ markdown: withNewLink, html: await editor.innerHTML() }, null, 2), contentType: 'application/json' });
   expect(withNewLink.match(/\[\[[^\]\n]*\]\]/g)).toEqual(['[[Other|新标签]]', '[[New|新]]']);
   await expect(editor.locator('tbody td')).toHaveCount(2);
   await expect(editor.locator('tbody td').first()).toHaveText('[[Other|新标签]] [[New|新]]');
-  await verifyUndoRedo(page, edited, withNewLink);
+  const history = [withNewLink];
+  let checkpoint = checkpoints.length - 1;
+  while (history.at(-1) !== edited) {
+    await page.evaluate(() => window.vditorEditorFixture.undo());
+    const restored = await value(page);
+    checkpoint = checkpoints.lastIndexOf(restored, checkpoint - 1);
+    expect(checkpoint, 'Undo restores a prior real typing checkpoint').toBeGreaterThanOrEqual(0);
+    history.push(restored);
+  }
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  expect(await value(page)).toBe(edited);
+  for (const restored of history.slice(0, -1).reverse()) {
+    await page.evaluate(() => window.vditorEditorFixture.redo());
+    expect(await value(page)).toBe(restored);
+  }
   await page.evaluate(markdown => window.vditorEditorFixture.setMarkdown(markdown), withNewLink);
   await expect(editor.locator('tbody td')).toHaveCount(2);
   await expect(editor.locator('tbody td').first()).toHaveText('[[Other|新标签]] [[New|新]]');
@@ -1672,8 +1571,8 @@ test('Wiki preview clicks stay in the editor before and after snapshot restorati
   await expect(page).toHaveURL(origin + '/');
   expect(await value(page)).toBe(original);
   await page.evaluate(() => {
-    const snapshot = window.vditorEditorFixture.capture();
-    window.vditorEditorFixture.restore(snapshot);
+    const snapshot = window.vditorEditorFixture.captureRetained();
+    window.vditorEditorFixture.restoreCaptured(snapshot);
     getSelection()?.removeAllRanges();
   });
   await editor.press('ControlOrMeta+End');
@@ -1702,11 +1601,11 @@ test('rich snapshots keep runtime styles outside content and resolve relative im
     const style = document.createElement('style');
     style.nonce = document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content;
     fixture.element.querySelector('.vditor-ir__preview')!.prepend(style);
-    const snapshot = fixture.capture();
+    const snapshot = fixture.captureRetained();
     const template = document.createElement('template');
     template.innerHTML = snapshot.html;
     if (template.content.querySelector('[style=""],style')) throw new Error('Snapshot retained runtime styles');
-    fixture.restore(snapshot);
+    fixture.restoreCaptured(snapshot);
   });
   await expect(editor.locator('.katex')).toBeVisible();
   for (const image of await editor.locator('img').all()) await expect(image).toHaveAttribute('src', '/fixture-image.svg');
@@ -1746,7 +1645,7 @@ test('snapshot capture matches clone normalization for generated Unicode text pa
       const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
       const beforeSelection = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
         ...ranges.flatMap(range => [range.startContainer, range.startOffset, range.endContainer, range.endOffset])];
-      const snapshot = fixture.capture();
+      const snapshot = fixture.captureNative();
       const afterNodes = nodes();
       if (element.innerHTML !== beforeHTML || !element.isEqualNode(beforeTree) || beforeNodes.length !== afterNodes.length ||
           beforeNodes.some((node, index) => node !== afterNodes[index])) throw new Error(`${label}: live DOM changed`);
@@ -2003,11 +1902,11 @@ for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '
         const paragraph = Array.from(root.querySelectorAll('p')).find(node => node.textContent === text)!;
         (root as HTMLElement).focus();
         getSelection()!.setBaseAndExtent(paragraph.firstChild!, point.anchor, paragraph.firstChild!, point.focus);
-        const before = window.vditorEditorFixture.capture();
+        const before = window.vditorEditorFixture.captureNative();
         const event = new KeyboardEvent('keydown', { key: digit, code: 'Digit' + digit, bubbles: true, cancelable: true,
           ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: true });
         root.dispatchEvent(event);
-        return { before, after: window.vditorEditorFixture.capture(),
+        return { before, after: window.vditorEditorFixture.captureNative(),
           mode: window.vditorProbeEngine.vditor.currentMode, nativeHistory: window.vditorProbeEngine.vditor.options.nativeHistory,
           markdown: window.vditorEditorFixture.getMarkdown(),
           delivered: event.target === root, selected: getSelection()!.toString(), focused: document.activeElement === root };
@@ -2040,7 +1939,7 @@ test('unsupported raw editor modes reject before mounting and preserve active ad
     const { default: Vditor } = await import(moduleUrl);
     const adapter = window.vditorEditorFixture;
     const root = adapter.element;
-    const before = adapter.capture();
+    const before = adapter.captureNative();
     const cases = [];
     for (const mode of ['sv', 'wysiwyg', 'unknown']) {
       const host = document.createElement('div');
@@ -2057,7 +1956,7 @@ test('unsupported raw editor modes reject before mounting and preserve active ad
           connected: host.isConnected, editable: host.querySelectorAll('[contenteditable], textarea').length });
       } finally { engine.destroy(); host.remove(); }
     }
-    return { cases, before, after: adapter.capture(), markdown: adapter.getMarkdown(),
+    return { cases, before, after: adapter.captureNative(), markdown: adapter.getMarkdown(),
       sameRoot: adapter.element === root && root.isConnected, focused: document.activeElement === root };
   });
   expect(checks.cases).toEqual(['sv', 'wysiwyg', 'unknown'].map(mode => ({ mode,
@@ -2730,80 +2629,41 @@ test('table structure and rich cells keep complete conversion', async ({ page })
   }
 });
 
-test('empty-record model reads avoid full unit scans', async ({ page }) => {
+test('clean structure reads keep current selections without scanning or cloning the whole root', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const results = await editor.evaluate(root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
-    const results: { blocks: number; point: string; clones: number; actual: DocumentCheck }[] = [];
+    const results: DocumentCheck[] = [];
     for (const blocks of [16, 128]) {
       root.innerHTML = Array.from({ length: blocks }, (_, index) => `<p>Block ${index} 😀</p>`).join('');
       selection.removeAllRanges();
       fixture.start();
-      if (!fixture.read().accepted) throw new Error('Initial document read was refused');
+      fixture.read();
       const first = root.firstChild!.firstChild!;
       const last = root.lastChild!.firstChild!;
-      for (const { point, select, clones } of [
-        { point: 'last block', select: () => selection.setBaseAndExtent(last, 2, last, 2), clones: 1 },
-        { point: 'first to last', select: () => selection.setBaseAndExtent(first, 1, last, 3), clones: 2 },
-        { point: 'last to first', select: () => selection.setBaseAndExtent(last, 3, first, 1), clones: 2 },
-        { point: 'root boundary', select: () => selection.setBaseAndExtent(root, blocks, root, 0), clones: 0 },
-        { point: 'no selection', select: () => selection.removeAllRanges(), clones: 0 },
+      for (const select of [
+        () => selection.setBaseAndExtent(last, 2, last, 2),
+        () => selection.setBaseAndExtent(first, 1, last, 3),
+        () => selection.setBaseAndExtent(last, 3, first, 1),
+        () => selection.setBaseAndExtent(root, blocks, root, 0),
+        () => selection.removeAllRanges(),
       ]) {
         select();
-        results.push({ blocks, point, clones, actual: fixture.read(true) });
+        results.push(fixture.read());
       }
       fixture.destroy();
     }
     return results;
   });
-  for (const { blocks, point, clones, actual } of results) {
-    expect(actual, `${blocks} blocks, ${point}`).toMatchObject({
-      accepted: true, hadBefore: true, sourceChanged: false, displayChanged: false,
-      freshState: true, beforeIsPrevious: true, sourceIsBefore: true, displayIsBefore: true,
-      sourceRanges: 0, displayRanges: 0, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0,
-      blockClones: clones, unitListReads: 0, nodeListReads: 0, fullIndexMaps: 0,
-    });
-  }
+  for (const actual of results) expect(actual).toMatchObject({ sourceChanged: false, displayChanged: false,
+    displayIsBefore: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
 });
 
-test('dirty model reads share the retained node index for source and display patches', async ({ page }) => {
-  const editor = await openEditor(page, 'Host\n');
-  const results = await editor.evaluate(root => {
-    const fixture = window.irDocumentFixture;
-    const results: { blocks: number; change: string; actual: DocumentCheck }[] = [];
-    getSelection()!.removeAllRanges();
-    for (const blocks of [16, 128]) {
-      root.innerHTML = Array.from({ length: blocks }, (_, index) => `<p>Block ${index} 😀</p>`).join('');
-      fixture.start();
-      const read = (change: string) => results.push({ blocks, change, actual: fixture.read(true) });
-      read('initial');
-      (root.firstChild!.firstChild as Text).appendData('中');
-      read('dirty first block');
-      const middle = root.children[blocks / 2];
-      const replacement = middle.cloneNode(true) as Element;
-      replacement.textContent = 'Replacement é';
-      middle.replaceWith(replacement);
-      read('root replacement');
-      root.append(root.firstChild!);
-      read('root reorder');
-      fixture.destroy();
-    }
-    return results;
-  });
-  for (const { blocks, change, actual } of results) {
-    expect(actual, `${blocks} blocks, ${change}`).toMatchObject({
-      accepted: true, hadBefore: change !== 'initial', sourceChanged: true, displayChanged: true,
-      rootClones: 0, rootHTMLReads: 0, fullIndexMaps: 1,
-    });
-    expect(actual.unitListReads, `${blocks} blocks, ${change}`).toBeLessThanOrEqual(2 * blocks);
-  }
-});
-
-test('empty-record model reads preserve queue ordering node identity and lifecycle boundaries', async ({ page }) => {
+test('structure capture retains pending and delivered mutations through replacement reorder and reset', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const checks = await editor.evaluate(async root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
     root.replaceChildren();
     selection.setBaseAndExtent(root, 0, root, 0);
@@ -2811,7 +2671,7 @@ test('empty-record model reads preserve queue ordering node identity and lifecyc
     const firstEmpty = fixture.read();
     const repeatedEmpty = fixture.read();
     root.innerHTML = '<p>A</p><p>B</p><p>C</p>';
-    const populated = fixture.read();
+    fixture.read();
     const first = root.firstChild!.firstChild as Text;
     const last = root.lastChild!.firstChild as Text;
     first.appendData('😀');
@@ -2819,80 +2679,60 @@ test('empty-record model reads preserve queue ordering node identity and lifecyc
     last.appendData('中');
     selection.setBaseAndExtent(last, 2, first, 3);
     const bothQueues = fixture.read();
-    const cleanAfterQueues = fixture.read();
     const split = first.splitText(1);
     const marker = document.createElement('wbr');
-    split.before(marker);
-    marker.remove();
+    split.before(marker); marker.remove();
     selection.setBaseAndExtent(split, 1, split, 1);
     const temporaryMarker = fixture.read();
     selection.setBaseAndExtent(split, 2, first, 0);
-    const cleanAfterMarker = fixture.read();
+    const backward = fixture.read();
     const replacement = root.children[1].cloneNode(true);
     root.children[1].replaceWith(replacement);
     selection.setBaseAndExtent(replacement.firstChild!, 1, replacement.firstChild!, 1);
     const identicalReplacement = fixture.read();
     (replacement.firstChild as Text).appendData('x');
     const editedReplacement = fixture.read();
-    selection.setBaseAndExtent(replacement.firstChild!, 2, last, 1);
-    const cleanAfterReplacement = fixture.read();
     root.append(replacement);
     const movedReplacement = fixture.read();
-    selection.setBaseAndExtent(replacement.firstChild!, 1, replacement.firstChild!, 1);
-    const cleanAfterMove = fixture.read();
-    const destroyedReadRefused = fixture.destroy();
+    fixture.destroy();
     fixture.start();
     const restarted = fixture.read();
-    const cleanAfterRestart = fixture.read();
-    const restartedDestroyRefused = fixture.destroy();
-    return { firstEmpty, repeatedEmpty, populated, bothQueues, cleanAfterQueues, temporaryMarker, cleanAfterMarker,
-      identicalReplacement, editedReplacement, cleanAfterReplacement, movedReplacement, cleanAfterMove,
-      destroyedReadRefused, restarted, cleanAfterRestart, restartedDestroyRefused };
+    fixture.destroy();
+    return { firstEmpty, repeatedEmpty, bothQueues, temporaryMarker, backward, identicalReplacement,
+      editedReplacement, movedReplacement, restarted };
   });
-  expect(checks.firstEmpty).toMatchObject({ accepted: true, hadBefore: false, rawSource: '', markdown: '\n', freshState: true });
-  expect(checks.repeatedEmpty).toMatchObject({ accepted: true, hadBefore: true, rawSource: '', markdown: '\n',
-    sourceIsBefore: true, displayIsBefore: true, rootChildReads: 0, blockClones: 0 });
-  expect(checks.populated).toMatchObject({ accepted: true, hadBefore: true, markdown: 'A\n\nB\n\nC\n' });
-  expect(checks.bothQueues).toMatchObject({ accepted: true, markdown: 'A😀\n\nB\n\nC中\n', sourceChanged: true,
+  expect(checks.firstEmpty.markdown).toBe('\n');
+  expect(checks.repeatedEmpty).toMatchObject({ markdown: '\n', sourceChanged: false, displayChanged: false });
+  expect(checks.bothQueues).toMatchObject({ markdown: 'A😀\n\nB\n\nC中\n', sourceChanged: true,
     selection: { anchor: { path: [2, 0], offset: 2 }, focus: { path: [0, 0], offset: 3 } } });
-  expect(checks.temporaryMarker).toMatchObject({ accepted: true, sourceChanged: false, displayChanged: false,
+  expect(checks.temporaryMarker).toMatchObject({ sourceChanged: false, displayChanged: false,
     selection: { anchor: { path: [0, 0], offset: 2 }, focus: { path: [0, 0], offset: 2 } } });
-  expect(checks.cleanAfterMarker.selection).toEqual({ anchor: { path: [0, 0], offset: 3 }, focus: { path: [0, 0], offset: 0 } });
-  expect(checks.identicalReplacement).toMatchObject({ accepted: true, sourceChanged: false, displayChanged: false,
-    selection: { anchor: { path: [1, 0], offset: 1 }, focus: { path: [1, 0], offset: 1 } } });
-  expect(checks.editedReplacement).toMatchObject({ accepted: true, sourceChanged: true, markdown: 'A😀\n\nBx\n\nC中\n' });
-  expect(checks.cleanAfterReplacement.selection).toEqual({ anchor: { path: [1, 0], offset: 2 }, focus: { path: [2, 0], offset: 1 } });
-  expect(checks.movedReplacement).toMatchObject({ accepted: true, markdown: 'A😀\n\nC中\n\nBx\n' });
-  expect(checks.cleanAfterMove.selection).toEqual({ anchor: { path: [2, 0], offset: 1 }, focus: { path: [2, 0], offset: 1 } });
-  expect(checks.restarted).toMatchObject({ accepted: true, hadBefore: false, markdown: 'A😀\n\nC中\n\nBx\n' });
-  for (const clean of [checks.repeatedEmpty, checks.cleanAfterQueues, checks.cleanAfterMarker, checks.cleanAfterReplacement,
-    checks.cleanAfterMove, checks.cleanAfterRestart]) {
-    expect(clean).toMatchObject({ accepted: true, freshState: true, beforeIsPrevious: true,
-      sourceChanged: false, displayChanged: false, sourceIsBefore: true, displayIsBefore: true, sourceRanges: 0, displayRanges: 0 });
-  }
-  expect(checks.destroyedReadRefused).toBe(true);
-  expect(checks.restartedDestroyRefused).toBe(true);
+  expect(checks.backward.selection).toEqual({ anchor: { path: [0, 0], offset: 3 }, focus: { path: [0, 0], offset: 0 } });
+  expect(checks.identicalReplacement).toMatchObject({ sourceChanged: false, displayChanged: false });
+  expect(checks.editedReplacement.markdown).toBe('A😀\n\nBx\n\nC中\n');
+  expect(checks.movedReplacement.markdown).toBe('A😀\n\nC中\n\nBx\n');
+  expect(checks.restarted.markdown).toBe('A😀\n\nC中\n\nBx\n');
 });
 
-test('document units reconcile mutations and selections with complete source and snapshot oracles', async ({ page }) => {
+test('structure captures reconcile mutations and selections with complete source and native snapshot oracles', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   await editor.evaluate(async root => {
     root.innerHTML = '<p>First</p><p>Middle</p><p>Last</p>';
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
     const caret = (node: Node, offset = 0) => selection.setBaseAndExtent(node, offset, node, offset);
     const check = (label: string, expected: Partial<DocumentCheck> = {}) => {
       let result: DocumentCheck;
       try { result = fixture.read(); }
       catch (error) { throw new Error(`${label}: ${String(error)}`); }
-      for (const [key, value] of Object.entries({ accepted: true, rootClones: 0, rootHTMLReads: 0, ...expected })) {
+      for (const [key, value] of Object.entries({ rootClones: 0, rootHTMLReads: 0, ...expected })) {
         if (result[key as keyof DocumentCheck] !== value) throw new Error(`${label}: ${JSON.stringify(result)}`);
       }
       return result;
     };
     fixture.start();
     caret(root.firstChild!.firstChild!, 1);
-    check('initial', { markdown: 'First\n\nMiddle\n\nLast\n', hadBefore: false });
+    check('initial', { markdown: 'First\n\nMiddle\n\nLast\n' });
     const first = root.firstChild!.firstChild as Text;
     first.insertData(1, 'X');
     check('synchronous text mutation', { rootChildReads: 0, blockClones: 1, sourceChanged: true });
@@ -2931,23 +2771,23 @@ test('document units reconcile mutations and selections with complete source and
     check('root move', { rootChildReads: 0, blockClones: 1 });
     (root.firstChild!.firstChild as Text).appendData('one');
     (root.lastChild!.firstChild as Text).appendData('two');
-    check('disjoint changes', { rootChildReads: 0, sourceRanges: 2, displayRanges: 2 });
+    check('disjoint changes', { rootChildReads: 0 });
     root.children[1].replaceChildren(document.createElement('img'));
     (root.firstChild!.firstChild as Text).appendData('valid');
-    check('atomic refusal', { accepted: false });
+    check('rich image grammar');
     root.children[1].textContent = 'Recovered';
-    check('fresh baseline after refusal', { hadBefore: false });
+    check('text after rich image');
     (root.children[0] as HTMLElement).style.setProperty('--document-probe', '1');
     (root.children[0] as HTMLElement).style.removeProperty('--document-probe');
-    check('empty style refusal', { accepted: false });
+    check('empty style normalization');
     root.children[0].removeAttribute('style');
-    check('empty style recovery', { hadBefore: false });
+    check('removed empty style');
     root.children[0].setAttribute('class', 'vditor-ir__node--expand');
     check('display only mutation', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
     root.prepend(document.createTextNode(''));
-    check('root Text refusal', { accepted: false });
+    check('root Text fallback', { rootClones: 1, rootHTMLReads: 0 });
     root.firstChild!.remove();
-    check('root Text recovery', { hadBefore: false });
+    check('root Text recovery', {});
     selection.removeAllRanges();
     check('no selection', { rootChildReads: 0, blockClones: 0 });
     const outside = document.createTextNode('Outside');
@@ -2960,55 +2800,55 @@ test('document units reconcile mutations and selections with complete source and
   });
 });
 
-test('document units preserve raw boundaries and patches through generated block schedules', async ({ page }) => {
+test('structure captures preserve exported boundaries through generated block schedules', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const checks = await editor.evaluate(async root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     getSelection()!.removeAllRanges();
     let checks = 0;
     const read = (label: string, expected: Partial<DocumentCheck> = {}) => {
       const actual = fixture.read();
       checks++;
-      for (const [key, value] of Object.entries({ accepted: true, rootClones: 0, rootHTMLReads: 0, ...expected })) {
+      for (const [key, value] of Object.entries({ rootClones: 0, rootHTMLReads: 0, ...expected })) {
         if (actual[key as keyof DocumentCheck] !== value) throw new Error(`${label}: ${JSON.stringify(actual)}`);
       }
       return actual;
     };
     for (const example of [
-      { html: '<p></p><p>A</p>', raw: '\n\nA\n\n', moved: 'A\n\n\n', count: 1 },
-      { html: '<p></p><p></p><p>A</p>', raw: '\n\n\nA\n\n', moved: 'A\n\n\n\n', count: 2 },
+      { html: '<p></p><p>A</p>', count: 1 },
+      { html: '<p></p><p></p><p>A</p>', count: 2 },
     ]) {
       root.innerHTML = example.html;
       fixture.start();
-      read('empty prefix', { rawSource: example.raw, markdown: 'A\n', hadBefore: false });
+      read('empty prefix', { markdown: 'A\n' });
       const empty = Array.from(root.children).slice(0, example.count);
       root.append(...empty);
-      read('empty suffix', { rawSource: example.moved, markdown: 'A\n', rootChildReads: 0 });
+      read('empty suffix', { markdown: 'A\n', rootChildReads: 0 });
       root.prepend(...empty);
-      read('restored empty prefix', { rawSource: example.raw, markdown: 'A\n', rootChildReads: 0 });
+      read('restored empty prefix', { markdown: 'A\n', rootChildReads: 0 });
       root.replaceChildren();
-      read('all blocks removed', { rawSource: '', markdown: '\n', rootChildReads: 0 });
+      read('all blocks removed', { markdown: '\n', rootChildReads: 0 });
       fixture.destroy();
     }
     root.innerHTML = '<p> leading</p><p>A</p>';
     fixture.start();
-    read('trimmed leading boundary', { rawSource: ' leading\n\nA\n\n', markdown: 'leading\n\nA\n' });
+    read('trimmed leading boundary', { markdown: 'leading\n\nA\n' });
     const prefix = document.createElement('p');
     prefix.textContent = 'B';
     root.prepend(prefix);
-    read('unchanged block becomes interior', { rawSource: 'B\n\n leading\n\nA\n\n', markdown: 'B\n\n leading\n\nA\n', rootChildReads: 0 });
+    read('unchanged block becomes interior', { markdown: 'B\n\n leading\n\nA\n', rootChildReads: 0 });
     prefix.remove();
-    read('unchanged block becomes leading', { rawSource: ' leading\n\nA\n\n', markdown: 'leading\n\nA\n', rootChildReads: 0 });
+    read('unchanged block becomes leading', { markdown: 'leading\n\nA\n', rootChildReads: 0 });
     fixture.destroy();
     root.innerHTML = '<p>A</p><p>Middle</p><p>Last</p>';
     fixture.start();
-    read('separate range baseline', { rawSource: 'A\n\nMiddle\n\nLast\n\n' });
+    read('separate range baseline', {});
     root.children[0].textContent = 'A-long';
     root.children[2].textContent = 'Z';
-    read('separate growth and shrink', { rawSource: 'A-long\n\nMiddle\n\nZ\n\n', sourceRanges: 2, displayRanges: 2, rootChildReads: 0 });
+    read('separate growth and shrink', { rootChildReads: 0 });
     root.children[0].textContent = 'A';
     root.children[2].textContent = 'Last';
-    read('reverse separate growth and shrink', { rawSource: 'A\n\nMiddle\n\nLast\n\n', sourceRanges: 2, displayRanges: 2, rootChildReads: 0 });
+    read('reverse separate growth and shrink', { rootChildReads: 0 });
     fixture.destroy();
     const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     const table = '<table data-block="0" data-type="table"><thead><tr><th>中😀</th><th></th></tr></thead><tbody><tr><td>é</td><td>Value</td></tr></tbody></table>';
@@ -3022,11 +2862,11 @@ test('document units preserve raw boundaries and patches through generated block
     for (const html of documents) for (const order of permutations) for (const delivered of [false, true]) {
       root.innerHTML = html;
       fixture.start();
-      read('schedule baseline', { hadBefore: false });
+      read('schedule baseline', {});
       const nodes = Array.from(root.children);
       root.append(...order.map(index => nodes[index]));
       if (delivered) await Promise.resolve();
-      const reordered = read('permutation', { rootChildReads: 0, hadBefore: true });
+      const reordered = read('permutation', { rootChildReads: 0 });
       for (let position = 0; position <= 3; position++) {
         const inserted = document.createElement('p');
         inserted.textContent = position % 2 ? '' : ' Added😀 ';
@@ -3035,7 +2875,7 @@ test('document units preserve raw boundaries and patches through generated block
         read('insert at each boundary', { rootChildReads: 0 });
         inserted.remove();
         if (delivered) await Promise.resolve();
-        read('remove insertion', { rawSource: reordered.rawSource, rootChildReads: 0 });
+        read('remove insertion', { markdown: reordered.markdown, rootChildReads: 0 });
       }
       for (let position = 0; position < 3; position++) {
         const removed = root.children[position];
@@ -3044,7 +2884,7 @@ test('document units preserve raw boundaries and patches through generated block
         read('remove at each position', { rootChildReads: 0 });
         root.insertBefore(removed, root.children[position] ?? null);
         if (delivered) await Promise.resolve();
-        read('restore removed block', { rawSource: reordered.rawSource, rootChildReads: 0 });
+        read('restore removed block', { markdown: reordered.markdown, rootChildReads: 0 });
       }
       root.children[1].replaceWith(root.children[1].cloneNode(true));
       if (delivered) await Promise.resolve();
@@ -3062,10 +2902,10 @@ test('document units preserve raw boundaries and patches through generated block
   expect(checks).toBe(1154);
 });
 
-test('document table units preserve cell widths structure selections and refusal recovery', async ({ page }) => {
+test('structure captures preserve table edits selections and rich grammar transitions', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const checks = await editor.evaluate(async root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
     let checks = 0;
     for (const value of ['', 'Alpha', '中文', '😀', 'e\u0301', 'a\u200bb', 'left\u00a0right']) {
@@ -3078,9 +2918,9 @@ test('document table units preserve cell widths structure selections and refusal
         const cell = table.querySelector('td')!;
         cell.textContent = value;
         fixture.start();
-        const read = (label: string, accepted = true) => {
+        const read = (label: string) => {
           const actual = fixture.read();
-          if (actual.accepted !== accepted || actual.rootClones || actual.rootHTMLReads) {
+          if (actual.rootClones || actual.rootHTMLReads) {
             throw new Error(`${context} ${JSON.stringify(value)} ${label}: ${JSON.stringify(actual)}`);
           }
           checks++;
@@ -3097,7 +2937,7 @@ test('document table units preserve cell widths structure selections and refusal
         read('forward selection');
         selection.setBaseAndExtent(table.tBodies[0], 1, table, 1);
         const selected = read('clean body selection');
-        if (!selected.sourceIsBefore || !selected.displayIsBefore) throw new Error('Selection replaced document text');
+        if (!selected.displayIsBefore) throw new Error('Selection replaced document text');
         const empty = document.createTextNode('');
         const marker = document.createElement('wbr');
         cell.insertBefore(empty, text);
@@ -3160,9 +3000,9 @@ test('document table units preserve cell widths structure selections and refusal
         ];
         for (const [index, change] of cases.entries()) {
           const restore = change();
-          read('refused boundary ' + index, false);
+          read('complete boundary ' + index);
           restore();
-          if (read('recovered boundary ' + index).hadBefore) throw new Error('Refusal retained an accepted base');
+          read('restored boundary ' + index);
         }
         fixture.destroy();
       }
@@ -3175,22 +3015,22 @@ test('document table units preserve cell widths structure selections and refusal
 test('raw text runs keep Unicode boundaries before WBR and zero-width cleanup', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const schedules = await editor.evaluate(async root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
     type Part = string | { marker: 'bare' | 'attributed' };
-    const cases: { label: string; parts: Part[]; accepted: boolean }[] = [
-      { label: 'one paired Text', parts: ['A😀Z'], accepted: true },
-      { label: 'pair split across adjacent Text', parts: ['A\uD83D', '\uDE00Z'], accepted: true },
-      { label: 'pair split across empty Text', parts: ['A\uD83D', '', '\uDE00Z'], accepted: true },
-      { label: 'zero-width beside paired scalar', parts: ['A\u200b😀Z'], accepted: true },
-      { label: 'bare WBR before paired scalar', parts: ['A', { marker: 'bare' }, '😀Z'], accepted: true },
-      { label: 'attributed WBR before paired scalar', parts: ['A', { marker: 'attributed' }, '😀Z'], accepted: true },
-      { label: 'bare WBR splits pair', parts: ['A\uD83D', { marker: 'bare' }, '\uDE00Z'], accepted: false },
-      { label: 'attributed WBR splits pair', parts: ['A\uD83D', { marker: 'attributed' }, '\uDE00Z'], accepted: false },
-      { label: 'zero-width splits pair in one Text', parts: ['A\uD83D\u200b\uDE00Z'], accepted: false },
-      { label: 'zero-width splits pair across Text', parts: ['A\uD83D', '\u200b', '\uDE00Z'], accepted: false },
-      { label: 'isolated high surrogate', parts: ['A\uD83DZ'], accepted: false },
-      { label: 'isolated low surrogate', parts: ['A\uDE00Z'], accepted: false },
+    const cases: { label: string; parts: Part[]; projected: boolean }[] = [
+      { label: 'one paired Text', parts: ['A😀Z'], projected: true },
+      { label: 'pair split across adjacent Text', parts: ['A\uD83D', '\uDE00Z'], projected: true },
+      { label: 'pair split across empty Text', parts: ['A\uD83D', '', '\uDE00Z'], projected: true },
+      { label: 'zero-width beside paired scalar', parts: ['A\u200b😀Z'], projected: true },
+      { label: 'bare WBR before paired scalar', parts: ['A', { marker: 'bare' }, '😀Z'], projected: true },
+      { label: 'attributed WBR before paired scalar', parts: ['A', { marker: 'attributed' }, '😀Z'], projected: true },
+      { label: 'bare WBR splits pair', parts: ['A\uD83D', { marker: 'bare' }, '\uDE00Z'], projected: false },
+      { label: 'attributed WBR splits pair', parts: ['A\uD83D', { marker: 'attributed' }, '\uDE00Z'], projected: false },
+      { label: 'zero-width splits pair in one Text', parts: ['A\uD83D\u200b\uDE00Z'], projected: false },
+      { label: 'zero-width splits pair across Text', parts: ['A\uD83D', '\u200b', '\uDE00Z'], projected: false },
+      { label: 'isolated high surrogate', parts: ['A\uD83DZ'], projected: false },
+      { label: 'isolated low surrogate', parts: ['A\uDE00Z'], projected: false },
     ];
     let schedules = 0;
     for (const kind of ['paragraph', 'heading', 'inline']) {
@@ -3215,21 +3055,21 @@ test('raw text runs keep Unicode boundaries before WBR and zero-width cleanup', 
           return nodes.filter((node): node is Text => node.nodeType === Node.TEXT_NODE);
         };
         const expected = kind === 'heading' ? 'Before\n\n# A😀Z\n\nAfter\n' : 'Before\n\nA😀Z\n\nAfter\n';
-        const read = (accepted: boolean, stage: string) => {
+        const read = (stage: string, expectedMarkdown?: string) => {
           const actual = fixture.read();
-          if (actual.accepted !== accepted || actual.rootClones || actual.rootHTMLReads ||
-            accepted && actual.markdown !== expected) throw new Error(`${label}/${stage}: ${JSON.stringify(actual)}`);
+          if (actual.rootClones || actual.rootHTMLReads ||
+            expectedMarkdown !== undefined && actual.markdown !== expectedMarkdown) throw new Error(`${label}/${stage}: ${JSON.stringify(actual)}`);
           return actual;
         };
         const initial = setParts(['A😀Z']);
         selection.setBaseAndExtent(initial[0], 1, initial[0], 1);
         fixture.start();
-        if (read(true, 'baseline').hadBefore) throw new Error(label + ': baseline was retained');
+        read('baseline', expected);
         let texts = setParts(example.parts);
         selection.setBaseAndExtent(texts[0], 0, texts.at(-1)!, texts.at(-1)!.length);
         if (delivered) await Promise.resolve();
         const parsed = window.nativeIRFixture([{ html: root.innerHTML }])[0];
-        if (example.accepted) {
+        if (example.projected) {
           if (parsed.projected !== expected || parsed.expected !== expected || parsed.actual !== expected || parsed.fullExports !== 0 || !parsed.unchanged) {
             throw new Error(`${label}/parsed acceptance: ${JSON.stringify(parsed)}`);
           }
@@ -3237,23 +3077,23 @@ test('raw text runs keep Unicode boundaries before WBR and zero-width cleanup', 
           parsed.actual !== parsed.expected || parsed.fullExports !== 1 || !parsed.unchanged) {
           throw new Error(`${label}/parsed refusal: ${JSON.stringify(parsed)}`);
         }
-        read(example.accepted, 'changed raw run');
-        if (!example.accepted) {
+        read('changed raw run', parsed.expected);
+        if (!example.projected) {
           texts = setParts(['A\uD83D', '', '\uDE00Z']);
           selection.setBaseAndExtent(texts.at(-1)!, texts.at(-1)!.length, texts[0], 0);
           if (delivered) await Promise.resolve();
-          if (read(true, 'recovery').hadBefore) throw new Error(label + ': refusal kept its accepted base');
+          read('recovery', expected);
         }
         const first = texts[0];
         const last = texts.at(-1)!;
         selection.setBaseAndExtent(first, 0, last, last.length);
-        read(true, 'forward selection');
+        read('forward selection', expected);
         selection.setBaseAndExtent(last, last.length, first, 0);
-        read(true, 'backward selection');
+        read('backward selection', expected);
         selection.setBaseAndExtent(first, first.length, first, first.length);
-        read(true, 'Text endpoint');
+        read('Text endpoint', expected);
         selection.setBaseAndExtent(field, prefix.length, field, field.childNodes.length);
-        read(true, 'element endpoints');
+        read('element endpoints', expected);
         fixture.destroy();
         schedules++;
       }
@@ -3263,11 +3103,11 @@ test('raw text runs keep Unicode boundaries before WBR and zero-width cleanup', 
   expect(schedules).toBe(72);
 });
 
-test('document units preserve Unicode partitions at every paragraph position', async ({ page }) => {
+test('structure captures preserve Unicode partitions at every paragraph position', async ({ page }) => {
   test.setTimeout(90_000);
   const editor = await openEditor(page, 'Host\n');
   const checks = await editor.evaluate(root => {
-    const fixture = window.irDocumentFixture;
+    const fixture = window.structureCaptureFixture;
     const selection = getSelection()!;
     const source = 'A😀é中';
     let checks = 0;
@@ -3287,9 +3127,8 @@ test('document units preserve Unicode partitions at every paragraph position', a
           fixture.start();
           const read = (changed: boolean, initial = false) => {
             const result = fixture.read();
-            if (!result.accepted || result.rootClones || result.rootHTMLReads || !initial && result.rootChildReads ||
-              !result.freshState || result.sourceChanged !== changed && !initial ||
-              !initial && (!result.beforeIsPrevious || !changed && (!result.sourceIsBefore || !result.displayIsBefore))) {
+            if (result.rootClones || result.rootHTMLReads || !initial && result.rootChildReads ||
+              result.sourceChanged !== changed && !initial || !initial && !changed && !result.displayIsBefore) {
               throw new Error(`${partition}/${includeEmpty}/${position}: ${JSON.stringify(result)}`);
             }
             checks++;
@@ -3317,182 +3156,39 @@ test('document units preserve Unicode partitions at every paragraph position', a
   expect(checks).toBeGreaterThan(1_000);
 });
 
-test('document units follow real edits and native history in paragraphs and plain table cells', async ({ page }) => {
+test('structure captures follow real edits and session history in paragraphs and plain table cells', async ({ page }) => {
   const source = 'First **bold** text\n\n## Heading\n\n| Name | Value |\n| --- | --- |\n| 中文 | cell |\n\nMiddle *marked* text\n\nLast 中文😀 text\n';
   const editor = await openEditor(page, source);
   const canonical = await page.evaluate(source => window.nativeIRFixture([{ source }])[0].expected, source);
   await page.evaluate(source => window.vditorEditorFixture.setMarkdown(source), canonical);
-  await page.evaluate(() => { window.irDocumentFixture.start(); window.irDocumentFixture.read(); });
+  await page.evaluate(() => { window.structureCaptureFixture.start(); window.structureCaptureFixture.read(); });
   for (const target of [editor.locator('p').first(), editor.locator('td').first(), editor.locator('p').nth(1),
     editor.locator('td').last(), editor.locator('p').last()]) {
     await target.click();
     await page.keyboard.press('End');
-    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    expect(await page.evaluate(() => window.structureCaptureFixture.read())).toMatchObject({ rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
     await page.keyboard.type('x');
-    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    expect(await page.evaluate(() => window.structureCaptureFixture.read())).toMatchObject({ sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
     await page.keyboard.press('Backspace');
-    expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
+    expect(await page.evaluate(() => window.structureCaptureFixture.read())).toMatchObject({ sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
     expect(await value(page)).toBe(canonical);
   }
   await page.keyboard.type('q');
-  await page.evaluate(() => window.irDocumentFixture.read());
+  await page.evaluate(() => window.structureCaptureFixture.read());
   const edited = await value(page);
   await page.evaluate(() => window.vditorEditorFixture.undo());
-  expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
+  await page.evaluate(() => window.structureCaptureFixture.read());
   expect(await value(page)).toBe(canonical);
   await page.evaluate(() => window.vditorEditorFixture.redo());
-  expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
+  await page.evaluate(() => window.structureCaptureFixture.read());
   expect(await value(page)).toBe(edited);
-  await page.evaluate(() => window.irDocumentFixture.destroy());
+  await page.evaluate(() => window.structureCaptureFixture.destroy());
 });
 
-test('persistent adapter capture preserves committed bases and public string boundaries', async ({ page }) => {
-  const editor = await openEditor(page, 'First😀\n\nSecond中文\n');
-  const first = await editor.evaluate(root => {
-    root.innerHTML = '<p>First😀</p><p>Second中文</p>';
-    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
-    window.displayCaptureFixture.start();
-    return window.displayCaptureFixture.capture();
-  });
-  expect(first).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  await editor.locator('p').first().click();
-  await page.keyboard.press('End');
-  await page.keyboard.type('x');
-  const next = await page.evaluate(() => {
-    window.vditorEditorFixture.capture();
-    window.vditorEditorFixture.getMarkdown();
-    return window.displayCaptureFixture.capture();
-  });
-  expect(next).toMatchObject({ kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  const discarded = await editor.evaluate(root => {
-    (root.firstChild!.firstChild as Text).replaceData(0, 1, 'Z');
-    return window.displayCaptureFixture.capture(false);
-  });
-  expect(discarded).toMatchObject({ kind: 'patch', baseMatches: true, baseLengthMatches: true, rootClones: 0, rootHTMLReads: 0 });
-  const mismatch = await editor.evaluate(root => {
-    (root.lastChild!.firstChild as Text).replaceData(0, 1, 'Y');
-    return window.displayCaptureFixture.capture();
-  });
-  expect(mismatch).toMatchObject({ kind: 'patch', baseMatches: false, baseLengthMatches: true,
-    displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  expect(await page.evaluate(() => window.displayCaptureFixture.capture())).toMatchObject({
-    kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0,
-  });
-});
-
-test('persistent adapter capture uses replacement after fallback restore and Markdown reset', async ({ page }) => {
-  const editor = await openEditor(page, 'First\n\nLast\n');
-  const checks = await editor.evaluate(root => {
-    const adapter = window.vditorEditorFixture;
-    const fixture = window.displayCaptureFixture;
-    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 2, root.firstChild!.firstChild!, 1);
-    const saved = adapter.capture();
-    fixture.start();
-    const first = fixture.capture();
-    root.innerHTML = '<p>Before</p><blockquote><p>Quoted</p></blockquote>';
-    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 1, root.firstChild!.firstChild!, 1);
-    const fallback = fixture.capture();
-    root.innerHTML = '<p>Recovered😀</p><p>Last中文</p>';
-    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
-    const recovered = fixture.capture();
-    (root.firstChild!.firstChild as Text).appendData('x');
-    const resumed = fixture.capture();
-    adapter.restore(saved, true);
-    const restored = fixture.capture();
-    const original = '\uFEFF---\r\ntitle: Reset\r\n---\r\n\r\nReset 中文😀\r\n';
-    adapter.setMarkdown(original);
-    const reset = fixture.capture();
-    return { first, fallback, recovered, resumed, restored, reset, exactOriginal: adapter.getMarkdown() === original };
-  });
-  for (const name of ['first', 'recovered', 'restored', 'reset'] as const) {
-    expect(checks[name], name).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  }
-  expect(checks.fallback).toMatchObject({ kind: 'fallback', rootClones: 1 });
-  expect(checks.resumed).toMatchObject({ kind: 'patch', baseMatches: true, displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  expect(checks.exactOriginal).toBe(true);
-});
-
-test('public string capture creates no document observer until persistent capture is used', async ({ page }) => {
-  await page.goto(origin);
-  await page.waitForFunction(() => Boolean(window.mountVditorFixture));
-  const checks = await page.evaluate(async () => {
-    const observed: Node[] = [];
-    const disconnected: Node[] = [];
-    const observerTargets = new WeakMap<MutationObserver, Set<Node>>();
-    const observe = MutationObserver.prototype.observe;
-    const disconnect = MutationObserver.prototype.disconnect;
-    MutationObserver.prototype.observe = function(target, options) {
-      if (options?.childList && options.attributes && options.characterData && options.subtree) {
-        const targets = observerTargets.get(this) ?? new Set<Node>();
-        targets.add(target);
-        observerTargets.set(this, targets);
-        observed.push(target);
-      }
-      return observe.call(this, target, options);
-    };
-    MutationObserver.prototype.disconnect = function() {
-      disconnected.push(...(observerTargets.get(this) ?? []));
-      observerTargets.delete(this);
-      return disconnect.call(this);
-    };
-    try {
-      await window.mountVditorFixture('Native\n');
-      const adapter = window.vditorEditorFixture;
-      const root = adapter.element;
-      const starts = () => observed.filter(target => target === root).length;
-      const stops = () => disconnected.filter(target => target === root).length;
-      adapter.capture();
-      adapter.getMarkdown();
-      (root.firstChild!.firstChild as Text).appendData('x');
-      adapter.capture();
-      adapter.getMarkdown();
-      root.focus();
-      const paragraph = root.querySelector('p')!;
-      getSelection()!.setBaseAndExtent(paragraph.firstChild!, 1, paragraph.firstChild!, 1);
-      document.execCommand('insertText', false, ' typed');
-      await Promise.resolve();
-      const range = document.createRange();
-      range.selectNodeContents(root.querySelector('p')!);
-      getSelection()!.removeAllRanges();
-      getSelection()!.addRange(range);
-      adapter.command('bold');
-      adapter.undo();
-      adapter.redo();
-      await Promise.resolve();
-      adapter.setMarkdown('Public reset\n');
-      adapter.capture();
-      adapter.getMarkdown();
-      const publicOnlyStarts = starts();
-      const publicOnlyStops = stops();
-      window.displayCaptureFixture.start();
-      const first = window.displayCaptureFixture.capture();
-      const persistentStarts = starts();
-      adapter.setMarkdown('Persistent reset\n');
-      adapter.capture();
-      adapter.getMarkdown();
-      const startsAfterReset = starts();
-      const stopsAfterReset = stops();
-      const reset = window.displayCaptureFixture.capture();
-      const finalStarts = starts();
-      adapter.destroy();
-      return { publicOnlyStarts, publicOnlyStops, persistentStarts, startsAfterReset, stopsAfterReset,
-        finalStarts, finalStops: stops(), first, reset };
-    } finally {
-      MutationObserver.prototype.observe = observe;
-      MutationObserver.prototype.disconnect = disconnect;
-    }
-  });
-  expect(checks).toMatchObject({ publicOnlyStarts: 0, publicOnlyStops: 0, persistentStarts: 1,
-    startsAfterReset: 1, stopsAfterReset: 1, finalStarts: 2, finalStops: 2 });
-  expect(checks.first).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
-  expect(checks.reset).toMatchObject({ kind: 'replace', rootClones: 0, rootHTMLReads: 0 });
-});
-
-test('input capture preserves exact originals and maps edited BOM frontmatter and newline bodies', async ({ page }) => {
+test('structure export preserves exact imports and maps edited BOM frontmatter and newline bodies', async ({ page }) => {
   await openEditor(page, 'Host\n');
   const checks = await page.evaluate(() => {
     const adapter = window.vditorEditorFixture;
-    const fixture = window.inputCaptureFixture;
     const editedLF = '\u00a0Changed\u00a0中😀\n\nLast';
     const editedCRLF = '\u00a0Changed\u00a0中😀\r\n\r\nLast';
     const editedCR = '\u00a0Changed\u00a0中😀\r\rLast';
@@ -3513,35 +3209,22 @@ test('input capture preserves exact originals and maps edited BOM frontmatter an
     ];
     for (const example of examples) {
       adapter.setMarkdown(example.original);
-      fixture.start();
-      const saved = adapter.capture();
-      const original = fixture.capture();
-      if (original.markdown !== example.original || original.kind !== 'replace' || original.rootClones || original.rootHTMLReads ||
-        original.sourceVersion === undefined) {
-        throw new Error(example.label + ' original: ' + JSON.stringify(original));
-      }
+      const original = adapter.captureStructure();
+      if (adapter.exportStructure(original) !== example.original) throw new Error(example.label + ': original');
       adapter.element.innerHTML = '<p>\u00a0Changed\u00a0中😀</p><p>Last</p>';
       getSelection()!.setBaseAndExtent(adapter.element.lastChild!.firstChild!, 3, adapter.element.firstChild!.firstChild!, 2);
-      const edited = fixture.capture();
-      if (edited.markdown !== example.edited || edited.kind !== 'patch' || edited.rootClones || edited.rootHTMLReads ||
-        edited.sourceVersion === undefined || edited.sourceVersion === original.sourceVersion) {
-        throw new Error(example.label + ' edited: ' + JSON.stringify({ actual: edited, expected: example.edited }));
-      }
-      adapter.element.innerHTML = saved.html;
-      const editedBack = fixture.capture();
-      if (editedBack.markdown !== example.original || editedBack.kind !== 'patch' || !editedBack.baseMatches ||
-        editedBack.sourceVersion === undefined || editedBack.sourceVersion === edited.sourceVersion) {
-        throw new Error(example.label + ' edited back without reset: ' + JSON.stringify(editedBack));
-      }
-      adapter.restore(saved);
-      const restored = fixture.capture();
-      if (restored.markdown !== example.original || restored.kind !== 'replace' || restored.sourceVersion === undefined ||
-        restored.sourceVersion === editedBack.sourceVersion) {
-        throw new Error(example.label + ' restored: ' + JSON.stringify(restored));
-      }
-      const repeated = fixture.capture();
-      if (repeated.markdown !== example.original || repeated.sourceVersion !== restored.sourceVersion || repeated.rawStringifications !== 0) {
-        throw new Error(example.label + ' repeated after restore: ' + JSON.stringify(repeated));
+      const edited = adapter.captureStructure();
+      if (adapter.exportStructure(edited) !== example.edited) throw new Error(example.label + ': edited');
+      adapter.element.innerHTML = original.display.toString();
+      const editedBack = adapter.captureStructure();
+      if (adapter.exportStructure(editedBack) !== example.original) throw new Error(example.label + ': edited back');
+      adapter.restoreStructure(original);
+      const restored = adapter.captureStructure();
+      if (adapter.exportStructure(restored) !== example.original) throw new Error(example.label + ': restored');
+      adapter.setMarkdown('Unrelated replacement\n');
+      if (adapter.exportStructure(original) !== example.original || adapter.exportStructure(edited) !== example.edited
+        || adapter.exportStructure(editedBack) !== example.original || adapter.exportStructure(restored) !== example.original) {
+        throw new Error(example.label + ': retained version changed after reset');
       }
     }
     return examples.length;
@@ -3549,10 +3232,9 @@ test('input capture preserves exact originals and maps edited BOM frontmatter an
   expect(checks).toBe(10);
 });
 
-test('input capture matches complete Lute through accepted block and Unicode edit schedules', async ({ page }) => {
+test('structure export matches complete Lute through block Unicode and public-read schedules', async ({ page }) => {
   const editor = await openEditor(page, 'Host\n');
   const checks = await editor.evaluate(root => {
-    const fixture = window.inputCaptureFixture;
     const adapter = window.vditorEditorFixture;
     const selection = getSelection()!;
     const documents = [
@@ -3566,165 +3248,85 @@ test('input capture matches complete Lute through accepted block and Unicode edi
     for (const html of documents) {
       adapter.setMarkdown('Host\n');
       root.innerHTML = html;
-      fixture.start();
-      const read = (label: string) => {
-        const actual = fixture.capture();
-        const expected = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
-        if (actual.kind === 'fallback' || actual.markdown !== expected || actual.rootClones || actual.rootHTMLReads) {
-          throw new Error(label + ': ' + JSON.stringify({ actual, expected }));
-        }
-        checks++;
-      };
+      window.structureCaptureFixture.start();
+      const read = () => { window.structureCaptureFixture.read(); checks++; };
       selection.removeAllRanges();
-      read('initial accepted root');
-      const paragraphs = Array.from(root.querySelectorAll('p'));
-      for (const paragraph of paragraphs) {
+      read();
+      for (const paragraph of Array.from(root.querySelectorAll('p'))) {
         const text = document.createTextNode('A😀é中');
         paragraph.append(text);
         const split = text.splitText(2);
         selection.setBaseAndExtent(split, split.length, text, 1);
-        read('split Unicode insertion');
+        read();
         adapter.getMarkdown();
-        adapter.capture();
+        adapter.captureNative();
         text.insertData(0, 'x');
-        read('public getters before capture');
+        read();
         text.deleteData(0, 1);
-        split.remove();
-        text.remove();
-        read('remove inserted Unicode');
+        split.remove(); text.remove();
+        read();
       }
+      window.structureCaptureFixture.destroy();
     }
     return checks;
   });
   expect(checks).toBeGreaterThan(30);
 });
 
-test('input and display captures share one witness across discarded captures and independent public reads', async ({ page }) => {
+test('discarded structure captures and native reads preserve every retained version', async ({ page }) => {
   const editor = await openEditor(page, 'First😀\n\nLast中文\n');
-  const checks = await editor.evaluate(root => {
+  const result = await editor.evaluate(root => {
     const adapter = window.vditorEditorFixture;
-    const input = window.inputCaptureFixture;
-    const display = window.displayCaptureFixture;
-    root.innerHTML = '<p>First😀</p><p>Last中文</p>';
-    input.start();
-    const first = input.capture();
-    (root.firstChild!.firstChild as Text).appendData('x');
-    adapter.getMarkdown();
-    adapter.capture();
-    adapter.getMarkdown();
-    const afterPublicReads = display.capture();
-    (root.firstChild!.firstChild as Text).replaceData(0, 1, 'Z');
-    const discarded = input.capture(false);
-    (root.lastChild!.firstChild as Text).replaceData(0, 1, 'Y');
-    const afterDiscard = input.capture();
-    const resumed = display.capture();
-    return { first, afterPublicReads, discarded, afterDiscard, resumed };
+    const original = adapter.captureStructure();
+    (root.firstChild!.firstChild as Text).appendData('A');
+    const discarded = adapter.captureStructure();
+    adapter.getMarkdown(); adapter.captureNative();
+    (root.lastChild!.firstChild as Text).appendData('B');
+    const resumed = adapter.captureStructure();
+    root.prepend(document.createTextNode('Root '));
+    const fallback = adapter.captureStructure();
+    root.firstChild!.remove();
+    root.append(document.createElement('blockquote'));
+    root.lastChild!.textContent = 'Quoted';
+    const rich = adapter.captureStructure();
+    adapter.setMarkdown('Replacement\n');
+    const exports = [original, discarded, resumed, fallback, rich].map(snapshot => adapter.exportStructure(snapshot));
+    adapter.restoreStructure(original);
+    return { exports, restored: adapter.exportStructure(adapter.captureStructure()) };
   });
-  expect(checks.first).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  for (const name of ['afterPublicReads', 'discarded', 'resumed'] as const) {
-    expect(checks[name], name).toMatchObject({ kind: 'patch', baseMatches: true, rootClones: 0, rootHTMLReads: 0 });
-  }
-  expect(checks.afterDiscard).toMatchObject({ kind: 'patch', baseMatches: false, baseLengthMatches: true,
-    displayIsSupplied: true, markdown: 'Zirst😀x\n\nYast中文\n', rootClones: 0, rootHTMLReads: 0 });
+  expect(result).toEqual({ exports: ['First😀\n\nLast中文\n', 'First😀A\n\nLast中文\n',
+    'First😀A\n\nLast中文B\n', 'Root First😀A\n\nLast中文B\n', 'First😀A\n\nLast中文B\n\n> Quoted\n'],
+    restored: 'First😀\n\nLast中文\n' });
 });
 
-test('input capture keeps unsupported documents complete and reenters after getter cleanup', async ({ page }) => {
-  const editor = await openEditor(page, 'Host\n');
-  const checks = await editor.evaluate(root => {
-    const adapter = window.vditorEditorFixture;
-    const fixture = window.inputCaptureFixture;
-    fixture.start();
-    const first = fixture.capture();
-    const unsupported = document.createElement('blockquote');
-    const quote = document.createElement('p');
-    quote.textContent = 'Quoted';
-    unsupported.append(quote);
-    root.append(unsupported);
-    const inserted = fixture.capture();
-    unsupported.remove();
-    const removed = fixture.capture();
-    (root.firstChild!.firstChild as Text).appendData('x');
-    const afterRemoval = fixture.capture();
-    const examples = [
-      '> Quoted\n\nTail\n',
-      '- First\n- Second\n',
-      '| Header |\n| --- |\n| **Cell** |\n',
-      'Text [ref][a] and [again][A].\n\nTail\n\n[a]: note.md\n[A]: other.md\n',
-      'Text[^a].\n\nTail\n\n[^a]: Footnote\n',
-      '[[Other|Label]]\n\nTail\n',
-    ];
-    for (const source of examples) {
-      adapter.setMarkdown(source);
-      const actual = fixture.capture();
-      if (actual.kind !== 'fallback' || actual.markdown !== source || actual.rootClones !== 1 || !actual.rootHTMLReads) {
-        throw new Error('Unsupported input did not keep complete fallback: ' + JSON.stringify({ source, actual }));
-      }
-    }
-    adapter.setMarkdown('Clean\n');
-    const clean = fixture.capture();
-    const paragraph = root.firstElementChild as HTMLElement;
-    paragraph.style.setProperty('--input-capture-probe', '1');
-    paragraph.style.removeProperty('--input-capture-probe');
-    if (paragraph.getAttribute('style') !== '') throw new Error('Empty style cleanup fixture was not established');
-    const cleanup = fixture.capture();
-    const recovered = fixture.capture();
-    (paragraph.firstChild as Text).appendData('x');
-    const resumed = fixture.capture();
-    return { first, inserted, removed, afterRemoval, fallbackCount: examples.length, clean, cleanup, recovered, resumed };
-  });
-  expect(checks.fallbackCount).toBe(6);
-  expect(checks.inserted).toMatchObject({ kind: 'fallback', markdown: 'Host\n\n> Quoted\n', rootClones: 1 });
-  expect(checks.afterRemoval).toMatchObject({ kind: 'patch', baseMatches: true, markdown: 'Hostx\n', rootClones: 0, rootHTMLReads: 0 });
-  expect(checks.cleanup).toMatchObject({ kind: 'fallback', markdown: 'Clean\n', rootClones: 1, emptyStylesAfterCapture: 0 });
-  for (const name of ['first', 'removed', 'clean', 'recovered'] as const) {
-    expect(checks[name], name).toMatchObject({ kind: 'replace', displayIsSupplied: true, rootClones: 0, rootHTMLReads: 0 });
-  }
-  expect(checks.removed.markdown).toBe('Host\n');
-  expect(checks.resumed).toMatchObject({ kind: 'patch', baseMatches: true, markdown: 'Cleanx\n', rootClones: 0, rootHTMLReads: 0 });
-});
-
-test('transaction callbacks retain source-equal display and selection while string callbacks stay quiet', async ({ page }) => {
-  await openEditor(page, 'Host\n');
-  const checks = await page.evaluate(async () => {
-    await window.mountVditorFixture('First\n\nLast\n', false, true);
+test('structure transactions retain source-equal display and current selection without exporting during dispatch', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'First\n\nLast\n');
+  const result = await page.evaluate(async () => {
+    await window.mountVditorFixture('First\n\nLast\n', false, true, true);
     const adapter = window.vditorEditorFixture;
     const root = adapter.element;
-    root.innerHTML = '<p>First</p><p>Last</p>';
-    const signal = async () => {
-      root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromDrop' }));
-      await Promise.resolve();
-      const captured = window.vditorInputTransactions.at(-1)!;
-      const expected = adapter.capture();
-      if (!captured || captured.html !== expected.html || JSON.stringify(captured.selection) !== JSON.stringify(expected.selection)) {
-        throw new Error('Transaction callback did not commit current display and selection');
-      }
-      return captured;
-    };
-    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 1, root.firstChild!.firstChild!, 1);
-    const first = await signal();
+    const first = root.firstChild!.firstChild!;
+    const selection = getSelection()!;
+    selection.setBaseAndExtent(first, 1, first, 1);
+    window.vendorDispatchProbe.start();
+    window.dispatchVendorInput();
     root.firstElementChild!.classList.add('vditor-ir__node--expand');
-    const displayOnly = await signal();
-    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
-    const selectionOnly = await signal();
-    const beforeEdit = { transactions: window.vditorInputTransactions.length, changes: window.vditorEditorChanges.length };
-    (root.lastChild!.firstChild as Text).appendData('x');
-    const flushed = adapter.captureInput().markdown;
-    const changed = await signal();
-    return { first, displayOnly, selectionOnly, beforeEdit, flushed, changed,
-      transactions: window.vditorInputTransactions.length, changes: window.vditorEditorChanges };
+    selection.setBaseAndExtent(first, 3, first, 1);
+    window.dispatchVendorInput();
+    const work = window.vendorDispatchProbe.stop();
+    const snapshots = window.vditorInputTransactions.map(transaction => ({ markdown: transaction.markdown, html: transaction.html, selection: transaction.selection }));
+    return { work, snapshots, changes: window.vditorEditorChanges };
   });
-  expect(checks.beforeEdit).toEqual({ transactions: 3, changes: 0 });
-  expect(checks.transactions).toBe(4);
-  expect(checks.displayOnly.markdown).toBe(checks.first.markdown);
-  expect(checks.displayOnly.html).not.toBe(checks.first.html);
-  expect(checks.selectionOnly.html).toBe(checks.displayOnly.html);
-  expect(checks.selectionOnly.selection).toEqual({ anchor: { path: [1, 0], offset: 3 }, focus: { path: [0, 0], offset: 2 } });
-  expect(checks.changed.markdown).toBe('First\n\nLastx\n');
-  expect(checks.flushed).toBe(checks.changed.markdown);
-  expect(checks.changes).toEqual(['First\n\nLastx\n']);
+  expect(result.work).toMatchObject({ exports: 0, rootReads: 0 });
+  expect(result.snapshots).toHaveLength(2);
+  expect(result.snapshots.map(snapshot => snapshot.markdown)).toEqual(['First\n\nLast\n', 'First\n\nLast\n']);
+  expect(result.snapshots[1].selection).toEqual({ anchor: { path: [0, 0], offset: 3 }, focus: { path: [0, 0], offset: 1 } });
+  expect(result.snapshots[1].html).toContain('vditor-ir__node--expand');
+  expect(result.changes).toEqual([]);
 });
 
-test('transaction capture follows real first middle and last typing with public Markdown callbacks', async ({ page }) => {
+test('session structure capture follows real first middle and last typing with exact source exports', async ({ page }) => {
   await enableDispatchProbe(page);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   const original = 'First\n\n## Heading\n\nMiddle **bold** text\n\nLast 中文😀\n';
@@ -3738,7 +3340,7 @@ test('transaction capture follows real first middle and last typing with public 
     await page.evaluate(() => window.vendorDispatchProbe.start());
     await page.keyboard.type('x');
     expected = expected.replace(text, text + 'x');
-    await expect.poll(() => page.evaluate(() => window.vditorInputTransactions.at(-1)?.markdown)).toBe(expected);
+    await expect.poll(() => page.evaluate(() => window.vendorDispatchProbe.snapshot().publications)).toBeGreaterThan(0);
     await page.clock.runFor(1000);
     const work = await page.evaluate(() => window.vendorDispatchProbe.stop());
     expect(work).toMatchObject({ exports: 0, ordinary: 0 });
@@ -3746,10 +3348,11 @@ test('transaction capture follows real first middle and last typing with public 
     for (const call of work.calls) {
       expect(call).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
     }
+    await expect.poll(() => page.evaluate(() => window.vditorInputTransactions.at(-1)?.markdown)).toBe(expected);
     await settleChanges(page, expected);
     const captured = await page.evaluate(() => {
       const last = window.vditorInputTransactions.at(-1)!;
-      const current = window.vditorEditorFixture.capture();
+      const current = window.vditorEditorFixture.captureNative();
       return { markdown: last.markdown, matchesDisplay: last.html === current.html,
         matchesSelection: JSON.stringify(last.selection) === JSON.stringify(current.selection) };
     });
@@ -3866,7 +3469,7 @@ test('real deletion keyups keep source and carets without reading root HTML', as
               range.selectNodeContents(paragraph); range.setEnd(node, offset);
               return range.toString().length;
             };
-            const captured = window.vditorEditorFixture.capture();
+            const captured = window.vditorEditorFixture.captureNative();
             const transaction = window.vditorInputTransactions.at(-1)!;
             return { keyups, markdown: window.vditorEditorFixture.getMarkdown(),
               complete: window.nativeIRFixture([{ html: root.innerHTML }])[0].expected,
@@ -3971,7 +3574,7 @@ async function prepareParagraphKeyboardProbe(page: Page, offset: number) {
           prefix.selectNodeContents(current); prefix.setEnd(node, offset);
           return prefix.toString().length;
         };
-        const capture = window.vditorEditorFixture.capture();
+        const capture = window.vditorEditorFixture.captureNative();
         const transaction = window.vditorInputTransactions.at(-1);
         const markdown = window.vditorEditorFixture.getMarkdown();
         return { retainedParagraph: current === paragraph, retainedText: current.childNodes.length === 1 && current.firstChild === text,
@@ -4069,6 +3672,7 @@ test('generated local paragraph input keeps definitions and exact UTF-16 carets 
   await enableDispatchProbe(page);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   await openEditor(page, 'Host\n');
+  await page.evaluate(() => window.mountVditorFixture('Host\n', false, false, false));
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   const cases: ParagraphInputCase[] = [];
   const contexts = ['none', 'single', 'multiple'] as const;
@@ -4155,6 +3759,7 @@ test('generated local paragraph refusals retain the real legacy conversion with 
 test('local paragraph input keeps expansion cleanup preview ToC captions and hints', async ({ page }) => {
   await enableDispatchProbe(page);
   await openEditor(page, 'Host\n');
+  await page.evaluate(() => window.mountVditorFixture('Host\n', false, false, false));
   const result = await page.evaluate(() => {
     const engine = window.vditorProbeEngine.vditor;
     const root = window.vditorEditorFixture.element;
@@ -4517,12 +4122,8 @@ test('vendor dispatch cleans empty styles before real rendering and retains comp
   expect(checks.renders).toBeGreaterThan(0);
   expect(checks.unsupportedHTML).toContain('data-unknown="probe"');
   expect(checks.work.calls).toHaveLength(6);
-  for (const index of [0, 2, 4, 5]) {
-    expect(checks.work.calls[index]).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
-  }
-  for (const index of [1, 3]) {
-    expect(checks.work.calls[index]).toMatchObject({ reads: 1, publications: 1, ordinary: 0 });
-    expect(checks.work.calls[index].exports).toBeGreaterThan(0);
+  for (const call of checks.work.calls) {
+    expect(call).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
   }
 });
 
@@ -4533,6 +4134,7 @@ test('real leading and trailing spaces use one shared capture per vendor dispatc
   const editor = await openEditor(page, original);
   await page.evaluate(markdown => window.mountVditorFixture(markdown, false, true, true), original);
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const changes: string[] = [];
   for (const edge of ['start', 'end'] as const) {
     const before = await editor.evaluate(root => root.innerHTML);
     await editor.locator('p').first().evaluate((paragraph, edge) => {
@@ -4553,31 +4155,36 @@ test('real leading and trailing spaces use one shared capture per vendor dispatc
     expect(result.work.calls).toHaveLength(1);
     expect(result.work.calls[0]).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
     const expected = edge === 'start' ? original : 'First \n\nLast\n';
+    changes.push(expected);
     expect(result.transaction.markdown).toBe(expected);
-    expect(result.changes).toEqual(edge === 'start' ? [] : [expected]);
+    expect(result.changes).toEqual(changes);
   }
 });
 
-test('input-disabled resets stay lazy and destroying shared input clears the vendor hook', async ({ page }) => {
+test('source replacement exports its baseline without input and destruction clears the vendor hook', async ({ page }) => {
   await enableDispatchProbe(page);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   const editor = await openEditor(page, 'Host\n');
   const nativeOnly = await page.evaluate(async () => {
-    await window.mountVditorFixture('Native\n');
+    await window.mountVditorFixture('Native\n', false, false, false);
     const native = typeof window.vditorProbeEngine.vditor.options.dispatchIRTransaction;
     await window.mountVditorFixture('No transactions\n', false, false, true);
     return { native, withoutTransactions: typeof window.vditorProbeEngine.vditor.options.dispatchIRTransaction };
   });
-  expect(nativeOnly).toEqual({ native: 'undefined', withoutTransactions: 'undefined' });
+  expect(nativeOnly).toEqual({ native: 'undefined', withoutTransactions: 'function' });
   await page.evaluate(() => window.mountVditorFixture('Shared\n', false, true, true));
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
-  await page.evaluate(() => {
+  const reset = await page.evaluate(() => {
     window.vendorDispatchProbe.start();
     window.vditorEditorFixture.setMarkdown('Reset\n');
+    return window.vendorDispatchProbe.stop();
   });
+  expect(reset).toMatchObject({ reads: 1, publications: 0, ordinary: 0, rootReads: 1, exports: 1, calls: [] });
+  await page.evaluate(() => window.vendorDispatchProbe.start());
   await page.clock.runFor(1000);
-  const reset = await page.evaluate(() => window.vendorDispatchProbe.stop());
-  expect(reset).toMatchObject({ reads: 0, publications: 0, ordinary: 0, calls: [] });
+  const delayed = await page.evaluate(() => window.vendorDispatchProbe.stop());
+  expect(delayed).toMatchObject({ reads: 0, publications: 0, ordinary: 0, rootReads: 1, exports: 1, calls: [] });
+  expect(await value(page)).toBe('Reset\n');
   await page.evaluate(() => window.vendorDispatchProbe.start());
   await editor.focus();
   await page.keyboard.press('ControlOrMeta+End');
@@ -4604,7 +4211,7 @@ test('legacy space input keeps its callback reference across synchronous style c
   const editor = await openEditor(page, 'First\n');
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   for (const edge of ['start', 'end'] as const) {
-    await page.evaluate(() => window.mountVditorFixture('First\n'));
+    await page.evaluate(() => window.mountVditorFixture('First\n', false, false, false));
     await editor.locator('p').evaluate((paragraph, edge) => {
       const options = window.vditorProbeEngine.vditor.options;
       const counts = { old: 0, replacement: 0, cleanup: 0 };
@@ -4641,183 +4248,71 @@ test('legacy space input keeps its callback reference across synchronous style c
   }
 });
 
-test('empty-record input captures publish current Unicode selections without replacing source identity', async ({ page }) => {
-  const editor = await openEditor(page, 'Host\n');
-  const checks = await editor.evaluate(root => {
-    const fixture = window.inputCaptureFixture;
-    const selection = getSelection()!;
-    root.innerHTML = '<p>A😀é中</p><p>Last中文</p>';
-    const first = root.firstChild!.firstChild as Text;
-    const tail = first.splitText(3);
-    root.firstChild!.insertBefore(document.createTextNode(''), first);
-    const last = root.lastChild!.firstChild!;
-    selection.removeAllRanges();
-    fixture.start();
-    const initial = fixture.capture();
-    const results: { capture: InputCaptureCheck; expected: InputCaptureCheck['selection'] }[] = [];
-    for (let offset = 0; offset <= 6; offset++) {
-      const node = offset <= 3 ? first : tail;
-      const local = offset <= 3 ? offset : offset - 3;
-      const start = { path: [0, 0], offset };
-      const end = { path: [1, 0], offset: 3 };
-      if (offset % 2) selection.setBaseAndExtent(last, 3, node, local);
-      else selection.setBaseAndExtent(node, local, last, 3);
-      results.push({ capture: fixture.capture(), expected: offset % 2 ? { anchor: end, focus: start } : { anchor: start, focus: end } });
-    }
-    selection.setBaseAndExtent(root, 2, root, 0);
-    results.push({ capture: fixture.capture(), expected: { anchor: { path: [], offset: 2 }, focus: { path: [], offset: 0 } } });
-    selection.removeAllRanges();
-    results.push({ capture: fixture.capture(), expected: undefined });
-    const outside = document.createTextNode('Outside');
-    document.body.append(outside);
-    try {
-      selection.setBaseAndExtent(first, 1, outside, 1);
-      results.push({ capture: fixture.capture(), expected: undefined });
-    } finally { outside.remove(); }
-    return { initial, results };
-  });
-  expect(checks.initial.sourceVersion).toEqual(expect.any(Number));
-  for (const { capture, expected } of checks.results) {
-    expect(capture).toMatchObject({ markdown: 'A😀é中\n\nLast中文\n', sourceVersion: checks.initial.sourceVersion,
-      modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0, baseMatches: true,
-      baseLengthMatches: true, displayIsSupplied: true });
-    expect(capture.html).toBe(checks.initial.html);
-    expect(capture.selection).toEqual(expected);
-  }
-});
-
-test('source identity memo reuses only current immutable source across display and discarded captures', async ({ page }) => {
+test('structure content stays stable across display selection and discarded capture boundaries', async ({ page }) => {
   const editor = await openEditor(page, 'First😀\n\nLast中文\n');
-  const checks = await editor.evaluate(root => {
+  const result = await editor.evaluate(root => {
     const adapter = window.vditorEditorFixture;
-    const fixture = window.inputCaptureFixture;
-    root.innerHTML = '<p>First😀</p><p>Last中文</p>';
-    getSelection()!.setBaseAndExtent(root.firstChild!.firstChild!, 2, root.firstChild!.firstChild!, 2);
-    fixture.start();
-    const first = fixture.capture();
-    const repeated = fixture.capture();
+    const first = adapter.captureStructure();
+    const repeated = adapter.captureStructure();
     root.firstElementChild!.classList.add('vditor-ir__node--expand');
-    const displayOnly = fixture.capture();
-    getSelection()!.setBaseAndExtent(root.lastChild!.firstChild!, 3, root.firstChild!.firstChild!, 2);
-    const selectionOnly = fixture.capture();
-    (root.firstChild!.firstChild as Text).appendData('x');
-    const consumedDisplay = window.displayCaptureFixture.capture();
-    const consumedSource = fixture.capture();
-    (root.lastChild!.firstChild as Text).appendData('x');
-    const discarded = fixture.capture(false);
-    const afterDiscard = fixture.capture();
-    (root.firstChild!.firstChild as Text).appendData('y');
-    const publicSource = adapter.getMarkdown();
-    adapter.capture();
-    const afterPublic = fixture.capture();
-    (root.firstChild!.firstChild as Text).insertData(0, ' ');
-    const trimmedSourceChange = fixture.capture();
-    return { first, repeated, displayOnly, selectionOnly, consumedDisplay, consumedSource, discarded, afterDiscard,
-      publicSource, afterPublic, trimmedSourceChange };
+    const displayOnly = adapter.captureStructure();
+    const text = root.firstChild!.firstChild!;
+    getSelection()!.setBaseAndExtent(text, 4, text, 1);
+    const selectionOnly = adapter.captureStructure();
+    (text as Text).appendData('A');
+    const discarded = adapter.captureStructure();
+    adapter.getMarkdown(); adapter.captureNative();
+    (root.lastChild!.firstChild as Text).appendData('B');
+    const resumed = adapter.captureStructure();
+    return { repeatedContent: first.content === repeated.content, displayContent: first.content.eq(displayOnly.content),
+      selectionContent: displayOnly.content === selectionOnly.content, selection: selectionOnly.selection,
+      exports: [first, displayOnly, selectionOnly, discarded, resumed].map(snapshot => adapter.exportStructure(snapshot)) };
   });
-  expect(checks.first.sourceVersion).toEqual(expect.any(Number));
-  for (const capture of [checks.first, checks.repeated, checks.displayOnly, checks.selectionOnly]) {
-    expect(capture.markdown).toBe('First😀\n\nLast中文\n');
-    expect(capture.sourceVersion).toBe(checks.first.sourceVersion);
-  }
-  expect(checks.displayOnly.html).not.toBe(checks.first.html);
-  expect(checks.selectionOnly.html).toBe(checks.displayOnly.html);
-  expect(checks.selectionOnly.selection).toEqual({ anchor: { path: [1, 0], offset: 3 }, focus: { path: [0, 0], offset: 2 } });
-  expect(checks.consumedSource.markdown).toBe('First😀x\n\nLast中文\n');
-  expect(checks.consumedSource.sourceVersion).not.toBe(checks.first.sourceVersion);
-  expect(checks.discarded.markdown).toBe('First😀x\n\nLast中文x\n');
-  expect(checks.discarded.sourceVersion).not.toBe(checks.consumedSource.sourceVersion);
-  expect(checks.afterDiscard).toMatchObject({ markdown: 'First😀x\n\nLast中文x\n', sourceVersion: checks.discarded.sourceVersion,
-    baseMatches: false, displayIsSupplied: true });
-  expect(checks.publicSource).toBe('First😀xy\n\nLast中文x\n');
-  expect(checks.afterPublic.markdown).toBe(checks.publicSource);
-  expect(checks.afterPublic.sourceVersion).not.toBe(checks.afterDiscard.sourceVersion);
-  expect(checks.trimmedSourceChange.markdown).toBe(checks.publicSource);
-  expect(checks.trimmedSourceChange.sourceVersion).not.toBe(checks.afterPublic.sourceVersion);
-  for (const capture of [checks.first, checks.consumedSource, checks.discarded, checks.afterPublic, checks.trimmedSourceChange]) {
-    expect(capture.sourceVersion).toEqual(expect.any(Number));
-    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0 });
-  }
-  for (const capture of [checks.repeated, checks.displayOnly, checks.selectionOnly, checks.afterDiscard]) {
-    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0 });
-  }
+  expect(result).toEqual({ repeatedContent: true, displayContent: true, selectionContent: true,
+    selection: { anchor: { path: [0, 0], offset: 4 }, focus: { path: [0, 0], offset: 1 } },
+    exports: ['First😀\n\nLast中文\n', 'First😀\n\nLast中文\n', 'First😀\n\nLast中文\n',
+      'First😀A\n\nLast中文\n', 'First😀A\n\nLast中文B\n'] });
 });
 
-test('source identity memo invalidates on input and display refusal and across empty import lifetimes', async ({ page }) => {
-  const editor = await openEditor(page, 'Plain\n');
-  const checks = await editor.evaluate(root => {
-    const adapter = window.vditorEditorFixture;
-    const fixture = window.inputCaptureFixture;
-    root.innerHTML = '<p>Plain</p>';
-    fixture.start();
-    const first = fixture.capture();
-    const quote = document.createElement('blockquote');
-    quote.innerHTML = '<p>Quoted</p>';
-    root.append(quote);
-    const inputRefusal = fixture.capture();
-    quote.remove();
-    const inputReentry = fixture.capture();
-    root.append(quote);
-    const displayRefusal = window.displayCaptureFixture.capture();
-    quote.remove();
-    const displayReentry = fixture.capture();
-    adapter.setMarkdown('');
-    const emptySnapshot = adapter.capture();
-    const empty = fixture.capture();
-    adapter.setMarkdown('\uFEFF');
-    const bom = fixture.capture();
-    const repeatedBOM = fixture.capture();
-    adapter.restore(emptySnapshot);
-    const restoredEmpty = fixture.capture();
-    const repeatedEmpty = fixture.capture();
-    return { first, inputRefusal, inputReentry, displayRefusal, displayReentry, empty, bom, repeatedBOM, restoredEmpty, repeatedEmpty };
-  });
-  expect(checks.inputRefusal).toMatchObject({ kind: 'fallback', markdown: 'Plain\n\n> Quoted\n' });
-  expect(checks.inputRefusal.sourceVersion).toBeUndefined();
-  expect(checks.displayRefusal.kind).toBe('fallback');
-  for (const capture of [checks.inputReentry, checks.displayReentry]) {
-    expect(capture).toMatchObject({ kind: 'replace', markdown: 'Plain\n', modelReads: 1, rawStringifications: 0 });
-    expect(capture.sourceVersion).toEqual(expect.any(Number));
-  }
-  expect(checks.inputReentry.sourceVersion).not.toBe(checks.first.sourceVersion);
-  expect(checks.displayReentry.sourceVersion).not.toBe(checks.inputReentry.sourceVersion);
-  expect(checks.empty.markdown).toBe('');
-  expect(checks.bom.markdown).toBe('\uFEFF');
-  expect(checks.restoredEmpty.markdown).toBe('');
-  expect(checks.empty.sourceVersion).toEqual(expect.any(Number));
-  expect(checks.bom.sourceVersion).toEqual(expect.any(Number));
-  expect(checks.restoredEmpty.sourceVersion).toEqual(expect.any(Number));
-  expect(checks.bom.sourceVersion).not.toBe(checks.empty.sourceVersion);
-  expect(checks.restoredEmpty.sourceVersion).not.toBe(checks.bom.sourceVersion);
-  expect(checks.restoredEmpty.sourceVersion).not.toBe(checks.empty.sourceVersion);
-  expect(checks.repeatedBOM.sourceVersion).toBe(checks.bom.sourceVersion);
-  expect(checks.repeatedEmpty.sourceVersion).toBe(checks.restoredEmpty.sourceVersion);
-});
-
-test('source identity memo keeps a reentrant same-body reset outside the published version', async ({ page }) => {
+test('empty and BOM structure contexts survive resets restores and reentrant publication', async ({ page }) => {
   await enableDispatchProbe(page);
   await openEditor(page, 'Host\n');
-  const checks = await page.evaluate(async () => {
+  const result = await page.evaluate(async () => {
     await window.mountVditorFixture('', false, true, true);
-    window.vditorTransactionAction = () => {
-      window.vditorTransactionAction = undefined;
-      window.vditorEditorFixture.setMarkdown('\uFEFF');
-    };
-    const capturedBody = window.dispatchVendorInput();
+    const adapter = window.vditorEditorFixture;
+    const empty = adapter.captureStructure();
+    adapter.setMarkdown('\uFEFF');
+    const bom = adapter.captureStructure();
+    adapter.restoreStructure(empty);
+    const restoredEmpty = adapter.captureStructure();
+    window.vditorTransactionAction = () => { window.vditorTransactionAction = undefined; adapter.setMarkdown('\uFEFF'); };
+    window.dispatchVendorInput();
     const published = window.vditorInputTransactions.at(-1)!;
-    window.inputCaptureFixture.start();
-    const next = window.inputCaptureFixture.capture();
-    const repeated = window.inputCaptureFixture.capture();
-    return { capturedBody, published, next, repeated };
+    const next = adapter.captureStructure();
+    return { exports: [empty, bom, restoredEmpty, next].map(snapshot => adapter.exportStructure(snapshot)),
+      published: published.markdown, current: adapter.getMarkdown(), repeated: adapter.exportStructure(adapter.captureStructure()) };
   });
-  expect(checks.capturedBody).toBeUndefined();
-  expect(checks.published.markdown).toBe('');
-  expect(checks.published.sourceVersion).toEqual(expect.any(Number));
-  expect(checks.next.markdown).toBe('\uFEFF');
-  expect(checks.next.sourceVersion).toEqual(expect.any(Number));
-  expect(checks.next.sourceVersion).not.toBe(checks.published.sourceVersion);
-  expect(checks.repeated.markdown).toBe('\uFEFF');
-  expect(checks.repeated.sourceVersion).toBe(checks.next.sourceVersion);
+  expect(result).toEqual({ exports: ['', '\uFEFF', '', '\uFEFF'], published: '', current: '\uFEFF', repeated: '\uFEFF' });
+});
+
+test('raw vendor history and snapshot capture stay independent of the host session', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  await page.evaluate(() => window.mountVditorFixture('Native 中文😀\n', false, true, false));
+  const editor = page.locator('#fixture-editor .vditor-ir [contenteditable="true"]');
+  const before = await editor.evaluate(() => window.vditorProbeEngine.captureIRSnapshot());
+  await appendToBlock(page, editor.locator('p'), ' edited');
+  await expect.poll(() => page.evaluate(() => window.vditorEditorFixture.getMarkdown())).toBe('Native 中文😀 edited\n');
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => page.evaluate(() => window.vditorEditorFixture.getMarkdown())).toBe('Native 中文😀\n');
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => page.evaluate(() => window.vditorEditorFixture.getMarkdown())).toBe('Native 中文😀 edited\n');
+  const result = await page.evaluate(before => {
+    const engine = window.vditorProbeEngine;
+    engine.restoreIRSnapshot(before);
+    return { nativeHistory: engine.vditor.options.nativeHistory, html: engine.captureIRSnapshot().html,
+      source: window.vditorEditorFixture.getMarkdown() };
+  }, before);
+  expect(result).toEqual({ nativeHistory: true, html: before.html, source: 'Native 中文😀\n' });
 });
 
 test('structure snapshots retain complete editable grammar and exact source at export boundaries', async ({ page }) => {
@@ -4845,7 +4340,7 @@ test('structure snapshots retain complete editable grammar and exact source at e
     lute.VditorIRDOM2Md = function(html) { exports++; return convert.call(this, html); };
     try {
       const snapshot = adapter.captureStructure();
-      const oracle = adapter.capture();
+      const oracle = adapter.captureNative();
       const keptNodes = beforeNodes.every(node => root.contains(node));
       adapter.restoreStructure(snapshot, true);
       const afterRestore = exports;
@@ -4918,7 +4413,7 @@ test('structure content ignores preview expansion ToC and image rendering but re
     const edit = (kind: string, change: () => void) => {
       change();
       const next = adapter.captureStructure();
-      changes.push({ kind, changed: !next.content.eq(previous.content), displayMatches: next.display.toString() === adapter.capture().html });
+      changes.push({ kind, changed: !next.content.eq(previous.content), displayMatches: next.display.toString() === adapter.captureNative().html });
       previous = next;
     };
     edit('code', () => (root.querySelector('[data-type="code-block"] .vditor-ir__marker--pre code')!.firstChild as Text).appendData(' edited'));
@@ -4971,7 +4466,7 @@ test('structure input captures complete rich documents without whole-root clones
     const adapter = window.vditorEditorFixture;
     const snapshot = adapter.captureStructure();
     return { work, events: window.vditorStructureTransactions.map(transaction => transaction.userEvent),
-      markdown: adapter.exportStructure(snapshot), displayMatches: snapshot.display.toString() === adapter.capture().html };
+      markdown: adapter.exportStructure(snapshot), displayMatches: snapshot.display.toString() === adapter.captureNative().html };
   });
   expect(result.work).toEqual({ calls: 0, values: ['0', '0'], cached: null });
   expect(result.events).toContain('input.type');
@@ -4994,12 +4489,12 @@ test('structure snapshots normalize root text runs and reconcile reordered and r
     inserted.textContent = 'Inserted 中文😀';
     root.prepend(inserted);
     const reordered = adapter.captureStructure();
-    const reorderedMatches = reordered.display.toString() === adapter.capture().html;
+    const reorderedMatches = reordered.display.toString() === adapter.captureNative().html;
     root.prepend(document.createTextNode('root '), document.createTextNode('中文😀'));
     root.focus();
     getSelection()!.setBaseAndExtent(root.childNodes[1], 2, root.firstChild!, 2);
     const fallback = adapter.captureStructure();
-    const oracle = adapter.capture();
+    const oracle = adapter.captureNative();
     adapter.restoreStructure(fallback, true);
     return { reorderedMatches, fallbackMatches: fallback.display.toString() === oracle.html,
       selectionMatches: JSON.stringify(fallback.selection) === JSON.stringify(oracle.selection), restoredSelection: getSelection()!.toString() };

@@ -1,28 +1,12 @@
 import { installVditorCompatibility } from './vditor-compat.js';
-import { ChangeSet, Text, type StateEffect } from '@codemirror/state';
-import { setLiveDisplay, setLiveSnapshot, type LiveDisplayEffect, type LiveEditorSnapshot } from './editor-history.js';
-import { IRDocument, irDocumentMarkdown, type IRDocumentUpdate } from './vditor-document.js';
 import { createVditorRenderer } from './vditor-render.js';
 import { IRStructureCapture } from './vditor-capture.js';
 import type { ImportContext, LiveSnapshot } from './editor-session.js';
 
-export interface LiveInputCapture {
-  markdown: string;
-  sourceVersion?: object;
-  source?: { before?: Text; document: Text; changes: ChangeSet };
-  selection?: LiveEditorSnapshot['selection'];
-  effect: StateEffect<LiveDisplayEffect> | StateEffect<LiveEditorSnapshot | null>;
-}
-
 interface VditorState {
   lute: Parameters<typeof installVditorCompatibility>[0];
-  ir: { element: HTMLElement; composingLock: boolean; processTimeoutId: number };
+  ir: { element: HTMLElement; composingLock: boolean };
   toolbar: { elements: Record<string, HTMLElement> };
-  undo: {
-    addToUndoStack(state: VditorState): void;
-    undo(state: VditorState): void;
-    redo(state: VditorState): void;
-  };
 }
 
 interface VditorInstance {
@@ -30,8 +14,7 @@ interface VditorInstance {
   vditor: VditorState;
   getValue(): string;
   setValue(markdown: string, clearStack: boolean): void;
-  captureIRSnapshot(): Pick<LiveEditorSnapshot, 'html' | 'selection'>;
-  restoreIRSnapshot(snapshot: Pick<LiveEditorSnapshot, 'html' | 'selection'>, options?: { focus?: boolean }): void;
+  restoreIRSnapshot(snapshot: { html: string; selection?: LiveSnapshot['selection'] }, options?: { focus?: boolean }): void;
   focus(): void;
   destroy(): void;
 }
@@ -71,19 +54,16 @@ function loadStylesheet() {
 export async function mountVditorEditor(host: HTMLElement, options: {
   markdown: string;
   label?: string;
-  onChange?: (markdown: string, userEvent: string) => void;
-  onTransaction?: (capture: LiveInputCapture, userEvent: string) => void;
-  onStructure?: (snapshot: LiveSnapshot, userEvent: string) => void;
+  onStructure: (snapshot: LiveSnapshot, userEvent: string) => void;
   beforeChange?: () => void;
   closeGroup?: () => void;
-  history?: { undo(): void; redo(): void };
+  history: { undo(): void; redo(): void };
   renderContext?: Parameters<typeof createVditorRenderer>[0];
 }) {
   const moduleUrl = '/static/vditor/index.js';
   const [module] = await Promise.all([import(moduleUrl) as Promise<VditorModule>, loadStylesheet()]);
   let original = options.markdown;
   let source = splitEditorMarkdown(original);
-  let previous = original;
   let baseline = '';
   let destroyed = false;
   let initialized = false;
@@ -94,12 +74,12 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   const engine = new module.default(host, {
     cdn: '/static/vditor', mode: 'ir', value: '', height: '100%', minHeight: 300,
     cache: { enable: false }, toolbar: ['headings', 'bold', 'italic', 'link', 'code', 'list', 'check', 'quote'],
-    nativeHistory: !options.history,
+    nativeHistory: false,
     previewRender: renderer?.previewRender,
     toolbarConfig: { hide: true }, icon: '',
     preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
     input: () => emit(),
-    dispatchIRTransaction: (options.onTransaction || options.onStructure) && options.history ? () => emit() : undefined,
+    dispatchIRTransaction: () => emit(),
   });
   try { await engine.ready; }
   catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
@@ -124,24 +104,10 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   element.setAttribute('aria-multiline', 'true');
   host.classList.add('coral-vditor');
   renderer?.render(element);
-  let irDocument: IRDocument | undefined;
   let structureDocument: IRStructureCapture | undefined;
   let structureContext: ImportContext | undefined;
   const structureExports = new WeakMap<LiveSnapshot, string>();
-  let importContext: { original: Text; baseline: Text; prefix: Text; keepEnding: boolean } | undefined;
-  let sourceMemo: {
-    rawSource: IRDocumentUpdate['state']['rawSource'];
-    normalized: Text;
-    projection: ChangeSet;
-    source: NonNullable<LiveInputCapture['source']>;
-    markdown(): string;
-    sourceVersion: object;
-  } | undefined;
   const resetDocument = () => {
-    sourceMemo = undefined;
-    importContext = undefined;
-    irDocument?.destroy();
-    irDocument = undefined;
     structureDocument?.destroy();
     structureDocument = undefined;
   };
@@ -170,90 +136,24 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return markdown;
   }
 
-  function readDocument() {
-    const update = (irDocument ??= new IRDocument(element)).read();
-    if (!update) sourceMemo = undefined;
-    return update;
-  }
-
-  function captureDocumentDisplay(update: IRDocumentUpdate | undefined) {
-    if (!update) {
-      const snapshot = { ...engine.captureIRSnapshot(), original, baseline };
-      return { selection: snapshot.selection, effect: setLiveSnapshot.of(snapshot) };
-    }
-    const context = { selection: update.state.selection, original, baseline };
-    const snapshot = { display: update.state.display, context };
-    const value = update.before
-      ? { kind: 'patch' as const, before: update.before.display, snapshot, displayChanges: update.displayChanges }
-      : { kind: 'replace' as const, snapshot };
-    return { selection: context.selection, effect: setLiveDisplay.of(value) };
-  }
-
-  function captureInput(): LiveInputCapture {
-    const update = readDocument();
-    if (update && sourceMemo?.rawSource !== update.state.rawSource) {
-      const normalized = update.state.source.normalized;
-      const context = importContext ??= { original: Text.of(original.split(/\r\n?|\n/)),
-        baseline: Text.of(baseline.split('\n')), prefix: Text.of(source.prefix.split(/\r\n?|\n/)),
-        keepEnding: /(?:\r\n|\n|\r)$/.test(source.body) };
-      const atBaseline = normalized.eq(context.baseline);
-      if (atBaseline) context.baseline = normalized;
-      const end = normalized.length - (context.keepEnding ? 0 : 1);
-      let projection = ChangeSet.of([{ from: 0, insert: context.prefix }, { from: end, to: normalized.length }], normalized.length, '\n');
-      let document = projection.apply(normalized);
-      if (atBaseline && !document.eq(context.original)) {
-        document = context.original;
-        projection = ChangeSet.of({ from: 0, to: normalized.length, insert: document }, normalized.length, '\n');
-      }
-      const previous = sourceMemo;
-      const changes = previous && update.before?.source.normalized === previous.normalized
-        ? previous.projection.invert(previous.normalized).compose(update.markdownChanges).compose(projection)
-        : ChangeSet.of({ from: 0, to: previous?.source.document.length ?? 0, insert: document }, previous?.source.document.length ?? 0, '\n');
-      const capturedOriginal = original;
-      const capturedSource = source;
-      const capturedBaseline = baseline;
-      const state = update.state;
-      let markdown: string | undefined;
-      sourceMemo = { rawSource: state.rawSource, normalized, projection,
-        source: { before: previous?.source.document, document, changes }, sourceVersion: {},
-        markdown: () => markdown ??= importEditorMarkdown(irDocumentMarkdown(state), capturedOriginal, capturedSource, capturedBaseline) };
-    }
-    const memo = sourceMemo;
-    const fallback = memo ? undefined : getMarkdown();
-    const capture: LiveInputCapture = {
-      get markdown() { return memo ? memo.markdown() : fallback!; },
-      sourceVersion: memo?.sourceVersion,
-      source: memo?.source,
-      ...captureDocumentDisplay(update),
-    };
-    return capture;
-  }
-
-  function emit(userEvent = 'input', structureEvent = pendingUserEvent) {
+  function emit(userEvent = pendingUserEvent) {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
-    const capture = options.onTransaction ? captureInput() : undefined;
-    const markdown = options.onChange ? capture ? capture.markdown : getMarkdown() : undefined;
-    const changed = markdown !== undefined && markdown !== previous;
-    if (markdown !== undefined) previous = markdown;
-    if (capture) options.onTransaction?.(capture, userEvent);
-    if (options.onStructure) options.onStructure(captureStructure(), structureEvent);
-    if (changed) options.onChange?.(markdown!, userEvent);
+    options.onStructure(captureStructure(), userEvent);
   }
 
   const input = (event: Event) => {
     const inputType = event instanceof InputEvent ? event.inputType : '';
-    const userEvent = inputType.startsWith('delete') ? 'delete' : inputType.startsWith('insertFrom') ? 'input.paste' : 'input.type';
     const structureEvent = event.type === 'compositionend' ? 'input.compose'
       : inputType === 'insertText' ? 'input.type'
       : inputType === 'deleteContentBackward' ? 'delete.backward'
       : inputType === 'deleteContentForward' ? 'delete.forward' : 'input';
     pendingUserEvent = structureEvent;
-    queueMicrotask(() => emit(userEvent, structureEvent));
+    queueMicrotask(() => emit(structureEvent));
   };
   const beforeInput = (event: InputEvent) => {
     if (event.isComposing || engine.vditor.ir.composingLock) return;
-    if (options.history && ['historyUndo', 'historyRedo'].includes(event.inputType)) {
+    if (['historyUndo', 'historyRedo'].includes(event.inputType)) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (event.inputType === 'historyRedo') options.history.redo();
       else options.history.undo();
@@ -275,12 +175,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     pendingUserEvent = event.type === 'cut' ? 'delete.cut' : 'input.paste';
     options.closeGroup?.();
     options.beforeChange?.();
-    queueMicrotask(() => emit(event.type === 'cut' ? 'delete.cut' : 'input.paste', event.type === 'cut' ? 'delete.cut' : 'input.paste'));
-  };
-  const checkpoint = () => {
-    if (engine.vditor.ir.composingLock) return;
-    clearTimeout(engine.vditor.ir.processTimeoutId);
-    engine.vditor.undo.addToUndoStack(engine.vditor);
+    queueMicrotask(() => emit(event.type === 'cut' ? 'delete.cut' : 'input.paste'));
   };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || engine.vditor.ir.composingLock) return;
@@ -289,22 +184,21 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       pendingUserEvent = event.key === 'Backspace' ? 'delete.backward' : event.key === 'Delete' ? 'delete.forward' : 'input';
       const structureEvent = pendingUserEvent;
       options.beforeChange?.();
-      queueMicrotask(() => emit(['Backspace', 'Delete'].includes(event.key) ? 'delete' : 'input.type', structureEvent));
+      queueMicrotask(() => emit(structureEvent));
     }
     if (!(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
-    if (options.history && (key === 'z' || key === 'y')) {
+    if (key === 'z' || key === 'y') {
       event.preventDefault(); event.stopImmediatePropagation();
       if (key === 'y' || event.shiftKey) options.history.redo();
       else options.history.undo();
       return;
     }
-    if (key === 'z' && !event.shiftKey) checkpoint();
     if (['b', 'i', 'k', 'u', 'l', 'j'].includes(key)) {
       pendingUserEvent = 'input.format';
       options.closeGroup?.();
       options.beforeChange?.();
-      queueMicrotask(() => emit('input.format', 'input.format'));
+      queueMicrotask(() => emit('input.format'));
     }
   };
   element.addEventListener('beforeinput', beforeInput, true);
@@ -323,23 +217,6 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     captureStructure,
     exportStructure,
     get composing() { return engine.vditor.ir.composingLock; },
-    captureDisplay() { return captureDocumentDisplay(readDocument()); },
-    captureInput,
-    capture(): LiveEditorSnapshot {
-      return { ...engine.captureIRSnapshot(), original, baseline };
-    },
-    restore(snapshot: LiveEditorSnapshot, focus = false) {
-      restoring = true;
-      try {
-        original = snapshot.original;
-        source = splitEditorMarkdown(original);
-        baseline = snapshot.baseline;
-        engine.restoreIRSnapshot(snapshot, { focus });
-        renderer?.render(element);
-        previous = getMarkdown();
-        resetDocument();
-      } finally { restoring = false; }
-    },
     restoreStructure(snapshot: LiveSnapshot, focus = false) {
       restoring = true;
       try {
@@ -362,7 +239,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       if (['bold', 'italic', 'link'].includes(command)) button?.classList.toggle('vditor-menu--current', this.isActive(command));
       const eventName = navigator.userAgent.includes('iPhone') ? 'touchstart' : 'click';
       button?.dispatchEvent(new Event(eventName, { bubbles: true, cancelable: true }));
-      emit('input.format', 'input.format');
+      emit('input.format');
     },
     isActive(command: string) {
       const selection = getSelection();
@@ -375,7 +252,6 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     setMarkdown(markdown: string) {
       original = markdown;
       source = splitEditorMarkdown(markdown);
-      previous = markdown;
       engine.setValue(source.body, true);
       baseline = engine.getValue();
       renderer?.render(element);
@@ -384,12 +260,8 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     setActive(active: boolean) { renderer?.setActive(active, element); },
     render() { renderer?.render(element); },
     focus() { engine.focus(); },
-    undo() { checkpoint(); engine.vditor.undo.undo(engine.vditor); emit(); },
-    redo() { engine.vditor.undo.redo(engine.vditor); emit(); },
     destroy() {
       destroyed = true;
-      sourceMemo = undefined;
-      irDocument?.destroy();
       structureDocument?.destroy();
       element.removeEventListener('input', input);
       element.removeEventListener('beforeinput', beforeInput, true);

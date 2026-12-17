@@ -8,6 +8,9 @@ The Rust service and disk format are unchanged.
 The former hidden-source change helper and its direct algorithm tests are
 removed. The session no longer updates that source document during live
 input.
+The legacy adapter source projection and CodeMirror snapshot effects are
+also removed. The adapter captures structure directly for this session.
+The source fallback uses the session history, not the retired effects.
 
 ## Content and display
 

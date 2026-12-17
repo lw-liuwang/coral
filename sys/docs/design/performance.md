@@ -1923,3 +1923,27 @@ the executable stayed unchanged during those checks. The complete
 application browser suite was not rerun after restoration. Its 344-case
 result above applies to J. Only this result paragraph changed after the
 retained checks. No new runtime speed gain remains from this experiment.
+
+## Directory draft refresh work
+
+Directory draft recovery now ignores storage events for reading positions,
+reading lists, drawer preferences, and unrelated application keys. Events
+for v2 drafts, saved-draft markers, and storage clear still refresh the list.
+Recovery on `pageshow` remains. Each draft record is parsed once per refresh.
+
+A real two-tab browser probe uses sixteen draft records. One unrelated
+reading-position event previously caused sixteen draft reads, thirty-two
+JSON parses, and one list replacement. All three counts are now zero.
+Recovery links, their order, and hidden state match through draft changes,
+saved markers, and storage clear. In this probe, initial mount and initial
+page show still perform two refreshes. Their total parse count falls from
+sixty-four to thirty-two. These are work counts. No navigation-time ratio
+is established.
+
+The browser test covers zero, one, and sixteen drafts.
+It checks peer additions and removals, saved markers, clear, `pageshow`
+recovery, and stable nodes for unrelated events. Separate reverted-listener
+and duplicate-parse controls both fail this case. The ownership, writer,
+fingerprint, and recovery-graph code is unchanged. The solver source hash
+was updated after that review; its proof domain did not expand. Evidence
+remains in workspace `tmp/draft-navigation-audit-20261217/`.

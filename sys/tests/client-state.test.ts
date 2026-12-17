@@ -14,7 +14,7 @@ before(async () => {
   if (!available) return;
   browser = await chromium.launch({ executablePath, headless: true });
   const built = await build({ stdin: {
-    contents: 'export { mountReading } from "./reading.ts"; export { mountEditor } from "./editor.ts";',
+    contents: 'export { mountReading } from "./reading.ts"; export { mountEditor } from "./editor.ts"; export { mountDirectoryDrafts } from "./drafts.ts";',
     resolveDir: fileURLToPath(new URL('../src', import.meta.url)), loader: 'ts',
   }, bundle: true, write: false, format: 'iife', globalName: 'CoralClients', platform: 'browser' });
   bundle = built.outputFiles[0].text;
@@ -95,6 +95,99 @@ test('directory reading refreshes change only markers whose visibility changes',
       await page.close();
     }
     assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+});
+
+test('directory drafts ignore unrelated storage writes and retain peer recovery updates', { skip: !available, timeout: 30000 }, async () => {
+  const context = await browser.newContext();
+  try {
+    await context.route('http://coral.test/**', route => route.fulfill({ contentType: 'text/html',
+      body: '<!doctype html><body><section data-directory-drafts data-vault="default" data-directory="" hidden></section></body>' }));
+    const writer = await context.newPage();
+    await writer.goto('http://coral.test/writer');
+    for (const count of [0, 1, 16]) {
+      const page = await context.newPage();
+      await page.goto('http://coral.test/');
+      const records = Array.from({ length: count }, (_, index) => ({
+        format: 2, id: 'draft-' + index, writer: 'writer-' + index, editor: 'editor-' + index,
+        resource: 'coral://vault/default/note-' + index + '.md', vault: 'default', folder: '',
+        url: '/edit?uri=' + encodeURIComponent('coral://vault/default/note-' + index + '.md'),
+        state: 'active', consumed: [], content: 'draft-work-count 中文 😀\n'.repeat(32),
+        title: 'Draft ' + index, directory: '', version: 'v1', updated: index,
+      }));
+      await page.evaluate(records => {
+        localStorage.clear();
+        for (const record of records) localStorage.setItem('coral:draft:v2:' + record.id, JSON.stringify(record));
+        const probe = { reads: 0, parses: 0, events: 0, children: [] as Node[] };
+        (window as unknown as { draftProbe: typeof probe }).draftProbe = probe;
+        const getItem = Storage.prototype.getItem;
+        Storage.prototype.getItem = function(key: string) {
+          if (key.startsWith('coral:draft:v2:')) probe.reads++;
+          return getItem.call(this, key);
+        };
+        const parse = JSON.parse;
+        JSON.parse = (...args: Parameters<typeof JSON.parse>) => {
+          if (args[0].includes('draft-work-count')) probe.parses++;
+          return parse(...args);
+        };
+        window.addEventListener('storage', () => probe.events++);
+      }, records);
+      await page.addScriptTag({ content: bundle });
+      await page.evaluate(() => (window as unknown as { CoralClients: { mountDirectoryDrafts(): void } }).CoralClients.mountDirectoryDrafts());
+      const snapshot = () => page.evaluate(() => {
+        const probe = (window as unknown as { draftProbe: { reads: number; parses: number; events: number; children: Node[] } }).draftProbe;
+        const container = document.querySelector<HTMLElement>('section')!;
+        return { reads: probe.reads, parses: probe.parses, events: probe.events, hidden: container.hidden,
+          sameChildren: probe.children.every((node, index) => node === container.childNodes[index]),
+          active: Array.from(container.querySelectorAll<HTMLAnchorElement>(':scope > ul > li > a')).map(link => link.textContent),
+          older: Array.from(container.querySelectorAll<HTMLAnchorElement>('details a')).map(link => link.textContent) };
+      });
+      const initial = await snapshot();
+      assert.equal(initial.reads, count);
+      assert.equal(initial.parses, count);
+      assert.equal(initial.hidden, count === 0);
+      assert.deepEqual(initial.active, records.toReversed().map(record => record.title));
+      await page.evaluate(() => {
+        (window as unknown as { draftProbe: { children: Node[] } }).draftProbe.children = Array.from(document.querySelector('section')!.childNodes);
+      });
+      let events = 0;
+      const write = async (key: string, value: string | null) => {
+        await writer.evaluate(({ key, value }) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value), { key, value });
+        await page.waitForFunction(expected => (window as unknown as { draftProbe: { events: number } }).draftProbe.events === expected, ++events);
+      };
+      for (const key of ['coral:reading-position:note', 'coral:reading:directory', 'coral:drawer:v2:folders', 'another-app:key']) {
+        await write(key, 'value-' + count);
+        const unchanged = await snapshot();
+        assert.equal(unchanged.reads, count, key);
+        assert.equal(unchanged.parses, count, key);
+        assert.equal(unchanged.sameChildren, true, key);
+        assert.deepEqual(unchanged.active, initial.active, key);
+      }
+      const added = { ...records[0], format: 2, id: 'added', writer: 'added-writer', editor: 'added-editor',
+        resource: 'coral://vault/default/added.md', vault: 'default', folder: '', url: '/edit?uri=added',
+        state: 'active', consumed: [], content: 'draft-work-count Added 中文 😀', title: 'Added draft', directory: '', version: 'v1', updated: 100 };
+      await write('coral:draft:v2:added', JSON.stringify(added));
+      assert.deepEqual((await snapshot()).active, ['Added draft', ...initial.active]);
+      await write('coral:draft-resolved:added', '1');
+      assert.deepEqual((await snapshot()).active, initial.active);
+      assert.deepEqual((await snapshot()).older, ['Added draft']);
+      await write('coral:draft-resolved:added', null);
+      assert.deepEqual((await snapshot()).active, ['Added draft', ...initial.active]);
+      await write('coral:draft:v2:added', null);
+      assert.deepEqual((await snapshot()).active, initial.active);
+      await page.evaluate(() => {
+        localStorage.setItem('coral:draft-resolved:draft-0', '1');
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      assert.deepEqual((await snapshot()).active, initial.active.filter(title => title !== 'Draft 0'));
+      assert.deepEqual((await snapshot()).older, count ? ['Draft 0'] : []);
+      await writer.evaluate(() => localStorage.clear());
+      await page.waitForFunction(expected => (window as unknown as { draftProbe: { events: number } }).draftProbe.events === expected, ++events);
+      assert.deepEqual((await snapshot()).active, []);
+      assert.deepEqual((await snapshot()).older, []);
+      assert.equal((await snapshot()).hidden, true);
+      await page.close();
+    }
   } finally { await context.close(); }
 });
 

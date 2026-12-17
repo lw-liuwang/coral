@@ -16,23 +16,27 @@ export const draftFingerprint = (draft: Draft) => JSON.stringify([
   draft.content, draft.title, draft.directory, draft.language ?? '', draft.sourceLanguage ?? '',
 ]);
 
+function draftFields(parsed: unknown): Draft | undefined {
+  if (!parsed || typeof parsed !== 'object') return;
+  const value = parsed as Record<string, unknown>;
+  if (typeof value.content !== 'string' || typeof value.title !== 'string' || typeof value.version !== 'string') return;
+  return { content: value.content, title: value.title, version: value.version,
+    directory: typeof value.directory === 'string' ? value.directory : '',
+    updated: typeof value.updated === 'number' && Number.isFinite(value.updated) ? value.updated : 0,
+    language: value.language === 'zh' || value.language === 'en' ? value.language : undefined,
+    sourceLanguage: value.sourceLanguage === 'zh' || value.sourceLanguage === 'en' ? value.sourceLanguage : undefined };
+}
+
 function parseDraft(raw: string | null): Draft | undefined {
-  try {
-    const value = JSON.parse(raw ?? 'null');
-    if (!value || typeof value !== 'object' || !['content', 'title', 'version'].every(field => typeof value[field] === 'string')) return;
-    return { content: value.content, title: value.title, version: value.version,
-      directory: typeof value.directory === 'string' ? value.directory : '',
-      updated: typeof value.updated === 'number' && Number.isFinite(value.updated) ? value.updated : 0,
-      language: value.language === 'zh' || value.language === 'en' ? value.language : undefined,
-      sourceLanguage: value.sourceLanguage === 'zh' || value.sourceLanguage === 'en' ? value.sourceLanguage : undefined };
-  } catch { return; }
+  try { return draftFields(JSON.parse(raw ?? 'null')); }
+  catch { return; }
 }
 
 export function readDraft(storage: Storage, id: string): DraftRecord | undefined {
   try {
     const raw = storage.getItem(key(id));
     const value = JSON.parse(raw ?? 'null');
-    const draft = parseDraft(raw);
+    const draft = draftFields(value);
     if (!draft || value.format !== 2 || value.id !== id || !['editor', 'resource', 'vault', 'folder', 'url'].every(field => typeof value[field] === 'string')
       || !['active', 'discarded'].includes(value.state)) return;
     return { ...draft, format: 2, id, editor: value.editor, writer: typeof value.writer === 'string' ? value.writer : undefined,
@@ -168,5 +172,7 @@ export function mountDirectoryDrafts() {
   };
   refresh();
   window.addEventListener('pageshow', refresh);
-  window.addEventListener('storage', refresh);
+  window.addEventListener('storage', event => {
+    if (event.key === null || event.key.startsWith(prefix) || event.key.startsWith('coral:draft-resolved:')) refresh();
+  });
 }

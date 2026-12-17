@@ -3719,6 +3719,175 @@ test('transaction capture follows real first middle and last typing with public 
   }
 });
 
+interface ParagraphKeyboardResult {
+  retainedParagraph: boolean;
+  retainedText: boolean;
+  focused: boolean;
+  collapsed: boolean;
+  anchor: number | null;
+  focus: number | null;
+  text: string | null;
+  markdown: string;
+  complete: string;
+  markers: number;
+  nativeHistory: boolean;
+  selectionCalls: { removeAllRanges: number; addRange: number };
+  keydowns: { trusted: boolean; key: string }[];
+  inputs: { trusted: boolean; inputType: string; oneOriginalText: boolean }[];
+  transactionMatchesDisplay: boolean;
+  transactionMatchesSelection: boolean;
+  changes: string[];
+}
+
+declare global {
+  interface Window {
+    paragraphKeyboardProbe: { stop(): ParagraphKeyboardResult; restore(): void };
+  }
+}
+
+async function prepareParagraphKeyboardProbe(page: Page, offset: number) {
+  await page.evaluate(offset => {
+    const root = window.vditorEditorFixture.element;
+    const paragraph = root.querySelector('p')!;
+    const text = paragraph.firstChild!;
+    if (paragraph.childNodes.length !== 1 || text.nodeType !== Node.TEXT_NODE) {
+      throw new Error('Expected one Text node in the real Lute paragraph');
+    }
+    root.focus();
+    getSelection()!.setBaseAndExtent(text, offset, text, offset);
+    const selectionCalls = { removeAllRanges: 0, addRange: 0 };
+    const removeAllRanges = Selection.prototype.removeAllRanges;
+    const addRange = Selection.prototype.addRange;
+    Selection.prototype.removeAllRanges = function(this: Selection, ...args: Parameters<Selection['removeAllRanges']>) {
+      selectionCalls.removeAllRanges++;
+      return Reflect.apply(removeAllRanges, this, args);
+    };
+    Selection.prototype.addRange = function(this: Selection, ...args: Parameters<Selection['addRange']>) {
+      selectionCalls.addRange++;
+      return Reflect.apply(addRange, this, args);
+    };
+    const keydowns: ParagraphKeyboardResult['keydowns'] = [];
+    const keydown = (event: KeyboardEvent) => keydowns.push({ trusted: event.isTrusted, key: event.key });
+    const inputs: ParagraphKeyboardResult['inputs'] = [];
+    const input = (event: Event) => {
+      const native = event as InputEvent;
+      inputs.push({ trusted: native.isTrusted, inputType: native.inputType,
+        oneOriginalText: paragraph.parentNode === root && paragraph.childNodes.length === 1 && paragraph.firstChild === text });
+    };
+    root.addEventListener('keydown', keydown, true);
+    root.addEventListener('input', input, true);
+    const restore = () => {
+      Selection.prototype.removeAllRanges = removeAllRanges;
+      Selection.prototype.addRange = addRange;
+      root.removeEventListener('keydown', keydown, true);
+      root.removeEventListener('input', input, true);
+    };
+    window.paragraphKeyboardProbe = {
+      restore,
+      stop() {
+        restore();
+        const current = root.querySelector('p')!;
+        const selection = getSelection()!;
+        const point = (node: Node | null, offset: number) => {
+          if (!node || !current.contains(node)) return null;
+          const prefix = document.createRange();
+          prefix.selectNodeContents(current); prefix.setEnd(node, offset);
+          return prefix.toString().length;
+        };
+        const capture = window.vditorEditorFixture.capture();
+        const transaction = window.vditorInputTransactions.at(-1);
+        const markdown = window.vditorEditorFixture.getMarkdown();
+        return { retainedParagraph: current === paragraph, retainedText: current.childNodes.length === 1 && current.firstChild === text,
+          focused: document.activeElement === root, collapsed: selection.isCollapsed,
+          anchor: point(selection.anchorNode, selection.anchorOffset), focus: point(selection.focusNode, selection.focusOffset),
+          text: current.textContent, markdown, complete: window.nativeIRFixture([{ html: root.innerHTML }])[0].expected,
+          markers: root.querySelectorAll('wbr, .vditor-wbr').length,
+          nativeHistory: window.vditorProbeEngine.vditor.options.nativeHistory, selectionCalls, keydowns, inputs,
+          transactionMatchesDisplay: transaction?.markdown === markdown && transaction.html === capture.html,
+          transactionMatchesSelection: JSON.stringify(transaction?.selection) === JSON.stringify(capture.selection),
+          changes: window.vditorEditorChanges.slice() };
+      },
+    };
+  }, offset);
+}
+
+for (const sharedHistory of [true, false]) {
+  test(`real plain paragraph keys ${sharedHistory ? 'keep Unicode carets and eligible nodes with shared history' : 'keep native replacement for a middle insertion'}`, async ({ page }, testInfo) => {
+    await enableDispatchProbe(page);
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await openEditor(page, 'Host\n');
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    const source = 'A中文😀e\u0301Z\n';
+    const cases = [
+      { label: 'insert/start', key: 'x', offset: 0, text: 'xA中文😀e\u0301Z', caret: 1, inputType: 'insertText', retain: false },
+      { label: 'insert/middle', key: 'x', offset: 5, text: 'A中文😀xe\u0301Z', caret: 6, inputType: 'insertText', retain: true },
+      { label: 'insert/end', key: 'x', offset: 8, text: 'A中文😀e\u0301Zx', caret: 9, inputType: 'insertText', retain: true },
+      { label: 'backspace/first', key: 'Backspace', offset: 1, text: '中文😀e\u0301Z', caret: 0, inputType: 'deleteContentBackward', retain: true },
+      { label: 'backspace/middle', key: 'Backspace', offset: 5, text: 'A中文e\u0301Z', caret: 3, inputType: 'deleteContentBackward', retain: true },
+      { label: 'backspace/last', key: 'Backspace', offset: 8, text: 'A中文😀e\u0301', caret: 7, inputType: 'deleteContentBackward', retain: true },
+      { label: 'delete/first', key: 'Delete', offset: 0, text: '中文😀e\u0301Z', caret: 0, inputType: 'deleteContentForward', retain: false },
+      { label: 'delete/middle', key: 'Delete', offset: 3, text: 'A中文e\u0301Z', caret: 3, inputType: 'deleteContentForward', retain: true },
+      { label: 'delete/last', key: 'Delete', offset: 7, text: 'A中文😀e\u0301', caret: 7, inputType: 'deleteContentForward', retain: true },
+    ];
+    const observed: { label: string; result: ParagraphKeyboardResult }[] = [];
+    try {
+      for (const example of sharedHistory ? cases : cases.filter(example => example.label === 'insert/middle')) {
+        await page.evaluate(({ source, sharedHistory }) => window.mountVditorFixture(source, false, true, sharedHistory), { source, sharedHistory });
+        await page.clock.runFor(1000);
+        await prepareParagraphKeyboardProbe(page, example.offset);
+        await page.keyboard.press(example.key);
+        await page.clock.runFor(1000);
+        const result = await page.evaluate(() => window.paragraphKeyboardProbe.stop());
+        observed.push({ label: example.label, result });
+        const expected = example.text + '\n';
+        const retains = sharedHistory && example.retain;
+        expect(result, example.label).toMatchObject({ retainedParagraph: retains, focused: true, collapsed: true,
+          anchor: example.caret, focus: example.caret, text: example.text, markdown: expected, complete: expected,
+          markers: 0, nativeHistory: !sharedHistory, transactionMatchesDisplay: true, changes: [expected] });
+        expect(result.inputs, example.label).toHaveLength(1);
+        expect(result.keydowns, example.label).toEqual([{ trusted: true, key: example.key }]);
+        expect(result.inputs[0].inputType, example.label).toBe(example.inputType);
+        if (sharedHistory) expect(result.transactionMatchesSelection, example.label).toBe(true);
+        if (retains) {
+          expect(result.inputs[0].trusted, example.label).toBe(true);
+          expect(result.retainedText, example.label).toBe(true);
+          expect(result.inputs[0].oneOriginalText, example.label).toBe(true);
+          expect(result.selectionCalls, example.label).toEqual({ removeAllRanges: 0, addRange: 0 });
+        } else {
+          expect(result.selectionCalls.removeAllRanges, example.label).toBeGreaterThan(0);
+          expect(result.selectionCalls.addRange, example.label).toBeGreaterThan(0);
+        }
+      }
+    } finally {
+      await page.evaluate(() => window.paragraphKeyboardProbe?.restore());
+      await testInfo.attach('native-selection-calls', { contentType: 'application/json', body: Buffer.from(JSON.stringify(observed, null, 2)) });
+    }
+  });
+}
+
+test('real syntax-forming input still replaces the paragraph and repairs selection with shared history', async ({ page }, testInfo) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const editor = await openEditor(page, 'Host\n');
+  await page.evaluate(() => window.mountVditorFixture('`code\n', false, true, true));
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await prepareParagraphKeyboardProbe(page, 5);
+  try {
+    await page.keyboard.press('`');
+    await page.clock.runFor(1000);
+    const result = await page.evaluate(() => window.paragraphKeyboardProbe.stop());
+    await testInfo.attach('syntax-selection-calls', { contentType: 'application/json', body: Buffer.from(JSON.stringify(result, null, 2)) });
+    expect(result).toMatchObject({ retainedParagraph: false, retainedText: false, focused: true, collapsed: true,
+      markdown: '`code`\n', complete: '`code`\n', markers: 0, nativeHistory: false,
+      transactionMatchesDisplay: true, transactionMatchesSelection: true });
+    expect(result.inputs).toEqual([{ trusted: true, inputType: 'insertText', oneOriginalText: true }]);
+    expect(result.keydowns).toEqual([{ trusted: true, key: '`' }]);
+    expect(result.selectionCalls.removeAllRanges).toBeGreaterThan(0);
+    expect(result.selectionCalls.addRange).toBeGreaterThan(0);
+    await expect(editor.locator('code')).toHaveText('code');
+  } finally { await page.evaluate(() => window.paragraphKeyboardProbe.restore()); }
+});
+
 test('generated local paragraph input keeps definitions and exact UTF-16 carets through real Lute', async ({ page }) => {
   await enableDispatchProbe(page);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });

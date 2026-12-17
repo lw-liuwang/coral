@@ -94,7 +94,13 @@ or forward or backward character deletion.
 The editor inserts a caret marker in a detached copy and runs Lute Spin.
 It accepts the result only when there is one plain paragraph with the
 same text content and the same caret offset in UTF-16 code units.
-It then replaces that paragraph and restores its caret.
+With host-owned history, it can keep the current paragraph and Text node.
+This requires one nonempty Text child and a collapsed native selection
+that matches the input range inside that Text. The IR root must have focus.
+Lute must still confirm the same text and UTF-16 caret offset.
+This path keeps the browser selection and skips marker-based restoration.
+Other accepted local input replaces the paragraph and restores its caret.
+With native history enabled, an accepted local result still replaces the paragraph.
 It keeps the other live definition nodes in their current positions.
 A refused result uses the complete input path.
 Composition, other input types, and nested blocks keep that path.

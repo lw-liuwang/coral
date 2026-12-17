@@ -67,6 +67,14 @@ const spinPlainParagraph = (vditor: IVditor, element: HTMLElement, range: Range,
     if (!after || after.text !== before.text || after.caret !== marked!.caret) {
         return;
     }
+    const selection = element.ownerDocument.getSelection();
+    if (!vditor.options.nativeHistory && element.childNodes.length === 1 && before.text !== "" &&
+        range.startContainer === element.firstChild && element.ownerDocument.activeElement === vditor.ir.element &&
+        selection.rangeCount === 1 && selection.isCollapsed &&
+        selection.anchorNode === range.startContainer && selection.focusNode === range.startContainer &&
+        selection.anchorOffset === range.startOffset && selection.focusOffset === range.startOffset) {
+        return element;
+    }
     return paragraph;
 };
 
@@ -166,7 +174,9 @@ export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?
 
     const paragraph = spinPlainParagraph(vditor, blockElement, range, event);
     if (paragraph) {
-        blockElement.replaceWith(paragraph);
+        if (paragraph !== blockElement) {
+            blockElement.replaceWith(paragraph);
+        }
         finishInput(vditor, range, paragraph);
         return;
     }

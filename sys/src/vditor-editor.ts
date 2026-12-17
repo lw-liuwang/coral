@@ -1,5 +1,5 @@
 import { installVditorCompatibility } from './vditor-compat.js';
-import type { StateEffect } from '@codemirror/state';
+import { ChangeSet, Text, type StateEffect } from '@codemirror/state';
 import { setLiveDisplay, setLiveSnapshot, type LiveDisplayEffect, type LiveEditorSnapshot } from './editor-history.js';
 import { IRDocument, irDocumentMarkdown, type IRDocumentUpdate } from './vditor-document.js';
 import { createVditorRenderer } from './vditor-render.js';
@@ -7,6 +7,7 @@ import { createVditorRenderer } from './vditor-render.js';
 export interface LiveInputCapture {
   markdown: string;
   sourceVersion?: object;
+  source?: { before?: Text; document: Text; changes: ChangeSet };
   selection?: LiveEditorSnapshot['selection'];
   effect: StateEffect<LiveDisplayEffect> | StateEffect<LiveEditorSnapshot | null>;
 }
@@ -42,6 +43,15 @@ export function splitEditorMarkdown(markdown: string) {
   let prefix = frontmatter?.[0] ?? (markdown.startsWith('\uFEFF') ? '\uFEFF' : '');
   if (frontmatter) prefix += markdown.slice(prefix.length).match(/^(?:[\t ]*(?:\r\n|\n|\r))*/)?.[0] ?? '';
   return { prefix, body: markdown.slice(prefix.length) };
+}
+
+function importEditorMarkdown(value: string, original: string, source: ReturnType<typeof splitEditorMarkdown>, baseline: string) {
+  if (value === baseline) return original;
+  const ending = source.body.match(/(?:\r\n|\n|\r)$/)?.[0];
+  let body = ending ? value : value.replace(/\n$/, '');
+  const newline = original.match(/\r\n|\n|\r/)?.[0];
+  if (newline && newline !== '\n') body = body.replace(/\n/g, newline);
+  return source.prefix + body;
 }
 
 let stylesheet: Promise<void> | undefined;
@@ -110,24 +120,24 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   host.classList.add('coral-vditor');
   renderer?.render(element);
   let irDocument: IRDocument | undefined;
+  let importContext: { original: Text; baseline: Text; prefix: Text; keepEnding: boolean } | undefined;
   let sourceMemo: {
     rawSource: IRDocumentUpdate['state']['rawSource'];
-    markdown: string;
+    normalized: Text;
+    projection: ChangeSet;
+    source: NonNullable<LiveInputCapture['source']>;
+    markdown(): string;
     sourceVersion: object;
   } | undefined;
   const resetDocument = () => {
     sourceMemo = undefined;
+    importContext = undefined;
     irDocument?.destroy();
     irDocument = undefined;
   };
 
   function importedMarkdown(value: string) {
-    if (value === baseline) return original;
-    const ending = source.body.match(/(?:\r\n|\n|\r)$/)?.[0];
-    let body = ending ? value : value.replace(/\n$/, '');
-    const newline = original.match(/\r\n|\n|\r/)?.[0];
-    if (newline && newline !== '\n') body = body.replace(/\n/g, newline);
-    return source.prefix + body;
+    return importEditorMarkdown(value, original, source, baseline);
   }
 
   function getMarkdown() {
@@ -156,11 +166,38 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   function captureDocumentInput() {
     const update = readDocument();
     if (update && sourceMemo?.rawSource !== update.state.rawSource) {
-      sourceMemo = { rawSource: update.state.rawSource, markdown: importedMarkdown(irDocumentMarkdown(update.state)), sourceVersion: {} };
+      const normalized = update.state.source.normalized;
+      const context = importContext ??= { original: Text.of(original.split(/\r\n?|\n/)),
+        baseline: Text.of(baseline.split('\n')), prefix: Text.of(source.prefix.split(/\r\n?|\n/)),
+        keepEnding: /(?:\r\n|\n|\r)$/.test(source.body) };
+      const atBaseline = normalized.eq(context.baseline);
+      if (atBaseline) context.baseline = normalized;
+      const end = normalized.length - (context.keepEnding ? 0 : 1);
+      let projection = ChangeSet.of([{ from: 0, insert: context.prefix }, { from: end, to: normalized.length }], normalized.length, '\n');
+      let document = projection.apply(normalized);
+      if (atBaseline && !document.eq(context.original)) {
+        document = context.original;
+        projection = ChangeSet.of({ from: 0, to: normalized.length, insert: document }, normalized.length, '\n');
+      }
+      const previous = sourceMemo;
+      const changes = previous && update.before?.source.normalized === previous.normalized
+        ? previous.projection.invert(previous.normalized).compose(update.markdownChanges).compose(projection)
+        : ChangeSet.of({ from: 0, to: previous?.source.document.length ?? 0, insert: document }, previous?.source.document.length ?? 0, '\n');
+      const capturedOriginal = original;
+      const capturedSource = source;
+      const capturedBaseline = baseline;
+      const state = update.state;
+      let markdown: string | undefined;
+      sourceMemo = { rawSource: state.rawSource, normalized, projection,
+        source: { before: previous?.source.document, document, changes }, sourceVersion: {},
+        markdown: () => markdown ??= importEditorMarkdown(irDocumentMarkdown(state), capturedOriginal, capturedSource, capturedBaseline) };
     }
+    const memo = sourceMemo;
+    const fallback = memo ? undefined : getMarkdown();
     const capture: LiveInputCapture = {
-      markdown: sourceMemo?.markdown ?? getMarkdown(),
-      sourceVersion: sourceMemo?.sourceVersion,
+      get markdown() { return memo ? memo.markdown() : fallback!; },
+      sourceVersion: memo?.sourceVersion,
+      source: memo?.source,
       ...captureDocumentDisplay(update),
     };
     return capture;
@@ -174,11 +211,11 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
     const capture = options.onTransaction ? captureDocumentInput() : undefined;
-    const markdown = capture ? capture.markdown : getMarkdown();
-    const changed = markdown !== previous;
-    previous = markdown;
+    const markdown = options.onChange ? capture ? capture.markdown : getMarkdown() : undefined;
+    const changed = markdown !== undefined && markdown !== previous;
+    if (markdown !== undefined) previous = markdown;
     if (capture) options.onTransaction?.(capture, userEvent);
-    if (changed) options.onChange?.(markdown, userEvent);
+    if (changed) options.onChange?.(markdown!, userEvent);
   }
 
   const input = (event: Event) => {

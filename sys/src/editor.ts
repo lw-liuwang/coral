@@ -15,6 +15,7 @@ import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDr
 import { changedCharacterCount } from './editor-count.js';
 import { mountVditorEditor, type LiveInputCapture } from './vditor-editor.js';
 import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, markdownChange, setLiveDisplay } from './editor-history.js';
+import { minimalSourceChange } from './editor-source-change.js';
 
 export function mountEditor(preserveSelection = false) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -428,7 +429,7 @@ export function mountEditor(preserveSelection = false) {
     view.dispatch({ effects: capture.effect, annotations: [Transaction.addToHistory.of(false),
       ...(moved ? [isolateHistory.of('before')] : [])] });
   }
-  let equalLiveSource: { version: object; document: EditorState['doc'] } | undefined;
+  let equalLiveSource: { version: object; document: EditorState['doc']; source?: Text } | undefined;
   function receiveLiveInput(capture: LiveInputCapture, userEvent: string) {
     if (!liveEditor || surface!.dataset.mode !== 'live') return;
     const document = view.state.doc;
@@ -436,18 +437,25 @@ export function mountEditor(preserveSelection = false) {
       commitLiveSelection(capture);
       return;
     }
+    const source = capture.source;
+    const knownChanges = source && (source.before === equalLiveSource?.source && equalLiveSource?.document === document
+      ? source.changes : view.state.changes({ from: 0, to: document.length, insert: source.document }));
     equalLiveSource = undefined;
-    const previous = document.toString();
-    if (capture.markdown === previous) {
+    const changes = source && knownChanges ? minimalSourceChange(document, source.document, knownChanges)
+      : view.state.changes(markdownChange(document.toString(), capture.markdown));
+    if (changes.empty) {
       commitLiveSelection(capture);
-      if (capture.sourceVersion && view.state.doc === document) equalLiveSource = { version: capture.sourceVersion, document };
+      if (capture.sourceVersion && view.state.doc === document) equalLiveSource = { version: capture.sourceVersion, document, source: source?.document };
       return;
     }
-    const changes = markdownChange(previous, capture.markdown);
     receivingLiveInput = true;
     try {
-      view.dispatch({ changes, effects: capture.effect,
+      const transaction = view.state.update({ changes, effects: capture.effect,
         ...(userEvent === 'input.format' ? { annotations: isolateHistory.of('full') } : {}), userEvent });
+      view.dispatch(transaction);
+      if (capture.sourceVersion && source && transaction.changes === changes && view.state.doc === transaction.newDoc) {
+        equalLiveSource = { version: capture.sourceVersion, document: view.state.doc, source: source.document };
+      }
     } finally { receivingLiveInput = false; }
   }
   function flushLiveInput() {

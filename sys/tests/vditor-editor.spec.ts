@@ -335,6 +335,7 @@ test.beforeAll(async () => {
             if (!update) return { accepted: false, ...work };
             const { before, state, sourceChanges, displayChanges } = update;
             const oldSource = before?.rawSource ?? Text.empty;
+            const oldMarkdown = before?.source.normalized ?? Text.empty;
             const oldDisplay = before?.display ?? Text.empty;
             const previous = documentStates.at(-1)?.state;
             if (state === before || before && before !== previous) throw new Error('Document state did not advance from its previous accepted state');
@@ -344,6 +345,10 @@ test.beforeAll(async () => {
             }
             if (!sourceChanges.apply(oldSource).eq(state.rawSource) || !displayChanges.apply(oldDisplay).eq(state.display)) {
               throw new Error('Document patch did not produce current state');
+            }
+            if (!update.markdownChanges.apply(oldMarkdown).eq(state.source.normalized) ||
+              !update.markdownChanges.invert(oldMarkdown).apply(state.source.normalized).eq(oldMarkdown)) {
+              throw new Error('Normalized source patch did not preserve current and previous states');
             }
             const sourceInverse = sourceChanges.invert(oldSource);
             const displayInverse = displayChanges.invert(oldDisplay);
@@ -362,6 +367,7 @@ test.beforeAll(async () => {
               throw new Error('Document display/selection mismatch: ' + JSON.stringify({ actual, expected }));
             }
             const markdown = irDocumentMarkdown(state);
+            if (state.source.normalized.toString() !== markdown) throw new Error('Persistent source differs from complete source normalization');
             const complete = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
             if (markdown !== complete) throw new Error('Document source mismatch: ' + JSON.stringify({ markdown, complete }));
             documentStates.push({ state, source: state.rawSource.toString(), display: state.display.toString(), selection: JSON.stringify(state.selection) });
@@ -464,6 +470,10 @@ test.beforeAll(async () => {
           const markdown = input ? editor.getMarkdown() : undefined;
           if (input && captured.markdown !== markdown) {
             throw new Error('Adapter input differs from complete Markdown getter: ' + JSON.stringify({ actual: captured.markdown, expected: markdown }));
+          }
+          if (input && captured.source && (!captured.source.document.eq(EditorState.create({ doc: markdown }).doc) ||
+            !captured.source.changes.apply(captured.source.before ?? Text.empty).eq(captured.source.document))) {
+            throw new Error('Persistent adapter source differs from canonical Markdown');
           }
           const expected = editor.capture();
           const matches = snapshot => snapshot && snapshot.html === expected.html && snapshot.original === expected.original
@@ -4708,7 +4718,7 @@ test('source identity memo reuses only current immutable source across display a
   expect(checks.trimmedSourceChange.sourceVersion).not.toBe(checks.afterPublic.sourceVersion);
   for (const capture of [checks.first, checks.consumedSource, checks.discarded, checks.afterPublic, checks.trimmedSourceChange]) {
     expect(capture.sourceVersion).toEqual(expect.any(Number));
-    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 1, rootClones: 0, rootHTMLReads: 0 });
+    expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0 });
   }
   for (const capture of [checks.repeated, checks.displayOnly, checks.selectionOnly, checks.afterDiscard]) {
     expect(capture).toMatchObject({ modelReads: 1, rawStringifications: 0, rootClones: 0, rootHTMLReads: 0 });
@@ -4748,7 +4758,7 @@ test('source identity memo invalidates on input and display refusal and across e
   expect(checks.inputRefusal.sourceVersion).toBeUndefined();
   expect(checks.displayRefusal.kind).toBe('fallback');
   for (const capture of [checks.inputReentry, checks.displayReentry]) {
-    expect(capture).toMatchObject({ kind: 'replace', markdown: 'Plain\n', modelReads: 1, rawStringifications: 1 });
+    expect(capture).toMatchObject({ kind: 'replace', markdown: 'Plain\n', modelReads: 1, rawStringifications: 0 });
     expect(capture.sourceVersion).toEqual(expect.any(Number));
   }
   expect(checks.inputReentry.sourceVersion).not.toBe(checks.first.sourceVersion);

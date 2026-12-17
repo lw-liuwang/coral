@@ -6,6 +6,17 @@ import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
+interface LiveInputWork {
+  modelReads: number;
+  rawReads: number;
+  modelSourceReads: number;
+  canonicalReads: number;
+  markdownReads: number;
+  transactions: number;
+  changedTransactions: number;
+  trustedInputs: string[];
+}
+
 declare global {
   interface Window {
     liveSourceMemo: {
@@ -14,9 +25,13 @@ declare global {
       setMarkdown(markdown: string): void;
       replaceCanonical(markdown: string): void;
       filterNextDisplay(): void;
+      filterNextInput(): void;
       document(): string;
       snapshot(): { html: string; selection: unknown; expectedSelection: unknown; actualHTML: string; actualSelection: unknown };
     };
+    liveInputWork: { start(): void; snapshot(): LiveInputWork; stop(): LiveInputWork };
+    observeLiveInput(receive: (capture: unknown, userEvent: string) => void, capture: unknown, userEvent: string): void;
+    recordLiveInput(inputType: string): void;
   }
 }
 
@@ -27,10 +42,69 @@ async function probeSourceMemo(page: Page) {
       import { Text, Transaction, StateEffect, EditorState } from '@codemirror/state';
       import { EditorView } from '@codemirror/view';
       import { liveSnapshot } from './editor-history.ts';
+      import { IRDocument } from './vditor-document.ts';
       export { mountEditor } from './editor.ts';
       const view = () => EditorView.findFromDOM(document.querySelector('.cm-editor'));
       let held;
       const versions = new Map();
+      const rawSources = new WeakSet();
+      const modelSources = new WeakSet();
+      const canonicalSources = new WeakSet();
+      let measuring = false, captureWindows = 0;
+      const emptyWork = () => ({ modelReads: 0, rawReads: 0, modelSourceReads: 0, canonicalReads: 0,
+        markdownReads: 0, transactions: 0, changedTransactions: 0, trustedInputs: [] });
+      let work = emptyWork(), stringifications = [];
+      const stringify = Text.prototype.toString;
+      Text.prototype.toString = function() {
+        if (measuring && captureWindows) {
+          stringifications.push(this);
+          if (this === view()?.state.doc) canonicalSources.add(this);
+        }
+        return stringify.call(this);
+      };
+      const readDocument = IRDocument.prototype.read;
+      IRDocument.prototype.read = function() {
+        if (measuring) {
+          work.modelReads++;
+          captureWindows++;
+          queueMicrotask(() => { captureWindows--; });
+          if (view()) canonicalSources.add(view().state.doc);
+        }
+        const update = readDocument.call(this);
+        if (update) {
+          rawSources.add(update.state.rawSource);
+          for (const source of [update.state.rawSource, update.state.source?.filtered, update.state.source?.normalized]) {
+            if (source) modelSources.add(source);
+          }
+        }
+        return update;
+      };
+      window.liveInputWork = {
+        start() { work = emptyWork(); stringifications = []; measuring = true; },
+        snapshot() { return { ...work, trustedInputs: [...work.trustedInputs],
+          rawReads: stringifications.filter(source => rawSources.has(source)).length,
+          modelSourceReads: stringifications.filter(source => modelSources.has(source)).length,
+          canonicalReads: stringifications.filter(source => canonicalSources.has(source)).length }; },
+        stop() { measuring = false; return this.snapshot(); },
+      };
+      window.recordLiveInput = inputType => { if (measuring) work.trustedInputs.push(inputType); };
+      window.observeLiveInput = (receive, capture, userEvent) => {
+        if (!measuring) return receive(capture, userEvent);
+        const before = view().state.doc;
+        canonicalSources.add(before);
+        if (capture.source) canonicalSources.add(capture.source.document);
+        const observed = new Proxy(capture, { get(target, property, receiver) {
+          if (property === 'markdown') work.markdownReads++;
+          return Reflect.get(target, property, receiver);
+        } });
+        try { return receive(observed, userEvent); }
+        finally {
+          work.transactions++;
+          const after = view().state.doc;
+          canonicalSources.add(after);
+          if (after !== before) work.changedTransactions++;
+        }
+      };
       window.liveSourceMemo = {
         retain() {
           held = window.liveSourceMemoAdapter.captureInput();
@@ -64,6 +138,14 @@ async function probeSourceMemo(page: Page) {
             return [transaction, { changes: { from: 0, insert: 'FILTER' }, sequential: true }];
           })) });
         },
+        filterNextInput() {
+          let armed = true;
+          view().dispatch({ effects: StateEffect.appendConfig.of(EditorState.transactionFilter.of(transaction => {
+            if (!armed || !transaction.docChanged) return transaction;
+            armed = false;
+            return [transaction, { changes: { from: 0, insert: 'FILTER' }, sequential: true }];
+          })) });
+        },
         document() { return view().state.doc.toString(); },
         snapshot() {
           const snapshot = view().state.field(liveSnapshot);
@@ -78,9 +160,14 @@ async function probeSourceMemo(page: Page) {
       builder.onLoad({ filter: /[/\\]vditor-editor\.ts$/ }, async args => ({
         contents: (await readFile(args.path, 'utf8')).replace('export async function mountVditorEditor(', 'async function mountVditorEditorActual(') + `
           export async function mountVditorEditor(host, options) {
+            const receive = options.onTransaction;
+            options.onTransaction = (capture, userEvent) => window.observeLiveInput(receive, capture, userEvent);
             window.liveSourceMemoReceive = options.onTransaction;
             const editor = await mountVditorEditorActual(host, options);
             window.liveSourceMemoAdapter = editor;
+            editor.element.addEventListener('input', event => {
+              if (event.isTrusted) window.recordLiveInput(event.inputType);
+            }, true);
             return editor;
           }`,
         loader: 'ts', resolveDir: resolve('src'),
@@ -405,7 +492,7 @@ test('generated source-equal captures commit changed display and selection and s
   }, original);
   expect(trace.first).toMatchObject({ markdown: original });
   expect(trace.first.version).toBeGreaterThan(0);
-  expect(trace.cold).toEqual({ canonicalReads: 1, dispatches: 1, documentChanged: false });
+  expect(trace.cold).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
   for (const [index, row] of trace.rows.entries()) {
     expect(row.captured).toEqual(trace.first);
     expect(row.work).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
@@ -456,16 +543,16 @@ test('canonical replacement and a transaction filter invalidate source equality 
     const afterFilter = probe.deliver();
     return { seed, changedDocument, restored, filtered, filterSource, afterFilter, final: probe.document() };
   }, original);
-  expect(trace.seed).toEqual({ canonicalReads: 1, dispatches: 1, documentChanged: false });
-  expect(trace.changedDocument).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
+  expect(trace.seed).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
+  expect(trace.changedDocument).toMatchObject({ canonicalReads: 0, dispatches: 1, documentChanged: true });
   expect(trace.restored).toBe(original);
   expect(trace.filtered).toMatchObject({ dispatches: 1, documentChanged: true });
   expect(trace.filterSource).toBe('FILTER' + original);
-  expect(trace.afterFilter).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
+  expect(trace.afterFilter).toMatchObject({ canonicalReads: 0, dispatches: 1, documentChanged: true });
   expect(trace.final).toBe(original);
 });
 
-test('CRLF and CR captures do not gain an equality witness from a changed dispatch', async ({ page, applicationUrl }) => {
+test('CRLF and CR captures do not rewrite normalized canonical source', async ({ page, applicationUrl }) => {
   await probeSourceMemo(page);
   await openEditor(page, applicationUrl, 'Initial note');
   await expect(page.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toBeVisible();
@@ -482,9 +569,115 @@ test('CRLF and CR captures do not gain an equality witness from a changed dispat
   for (const [index, trace] of traces.entries()) {
     expect(trace.captured.markdown).toBe(trace.markdown);
     expect(trace.captured.version).toBeGreaterThan(0);
-    for (const row of trace.rows) expect(row).toMatchObject({ canonicalReads: 1, dispatches: 1, documentChanged: true });
-    expect(trace.canonical).toBe(['A\n\nB\n\n', 'A\n\nB\n', '\uFEFF---\nkind: memo\n---\n\nA\n\n'][index]);
+    for (const row of trace.rows) expect(row).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
+    expect(trace.canonical).toBe(['A\n\nB\n', 'A\n\nB\n', '\uFEFF---\nkind: memo\n---\n\nA\n'][index]);
   }
+});
+
+for (const sample of [
+  { name: '1600 marked blocks', content: Array.from({ length: 1600 }, (_, index) => `Marked ${index} **bold** and *emphasis* 中文😀`).join('\n\n')
+    + '\n\nTail marker 中文😀' },
+  { name: 'a paragraph between plain tables', content: '| A | B |\n| - | - |\n| C | D |\n\nTail marker 中文😀\n\n| E | F |\n| - | - |\n| G | H |' },
+]) {
+  test(`changed input in ${sample.name} keeps canonical transactions without full source strings`, async ({ page, applicationUrl }) => {
+    await probeSourceMemo(page);
+    const { uri, original } = await openEditor(page, applicationUrl, sample.content);
+    const editor = liveEditor(page);
+    const target = 'Tail marker 中文😀';
+    const paragraph = editor.locator('p').filter({ hasText: target });
+    await expect(paragraph).toHaveCount(1);
+    await paragraph.evaluate(element => {
+      const root = element.closest<HTMLElement>('[contenteditable="true"]')!;
+      const range = document.createRange();
+      range.selectNodeContents(element); range.collapse(false);
+      root.focus();
+      getSelection()!.removeAllRanges(); getSelection()!.addRange(range);
+    });
+    let updated = original;
+    for (const action of [
+      { key: 'x', suffix: 'x', inputType: 'insertText' },
+      { key: 'y', suffix: 'xy', inputType: 'insertText' },
+      { key: 'Backspace', suffix: 'x', inputType: 'deleteContentBackward' },
+    ]) {
+      await page.evaluate(() => window.liveInputWork.start());
+      await page.keyboard.press(action.key);
+      await expect.poll(() => page.evaluate(() => window.liveInputWork.snapshot().changedTransactions)).toBeGreaterThan(0);
+      const work = await page.evaluate(() => window.liveInputWork.stop());
+      expect(work).toMatchObject({ rawReads: 0, modelSourceReads: 0, canonicalReads: 0, markdownReads: 0,
+        changedTransactions: 1 });
+      expect(work.modelReads).toBeGreaterThan(0);
+      expect(work.transactions).toBeGreaterThan(0);
+      expect(work.trustedInputs).toContain(action.inputType);
+      updated = original.replace(target, target + action.suffix).replace('\n\n| E | F |', '\n\n\n| E | F |');
+      await expect.poll(() => editorContent(page)).toBe(updated);
+      await expect(paragraph).toHaveText(target + action.suffix);
+      expect(await paragraph.evaluate(element => {
+        const selection = getSelection()!;
+        const range = document.createRange();
+        range.selectNodeContents(element); range.setEnd(selection.focusNode!, selection.focusOffset);
+        return { offset: range.toString().length, collapsed: selection.isCollapsed,
+          focused: document.activeElement === element.closest('[contenteditable="true"]') };
+      })).toEqual({ offset: target.length + action.suffix.length, collapsed: true, focused: true });
+    }
+    let undone = 0;
+    while (undone < 8 && await editorContent(page) !== original) {
+      await page.getByRole('button', { name: '撤销', exact: true }).click(); undone++;
+    }
+    expect(undone).toBeGreaterThan(0);
+    await expect.poll(() => editorContent(page)).toBe(original);
+    for (let index = 0; index < undone; index++) await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(updated);
+    await page.locator('button[data-mode="write"]').click();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'write');
+    await expect.poll(() => editorContent(page)).toBe(updated);
+    await page.locator('button[data-mode="live"]').click();
+    await expect(paragraph).toHaveText(target + 'x');
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+    await expect.poll(() => editorContent(page)).toBe(updated);
+    await expect(paragraph).toHaveText(target + 'x');
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    expect(download.ok()).toBeTruthy();
+    expect(await download.body()).toEqual(Buffer.from(updated, 'utf8'));
+  });
+}
+
+test('changed source captures keep their original patch base after replacement and filtered input', async ({ page, applicationUrl }) => {
+  await probeSourceMemo(page);
+  const { original } = await openEditor(page, applicationUrl, 'Repeat\n\nRepeat\n\nTail marker 中文😀');
+  const trace = await page.evaluate(original => {
+    const probe = window.liveSourceMemo;
+    const append = (value: string) => {
+      const root = document.querySelector('#live-markdown-editor .vditor-ir [contenteditable="true"]')!;
+      root.lastElementChild!.append(document.createTextNode(value));
+    };
+    probe.setMarkdown(original); probe.retain(); probe.deliver();
+    append(' STALE');
+    const stale = probe.retain();
+    const replacement = 'R'.repeat(original.length);
+    probe.replaceCanonical(replacement);
+    const replaced = probe.document();
+    probe.deliver();
+    const restored = probe.document();
+    probe.setMarkdown(original); probe.retain(); probe.deliver();
+    append(' FILTERED');
+    const changed = probe.retain();
+    probe.filterNextInput();
+    probe.deliver();
+    const filtered = probe.document();
+    probe.deliver();
+    return { stale, replacement, replaced, restored, changed, filtered, final: probe.document() };
+  }, original);
+  expect(trace.stale.markdown).toBe(original + ' STALE');
+  expect(trace.replaced).toBe(trace.replacement);
+  expect(trace.restored).toBe(original + ' STALE');
+  expect(trace.changed.markdown).toBe(original + ' FILTERED');
+  expect(trace.filtered).toBe('FILTER' + original + ' FILTERED');
+  expect(trace.final).toBe(original + ' FILTERED');
 });
 
 for (const boundary of ['mode', 'save'] as const) {

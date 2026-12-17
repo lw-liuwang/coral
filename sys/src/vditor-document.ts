@@ -1,5 +1,6 @@
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
 import { finalizeIRMarkdown, projectIRTable, projectIRTextBlock } from './vditor-export.js';
+import { normalizeEditorSource, type EditorSourceState } from './editor-source.js';
 
 interface Point {
   path: number[];
@@ -8,6 +9,7 @@ interface Point {
 
 export interface IRDocumentState {
   rawSource: Text;
+  source: EditorSourceState;
   display: Text;
   selection?: { anchor: Point; focus: Point };
 }
@@ -16,6 +18,7 @@ export interface IRDocumentUpdate {
   before?: IRDocumentState;
   state: IRDocumentState;
   sourceChanges: ChangeSet;
+  markdownChanges: ChangeSet;
   displayChanges: ChangeSet;
 }
 
@@ -23,6 +26,7 @@ interface Unit {
   node: Node;
   body: string;
   source: string;
+  filteredSource: string;
   display: string;
 }
 
@@ -44,27 +48,33 @@ function sourceUnit(node: Node, body: string, first: boolean, last: boolean) {
   return body + (endsWithNewline ? '\n' : '\n\n');
 }
 
-function unitChanges(before: Unit[], after: Unit[], field: 'source' | 'display', indices: ReadonlyMap<Node, number> | undefined) {
-  const changes: ChangeSpec[] = [];
+function unitChanges(before: Unit[], after: Unit[], fields: readonly ('source' | 'filteredSource' | 'display')[], indices: ReadonlyMap<Node, number> | undefined) {
+  const changes = fields.map(() => [] as ChangeSpec[]);
   let oldIndex = 0;
   let newIndex = 0;
-  let from = 0;
+  const starts = fields.map(() => 0);
   for (let index = 0; index <= after.length; index++) {
     const previous = index === after.length ? before.length : indices?.get(after[index].node);
-    const anchor = previous !== undefined && (index === after.length || before[previous][field] === after[index][field]) ? previous : undefined;
+    const anchor = previous !== undefined && (index === after.length || fields.every(field => before[previous][field] === after[index][field])) ? previous : undefined;
     if (anchor === undefined || anchor < oldIndex) continue;
-    let to = from;
-    for (let removed = oldIndex; removed < anchor; removed++) to += before[removed][field].length;
     if (oldIndex !== anchor || newIndex !== index) {
-      const removed = before.slice(oldIndex, anchor).map(unit => unit[field]).join('');
-      const inserted = after.slice(newIndex, index).map(unit => unit[field]).join('');
-      if (removed !== inserted) changes.push({ from, to, insert: text(inserted) });
+      const removed = fields.map(() => [] as string[]);
+      const inserted = fields.map(() => [] as string[]);
+      for (const unit of before.slice(oldIndex, anchor)) fields.forEach((field, fieldIndex) => removed[fieldIndex].push(unit[field]));
+      for (const unit of after.slice(newIndex, index)) fields.forEach((field, fieldIndex) => inserted[fieldIndex].push(unit[field]));
+      for (const fieldIndex of fields.keys()) {
+        const oldText = removed[fieldIndex].join('');
+        const newText = inserted[fieldIndex].join('');
+        const to = starts[fieldIndex] + oldText.length;
+        if (oldText !== newText) changes[fieldIndex].push({ from: starts[fieldIndex], to, insert: text(newText) });
+        starts[fieldIndex] = to;
+      }
     }
-    from = to + (before[anchor]?.[field].length ?? 0);
+    for (const [fieldIndex, field] of fields.entries()) starts[fieldIndex] += before[anchor]?.[field].length ?? 0;
     oldIndex = anchor + 1;
     newIndex = index + 1;
   }
-  return ChangeSet.of(changes, from, '\n');
+  return fields.map((_, index) => ChangeSet.of(changes[index], starts[index], '\n'));
 }
 
 export function irDocumentMarkdown(state: IRDocumentState) {
@@ -132,7 +142,8 @@ export class IRDocument {
     if (accepted && records.length === 0) {
       const state = { ...accepted.state, selection: selectionPoints(accepted.indices) };
       this.accepted = { ...accepted, state };
-      return { before, state, sourceChanges: ChangeSet.empty(state.rawSource.length), displayChanges: ChangeSet.empty(state.display.length) };
+      return { before, state, sourceChanges: ChangeSet.empty(state.rawSource.length),
+        markdownChanges: ChangeSet.empty(state.source.normalized.length), displayChanges: ChangeSet.empty(state.display.length) };
     }
     const previous = accepted?.units;
     let nodes: Node[];
@@ -176,23 +187,28 @@ export class IRDocument {
         }
         const display = capture(node).clone.outerHTML;
         if (!unit || unit.body !== body || unit.display !== display) {
-          unit = { node, body, source: sourceUnit(node, body, index === 0, index === nodes.length - 1), display };
+          const source = sourceUnit(node, body, index === 0, index === nodes.length - 1);
+          unit = { node, body, source, filteredSource: source.replaceAll('\u200b', ''), display };
         }
       }
       const source = sourceUnit(node, unit.body, index === 0, index === nodes.length - 1);
-      units.push(unit.source === source ? unit : { ...unit, source });
+      units.push(unit.source === source ? unit : { ...unit, source, filteredSource: source.replaceAll('\u200b', '') });
       indices.set(node, index);
     }
     const points = selectionPoints(indices);
-    const sourceChanges = unitChanges(previous ?? [], units, 'source', accepted?.indices);
-    const displayChanges = unitChanges(previous ?? [], units, 'display', accepted?.indices);
+    const [sourceChanges, filteredChanges] = unitChanges(previous ?? [], units, ['source', 'filteredSource'], accepted?.indices);
+    const [displayChanges] = unitChanges(previous ?? [], units, ['display'], accepted?.indices);
+    const rawSource = sourceChanges.apply(before?.rawSource ?? Text.empty);
+    const filtered = filteredChanges.apply(before?.source.filtered ?? Text.empty);
+    const source = normalizeEditorSource(rawSource, filtered, filteredChanges, before?.source);
     const state = {
-      rawSource: sourceChanges.apply(before?.rawSource ?? Text.empty),
+      rawSource,
+      source: source.state,
       display: displayChanges.apply(before?.display ?? Text.empty),
       selection: points,
     };
     this.accepted = { units, indices, state };
-    return { before, state, sourceChanges, displayChanges };
+    return { before, state, sourceChanges, markdownChanges: source.changes, displayChanges };
   }
 
   destroy() {

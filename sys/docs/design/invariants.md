@@ -1731,6 +1731,31 @@ mixed documents, adjacent tables, empty paragraphs, Unicode cells, and WBR
 boundaries against the pinned complete exporter. They do not prove arbitrary
 HTML repair, other engine options, native IME, or the whole editor.
 
+The persistent document model uses this same table reader. A table unit
+contributes two leading LFs when first, or one otherwise. It contributes
+the complete formatted table and one trailing LF if another root node
+follows. These are exactly the empty-paragraph, table, and following-node
+events above. For each root position, the unit contribution equals those
+events. Induction over the root positions therefore preserves their joined
+raw source, under the checked grammar and fixed Lute rules. Changed reads
+recompute the position contribution even for clean retained tables.
+Cell changes refresh the whole table because a column maximum can change
+padding in other rows. This argument does not prove mutation replay.
+
+Live DOM can contain structures that HTML parsing cannot produce. Direct
+table reads reject namespaced attributes, WBR children, and noncanonical
+WBR names. Each raw text run between WBR elements must have paired UTF-16
+surrogates. Adjacent Text nodes can split a pair within one run. A bare WBR
+between its halves is a counterexample: direct cleanup joins the emoji,
+but serialized complete Lute export damages the separated surrogates.
+The same refusal applies to an attributed WBR between the halves and to
+isolated halves.
+Generated model checks cover first and last positions, moves, row and
+column changes, Unicode selections, these refusals, and fresh recovery.
+Each accepted read checks complete source and snapshot output, retained
+states, patches, and inverses. These are finite checks, not a proof of
+arbitrary live DOM, input methods, history schedules, or the whole editor.
+
 ### Attribute and DOM input boundaries
 
 Class validation uses JavaScript `split(/\s+/).filter(Boolean)`. Its whitespace

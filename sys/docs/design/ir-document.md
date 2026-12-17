@@ -7,8 +7,8 @@ keeps the complete export path. This integration makes no latency claim.
 
 ## Accepted content
 
-The model accepts paragraphs and ATX headings with the existing checked
-inline grammar in `vditor-export.ts`. It rejects other blocks, unknown
+The model accepts paragraphs, ATX headings, and plain rectangular tables
+with the existing checked grammar in `vditor-export.ts`. It rejects other blocks, unknown
 attributes, and root Text nodes. Empty `style` attributes also cause
 rejection. The model checks the live block before it cleans a clone.
 
@@ -21,6 +21,20 @@ and adds the final LF.
 For example, an empty paragraph before `A` contributes `\n\nA\n\n`.
 Moving it after `A` gives `A\n\n\n`. Both export as `A\n`. Tests check
 these raw values as well as the complete output.
+
+A table uses the same complete-table reader as public export. A changed
+cell can change padding in every row, so the unit covers the whole table.
+Its source starts with two LFs at the first position, or one LF otherwise.
+The formatted rows end with LF. A following root node adds one more LF.
+Each changed read updates these position rules for all retained units,
+including clean tables that become first or last after a move.
+
+Direct table reads reject namespaced attributes and noncanonical WBR
+elements. WBR must be an empty HTML `wbr`. Each raw text run between WBR
+elements must have paired UTF-16 surrogates. Adjacent Text nodes can split
+a valid pair. A WBR between those halves forces complete export instead.
+Without this boundary, direct cleanup can join the pair while serialized
+complete export treats the separated halves as damaged input.
 
 ## Updates and selection
 

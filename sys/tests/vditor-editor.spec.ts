@@ -2973,10 +2973,13 @@ test('document units preserve raw boundaries and patches through generated block
     read('reverse separate growth and shrink', { rawSource: 'A\n\nMiddle\n\nLast\n\n', sourceRanges: 2, displayRanges: 2, rootChildReads: 0 });
     fixture.destroy();
     const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    const table = '<table data-block="0" data-type="table"><thead><tr><th>中😀</th><th></th></tr></thead><tbody><tr><td>é</td><td>Value</td></tr></tbody></table>';
     const documents = [
       '<p>A😀</p><h2 data-marker="#"><span data-type="heading-marker">## </span>Title</h2><p>中é</p>',
       '<p>Same</p><p>Same</p><p>Same</p>',
       '<p></p><p>A</p><p></p>',
+      '<p></p>' + table + '<p>Tail</p>',
+      table + '<p>A😀</p>' + table,
     ];
     for (const html of documents) for (const order of permutations) for (const delivered of [false, true]) {
       root.innerHTML = html;
@@ -3008,16 +3011,127 @@ test('document units preserve raw boundaries and patches through generated block
       root.children[1].replaceWith(root.children[1].cloneNode(true));
       if (delivered) await Promise.resolve();
       read('identical node replacement', { rootChildReads: 0, sourceChanged: false, displayChanged: false });
-      root.children[1].classList.add('vditor-ir__node--expand');
+      const displayBlock = root.querySelector('p, h2')!;
+      displayBlock.classList.add('vditor-ir__node--expand');
       if (delivered) await Promise.resolve();
       read('display-only schedule', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
-      root.children[1].removeAttribute('class');
+      displayBlock.removeAttribute('class');
       read('display-only reversal', { rootChildReads: 0, sourceChanged: false, displayChanged: true });
       fixture.destroy();
     }
     return checks;
   });
-  expect(checks).toBe(698);
+  expect(checks).toBe(1154);
+});
+
+test('document table units preserve cell widths structure selections and refusal recovery', async ({ page }) => {
+  const editor = await openEditor(page, 'Host\n');
+  const checks = await editor.evaluate(async root => {
+    const fixture = window.irDocumentFixture;
+    const selection = getSelection()!;
+    let checks = 0;
+    for (const value of ['', 'Alpha', '中文', '😀', 'e\u0301', 'a\u200bb', 'left\u00a0right']) {
+      for (const context of ['alone', 'before', 'after', 'both']) {
+        root.innerHTML = (context === 'before' || context === 'both' ? '<p>Before</p>' : '')
+          + '<table data-block="0" data-type="table"><thead><tr><th>Key</th><th></th></tr></thead><tbody><tr><td></td><td>Value</td></tr></tbody></table>'
+          + (context === 'after' || context === 'both' ? '<p>After</p>' : '');
+        const table = root.querySelector('table')!;
+        const head = table.querySelector('th')!;
+        const cell = table.querySelector('td')!;
+        cell.textContent = value;
+        fixture.start();
+        const read = (label: string, accepted = true) => {
+          const actual = fixture.read();
+          if (actual.accepted !== accepted || actual.rootClones || actual.rootHTMLReads) {
+            throw new Error(`${context} ${JSON.stringify(value)} ${label}: ${JSON.stringify(actual)}`);
+          }
+          checks++;
+          return actual;
+        };
+        selection.setBaseAndExtent(cell, 0, head.firstChild!, 1);
+        read('initial');
+        const text = document.createTextNode('A😀é中');
+        cell.append(text);
+        const split = text.splitText(2);
+        selection.setBaseAndExtent(split, split.length, text, 1);
+        read('split Unicode and wider column');
+        selection.setBaseAndExtent(text, 1, split, split.length);
+        read('forward selection');
+        selection.setBaseAndExtent(table.tBodies[0], 1, table, 1);
+        const selected = read('clean body selection');
+        if (!selected.sourceIsBefore || !selected.displayIsBefore) throw new Error('Selection replaced document text');
+        const empty = document.createTextNode('');
+        const marker = document.createElement('wbr');
+        cell.insertBefore(empty, text);
+        cell.insertBefore(marker, text);
+        selection.setBaseAndExtent(empty, 0, split, 1);
+        read('empty text and bare caret');
+        marker.setAttribute('data-v-caret', '');
+        read('attributed caret');
+        marker.remove();
+        empty.remove();
+        text.remove();
+        split.remove();
+        selection.setBaseAndExtent(table, 0, table.tBodies[0].rows[0], 1);
+        read('restore cell and element selection');
+        const row = table.tBodies[0].rows[0].cloneNode(true) as HTMLTableRowElement;
+        row.cells[0].textContent = 'Longest new row';
+        table.tBodies[0].append(row);
+        await Promise.resolve();
+        read('append body row');
+        row.remove();
+        read('remove body row');
+        const column = Array.from(table.rows, row => row.lastElementChild!);
+        column.forEach(cell => cell.remove());
+        read('remove column');
+        Array.from(table.rows).forEach((row, index) => row.append(column[index]));
+        read('restore column');
+        const cases = [
+          () => { const node = document.createElement('strong'); node.textContent = 'Rich'; cell.append(node); return () => node.remove(); },
+          () => { table.setAttribute('align', 'center'); return () => table.removeAttribute('align'); },
+          ...['wbr', 'WBR'].flatMap(name => [false, true].map(attributed => () => {
+            const node = document.createElementNS('http://www.w3.org/1999/xhtml', name);
+            node.append(document.createTextNode('X'));
+            if (attributed) node.setAttribute('data-v-caret', '');
+            cell.append(node);
+            return () => node.remove();
+          })),
+          () => {
+            table.setAttributeNS('urn:coral-fixture', 'data-type', 'table');
+            return () => table.removeAttributeNS('urn:coral-fixture', 'data-type');
+          },
+          () => {
+            const node = document.createElement('wbr');
+            node.setAttributeNS('urn:coral-fixture', 'data-v-caret', '');
+            cell.append(node);
+            return () => node.remove();
+          },
+          ...[false, true].map(attributed => () => {
+            const marker = document.createElement('wbr');
+            if (attributed) marker.setAttribute('data-v-caret', '');
+            const before = document.createTextNode('\uD83D');
+            const after = document.createTextNode('\uDE00');
+            cell.append(before, marker, after);
+            return () => { before.remove(); marker.remove(); after.remove(); };
+          }),
+          ...['\uD83D', '\uDE00'].map(value => () => {
+            const node = document.createTextNode(value);
+            cell.append(node);
+            return () => node.remove();
+          }),
+        ];
+        for (const [index, change] of cases.entries()) {
+          const restore = change();
+          read('refused boundary ' + index, false);
+          restore();
+          if (read('recovered boundary ' + index).hadBefore) throw new Error('Refusal retained an accepted base');
+        }
+        fixture.destroy();
+      }
+    }
+    return checks;
+  });
+  expect(checks).toBe(980);
 });
 
 test('document units preserve Unicode partitions at every paragraph position', async ({ page }) => {
@@ -3074,26 +3188,29 @@ test('document units preserve Unicode partitions at every paragraph position', a
   expect(checks).toBeGreaterThan(1_000);
 });
 
-test('document units follow real edits and native history at first middle and last paragraphs', async ({ page }) => {
-  const source = 'First **bold** text\n\n## Heading\n\nMiddle *marked* text\n\nLast 中文😀 text\n';
+test('document units follow real edits and native history in paragraphs and plain table cells', async ({ page }) => {
+  const source = 'First **bold** text\n\n## Heading\n\n| Name | Value |\n| --- | --- |\n| 中文 | cell |\n\nMiddle *marked* text\n\nLast 中文😀 text\n';
   const editor = await openEditor(page, source);
+  const canonical = await page.evaluate(source => window.nativeIRFixture([{ source }])[0].expected, source);
+  await page.evaluate(source => window.vditorEditorFixture.setMarkdown(source), canonical);
   await page.evaluate(() => { window.irDocumentFixture.start(); window.irDocumentFixture.read(); });
-  for (const position of [0, 1, 2]) {
-    await editor.locator('p').nth(position).click();
+  for (const target of [editor.locator('p').first(), editor.locator('td').first(), editor.locator('p').nth(1),
+    editor.locator('td').last(), editor.locator('p').last()]) {
+    await target.click();
     await page.keyboard.press('End');
     expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
     await page.keyboard.type('x');
     expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
     await page.keyboard.press('Backspace');
     expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true, sourceChanged: true, rootClones: 0, rootHTMLReads: 0, rootChildReads: 0 });
-    expect(await value(page)).toBe(source);
+    expect(await value(page)).toBe(canonical);
   }
   await page.keyboard.type('q');
   await page.evaluate(() => window.irDocumentFixture.read());
   const edited = await value(page);
   await page.evaluate(() => window.vditorEditorFixture.undo());
   expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
-  expect(await value(page)).toBe(source);
+  expect(await value(page)).toBe(canonical);
   await page.evaluate(() => window.vditorEditorFixture.redo());
   expect(await page.evaluate(() => window.irDocumentFixture.read())).toMatchObject({ accepted: true });
   expect(await value(page)).toBe(edited);
@@ -3311,6 +3428,7 @@ test('input capture matches complete Lute through accepted block and Unicode edi
     const selection = getSelection()!;
     const documents = [
       '<p>First</p><h2 data-marker="#"><span data-type="heading-marker">## </span>Heading</h2><p>Middle</p><p>Last</p>',
+      '<p>First</p><table><thead><tr><th>Key</th><th>Header</th></tr></thead><tbody><tr><td>中文😀</td><td></td></tr></tbody></table><p>Last</p>',
       '<p></p><p> leading </p><p> trailing </p><p></p>',
       window.nativeIRFixture([{ source: '** bold ** and *marked* and `code` and [link](note.md)\n\n尾部😀\n' }])[0].html,
       '<p>\u00a0A\u00a0</p><p>\u200b Edge \u200b</p><p>中😀é</p>',
@@ -3401,7 +3519,7 @@ test('input capture keeps unsupported documents complete and reenters after gett
     const examples = [
       '> Quoted\n\nTail\n',
       '- First\n- Second\n',
-      '| Header |\n| --- |\n| Cell |\n',
+      '| Header |\n| --- |\n| **Cell** |\n',
       'Text [ref][a] and [again][A].\n\nTail\n\n[a]: note.md\n[A]: other.md\n',
       'Text[^a].\n\nTail\n\n[^a]: Footnote\n',
       '[[Other|Label]]\n\nTail\n',

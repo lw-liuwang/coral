@@ -1,5 +1,5 @@
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
-import { finalizeIRMarkdown, projectIRTextBlock } from './vditor-export.js';
+import { finalizeIRMarkdown, projectIRTable, projectIRTextBlock } from './vditor-export.js';
 
 interface Point {
   path: number[];
@@ -38,7 +38,8 @@ function pathTo(root: Node, node: Node) {
   return path;
 }
 
-function sourceUnit(body: string, first: boolean) {
+function sourceUnit(node: Node, body: string, first: boolean, last: boolean) {
+  if (node.nodeName === 'TABLE') return (first ? '\n\n' : '\n') + body + (last ? '' : '\n');
   const endsWithNewline = body ? body.endsWith('\n') : !first;
   return body + (endsWithNewline ? '\n' : '\n\n');
 }
@@ -166,17 +167,19 @@ export class IRDocument {
       const oldIndex = accepted?.indices.get(node);
       let unit = oldIndex === undefined ? undefined : accepted!.units[oldIndex];
       if (!unit || dirty.has(node)) {
-        const body = node instanceof Element ? projectIRTextBlock(node) : undefined;
+        const body = node instanceof Element
+          ? node.tagName === 'TABLE' ? projectIRTable(node) : projectIRTextBlock(node)
+          : undefined;
         if (body === undefined) {
           this.accepted = undefined;
           return undefined;
         }
         const display = capture(node).clone.outerHTML;
         if (!unit || unit.body !== body || unit.display !== display) {
-          unit = { node, body, source: sourceUnit(body, index === 0), display };
+          unit = { node, body, source: sourceUnit(node, body, index === 0, index === nodes.length - 1), display };
         }
       }
-      const source = sourceUnit(unit.body, index === 0);
+      const source = sourceUnit(node, unit.body, index === 0, index === nodes.length - 1);
       units.push(unit.source === source ? unit : { ...unit, source });
       indices.set(node, index);
     }

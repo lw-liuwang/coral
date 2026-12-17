@@ -92,9 +92,10 @@ function tableChildren(element: Element, tag: string): Element[] | undefined {
   return children;
 }
 
-function readIRTable(table: Element): string | undefined {
-  if (table.namespaceURI !== 'http://www.w3.org/1999/xhtml') return undefined;
-  for (const { name, value } of Array.from(table.attributes)) {
+export function projectIRTable(table: Element): string | undefined {
+  if (table.tagName !== 'TABLE' || table.namespaceURI !== 'http://www.w3.org/1999/xhtml') return undefined;
+  for (const { name, value, namespaceURI } of Array.from(table.attributes)) {
+    if (namespaceURI !== null) return undefined;
     if (name === 'data-block' && value === '0' || name === 'data-type' && value === 'table') continue;
     return undefined;
   }
@@ -114,9 +115,19 @@ function readIRTable(table: Element): string | undefined {
     if (!cells?.length || rowIndex > 0 && cells.length !== widths.length) return undefined;
     const values: { text: string; width: number }[] = [];
     for (const [column, cell] of cells.entries()) {
+      let run = '';
       for (let child = cell.firstChild; child; child = child.nextSibling) {
-        if (child.nodeType !== Node.TEXT_NODE && !(child instanceof Element && child.namespaceURI === 'http://www.w3.org/1999/xhtml' && child.tagName === 'WBR')) return undefined;
+        if (child.nodeType === Node.TEXT_NODE) {
+          run += child.textContent;
+          continue;
+        }
+        if (!(child instanceof Element && child.namespaceURI === 'http://www.w3.org/1999/xhtml'
+          && child.localName === 'wbr' && !child.childNodes.length
+          && Array.from(child.attributes).every(attribute => attribute.namespaceURI === null))) return undefined;
+        if (/[\uD800-\uDFFF]/u.test(run)) return undefined;
+        run = '';
       }
+      if (/[\uD800-\uDFFF]/u.test(run)) return undefined;
       const text = readIRChildren(cell);
       if (text === undefined || /[\x00-\x1f\x7f\u2038\[\]\\|]/u.test(text) || text !== trimCharacters(text, ' ')) return undefined;
       let width = 0;
@@ -163,7 +174,7 @@ export function projectIRMarkdown(root: DocumentFragment): string | undefined {
   const blocks: string[] = [];
   for (let node = root.firstChild; node; node = node.nextSibling) {
     if (node instanceof Element && node.tagName === 'TABLE') {
-      const table = readIRTable(node);
+      const table = projectIRTable(node);
       if (table === undefined) return undefined;
       blocks.push('', blocks.length ? '\n' : '\n\n', table, node.nextSibling ? '\n' : '');
       continue;

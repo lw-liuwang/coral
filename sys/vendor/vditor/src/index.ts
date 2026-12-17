@@ -305,7 +305,7 @@ class Vditor extends VditorMethod {
             return;
         }
         this.vditor.options.input = undefined;
-        this.vditor.options.dispatchIRInput = undefined;
+        this.vditor.options.dispatchIRTransaction = undefined;
         this.vditor.options.after = undefined;
         clearTimeout(this.vditor.ir.processTimeoutId);
         clearTimeout(this.vditor.ir.hlToolbarTimeoutId);

@@ -84,7 +84,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     toolbarConfig: { hide: true }, icon: '',
     preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
     input: () => emit(),
-    dispatchIRInput: options.onTransaction && options.history ? () => emit() : undefined,
+    dispatchIRTransaction: options.onTransaction && options.history ? () => emit() : undefined,
   });
   try { await engine.ready; }
   catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
@@ -112,7 +112,6 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   let irDocument: IRDocument | undefined;
   let sourceMemo: {
     rawSource: IRDocumentUpdate['state']['rawSource'];
-    normalizedBody: string;
     markdown: string;
     sourceVersion: object;
   } | undefined;
@@ -157,33 +156,29 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   function captureDocumentInput() {
     const update = readDocument();
     if (update && sourceMemo?.rawSource !== update.state.rawSource) {
-      const normalizedBody = irDocumentMarkdown(update.state);
-      sourceMemo = { rawSource: update.state.rawSource, normalizedBody, markdown: importedMarkdown(normalizedBody), sourceVersion: {} };
+      sourceMemo = { rawSource: update.state.rawSource, markdown: importedMarkdown(irDocumentMarkdown(update.state)), sourceVersion: {} };
     }
-    const normalizedBody = sourceMemo?.normalizedBody ?? engine.getValue();
     const capture: LiveInputCapture = {
-      markdown: sourceMemo?.markdown ?? importedMarkdown(normalizedBody),
+      markdown: sourceMemo?.markdown ?? getMarkdown(),
       sourceVersion: sourceMemo?.sourceVersion,
       ...captureDocumentDisplay(update),
     };
-    return { normalizedBody, capture };
+    return capture;
   }
 
   function captureInput(): LiveInputCapture {
-    return captureDocumentInput().capture;
+    return captureDocumentInput();
   }
 
   function emit(userEvent = 'input') {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
-    const capturedInput = options.onTransaction ? captureDocumentInput() : undefined;
-    const capture = capturedInput?.capture;
+    const capture = options.onTransaction ? captureDocumentInput() : undefined;
     const markdown = capture ? capture.markdown : getMarkdown();
     const changed = markdown !== previous;
     previous = markdown;
     if (capture) options.onTransaction?.(capture, userEvent);
     if (changed) options.onChange?.(markdown, userEvent);
-    return capturedInput?.normalizedBody;
   }
 
   const input = (event: Event) => {

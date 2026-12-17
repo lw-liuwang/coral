@@ -52,16 +52,17 @@ export const processAfterRender = (vditor: IVditor, options = {
         if (vditor.ir.composingLock) {
             return;
         }
-        const text = options.enableInput ? dispatchIRInput(vditor) : getMarkdown(vditor);
+        let text = options.enableInput ? dispatchIRInput(vditor) : getMarkdown(vditor);
+        const readMarkdown = () => text ??= getMarkdown(vditor);
 
         if (vditor.options.counter.enable) {
-            vditor.counter.render(vditor, text);
+            vditor.counter.render(vditor, readMarkdown());
         }
 
         if (vditor.options.cache.enable && accessLocalStorage()) {
-            localStorage.setItem(vditor.options.cache.id, text);
+            localStorage.setItem(vditor.options.cache.id, readMarkdown());
             if (vditor.options.cache.after) {
-                vditor.options.cache.after(text);
+                vditor.options.cache.after(readMarkdown());
             }
         }
 

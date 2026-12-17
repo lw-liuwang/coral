@@ -1,23 +1,23 @@
-const getIRMarkdown = (vditor: IVditor, dispatch?: () => string | undefined) => {
+const clearEmptyStyles = (vditor: IVditor) => {
     vditor.ir.element.querySelectorAll('[style=""]').forEach((element) => element.removeAttribute("style"));
-    return dispatch?.() ?? vditor.lute.VditorIRDOM2Md(vditor.ir.element.innerHTML);
 };
 
 export const getMarkdown = (vditor: IVditor) => {
-    return getIRMarkdown(vditor);
+    clearEmptyStyles(vditor);
+    return vditor.lute.VditorIRDOM2Md(vditor.ir.element.innerHTML);
 };
 
 export const dispatchIRInput = (vditor: IVditor) => {
-    let supplied: string | undefined;
-    const text = vditor.options.dispatchIRInput &&
+    const transaction = vditor.options.dispatchIRTransaction;
+    if (transaction &&
         vditor.options.nativeHistory === false && !vditor.options.counter.enable &&
-        !vditor.options.cache.enable && !vditor.devtools
-        ? getIRMarkdown(vditor, () => {
-            supplied = vditor.options.dispatchIRInput?.();
-            return supplied;
-        })
-        : getMarkdown(vditor);
-    if (supplied === undefined && typeof vditor.options.input === "function") {
+        !vditor.options.cache.enable && !vditor.devtools) {
+        clearEmptyStyles(vditor);
+        transaction();
+        return;
+    }
+    const text = getMarkdown(vditor);
+    if (typeof vditor.options.input === "function") {
         vditor.options.input(text);
     }
     return text;

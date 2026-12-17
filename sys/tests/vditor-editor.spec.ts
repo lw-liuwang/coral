@@ -121,10 +121,11 @@ interface DispatchWork {
 }
 
 interface DispatchProbe extends DispatchWork {
-  calls: (DispatchWork & { body?: string })[];
+  calls: DispatchWork[];
 }
 
 interface ProbeEngine {
+  enableCache(): void;
   vditor: {
     currentMode: string;
     lute: {
@@ -133,11 +134,11 @@ interface ProbeEngine {
     };
     hint: { render(vditor: unknown): void };
     options: {
-      dispatchIRInput?: () => string | undefined;
+      dispatchIRTransaction?: () => void;
       input?: (body: string) => void;
       nativeHistory: boolean;
       counter: { enable: boolean };
-      cache: { enable: boolean };
+      cache: { enable: boolean; id?: string; after?: (markdown: string) => void };
       preview: { markdown: { imageCaption: boolean } };
     };
     devtools?: object;
@@ -162,7 +163,14 @@ declare global {
     vditorEditorFixture: MountedEditor;
     mountVditorFixture(markdown: string, renderContext?: boolean | { language: () => string | undefined }, inputTransactions?: boolean, sharedHistory?: boolean): Promise<void>;
     vditorProbeEngine: ProbeEngine;
-    dispatchVendorInput(): string;
+    dispatchVendorInput(): string | undefined;
+    scheduleVendorInput(): void;
+    transactionCacheFixture: { snapshot(): { calls: number; values: string[]; cached: string | null }; restore(): void };
+    transactionOnlyFixture: {
+      snapshot(): { calls: { text: string | null; offset: number; focused: boolean }[]; exports: number; rootReads: number; ordinary: number };
+      markdown(): string;
+      destroy(): void;
+    };
     vendorDispatchProbe: { start(): void; snapshot(): DispatchProbe; stop(): DispatchProbe };
     vditorSharedHistoryCalls: { undo: number; redo: number };
     vditorTransactionAction?: () => void;
@@ -216,6 +224,7 @@ test.beforeAll(async () => {
         import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
         import { IRDocument, irDocumentMarkdown } from './src/vditor-document.ts';
         import { dispatchIRInput } from './vendor/vditor/src/ts/markdown/getMarkdown.ts';
+        import { processAfterRender } from './vendor/vditor/src/ts/ir/process.ts';
         import { EditorState, Text, Transaction } from '@codemirror/state';
         import { liveSnapshot, liveSnapshotDisplay, liveSnapshotHistory, setLiveDisplay } from './src/editor-history.ts';
         let irDocument;
@@ -530,7 +539,7 @@ test.beforeAll(async () => {
             const options = engine.vditor.options;
             const read = IRDocument.prototype.read;
             const input = options.input;
-            const hook = options.dispatchIRInput;
+            const hook = options.dispatchIRTransaction;
             const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md;
             const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
             const work = { reads: 0, ordinary: 0, rootReads: 0, exports: 0 };
@@ -545,21 +554,20 @@ test.beforeAll(async () => {
             const wrappedInput = input && (body => { work.ordinary++; return input(body); });
             const wrappedHook = hook && (() => {
               const before = snapshot();
-              const body = hook();
+              hook();
               const after = snapshot();
-              calls.push({ body, ...Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]])) });
-              return body;
+              calls.push({ ...Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]])) });
             });
             const wrappedExport = html => { work.exports++; return exportMarkdown.call(engine.vditor.lute, html); };
             options.input = wrappedInput;
-            options.dispatchIRInput = wrappedHook;
+            options.dispatchIRTransaction = wrappedHook;
             engine.vditor.lute.VditorIRDOM2Md = wrappedExport;
             window.vendorDispatchProbe.snapshot = () => ({ ...snapshot(), calls: calls.map(call => ({ ...call })) });
             stopDispatchProbe = () => {
               IRDocument.prototype.read = read;
               Object.defineProperty(Element.prototype, 'innerHTML', innerHTML);
               if (options.input === wrappedInput) options.input = input;
-              if (options.dispatchIRInput === wrappedHook) options.dispatchIRInput = hook;
+              if (options.dispatchIRTransaction === wrappedHook) options.dispatchIRTransaction = hook;
               if (engine.vditor.lute.VditorIRDOM2Md === wrappedExport) engine.vditor.lute.VditorIRDOM2Md = exportMarkdown;
               stopDispatchProbe = undefined;
             };
@@ -572,6 +580,8 @@ test.beforeAll(async () => {
           }
         };
         window.dispatchVendorInput = () => dispatchIRInput(window.vditorProbeEngine.vditor);
+        window.scheduleVendorInput = () => processAfterRender(window.vditorProbeEngine.vditor,
+          { enableInput: true, enableAddUndoStack: false, enableHint: false });
         window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false, sharedHistory = false) => {
           stopDispatchProbe?.();
           window.vditorEditorFixture?.destroy();
@@ -738,7 +748,7 @@ test.beforeAll(async () => {
           } finally { engine.destroy(); host.remove(); }
         };`,
     },
-    bundle: true, format: 'esm', write: false,
+    bundle: true, format: 'esm', write: false, define: { VDITOR_VERSION: JSON.stringify('4.0.1-coral') },
   });
   const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="editor-style-nonce" content="vditor-test"><title>Coral Vditor editor</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/vditor/index.css"></head><body><main><h1>Coral</h1><div id="fixture-editor"></div></main><script type="module" src="/fixture.js"></script></body></html>';
   server = createServer(async (request, response) => {
@@ -4163,7 +4173,72 @@ test('local paragraph input keeps expansion cleanup preview ToC captions and hin
   expect(result.previews.every(value => value === '1')).toBe(true);
 });
 
-test('vendor dispatch distinguishes handled empty input, decline, failure and legacy consumer gates', async ({ page }) => {
+for (const blocks of [1, 1600]) {
+  test(`document transaction hook edits ${blocks} marked blocks without Markdown export`, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    const markdown = Array.from({ length: blocks }, (_, index) => `Block ${index} **bold** tail`).join('\n\n') + '\n';
+    await openEditor(page, markdown);
+    await page.evaluate(async markdown => {
+      window.vditorEditorFixture.destroy();
+      const url = '/static/vditor/index.js';
+      const { default: Vditor } = await import(url);
+      const calls: { text: string | null; offset: number; focused: boolean }[] = [];
+      let exports = 0;
+      let rootReads = 0;
+      let ordinary = 0;
+      const engine = new Vditor(document.querySelector('#fixture-editor'), {
+        cdn: '/static/vditor', mode: 'ir', value: markdown, nativeHistory: false,
+        cache: { enable: false }, counter: { enable: false }, toolbar: [], icon: '',
+        preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false } },
+        input: () => { ordinary++; },
+        dispatchIRTransaction: () => {
+          const selection = getSelection()!;
+          const prefix = document.createRange();
+          prefix.selectNodeContents(engine.vditor.ir.element);
+          prefix.setEnd(selection.anchorNode!, selection.anchorOffset);
+          const text = prefix.toString();
+          calls.push({ text, offset: text.length, focused: document.activeElement === engine.vditor.ir.element });
+        },
+      });
+      await engine.ready;
+      const root = engine.vditor.ir.element;
+      const convert = engine.vditor.lute.VditorIRDOM2Md.bind(engine.vditor.lute);
+      const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!;
+      engine.vditor.lute.VditorIRDOM2Md = (html: string) => { exports++; return convert(html); };
+      window.transactionOnlyFixture = {
+        snapshot: () => ({ calls: calls.map(call => ({ ...call })), exports, rootReads, ordinary }),
+        markdown: () => engine.getValue(),
+        destroy: () => { engine.destroy(); },
+      };
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      calls.length = 0;
+      exports = 0;
+      ordinary = 0;
+      Object.defineProperty(root, 'innerHTML', { configurable: true, get() {
+        rootReads++;
+        return innerHTML.get!.call(this);
+      }, set(value) { innerHTML.set!.call(this, value); } });
+      root.focus();
+      const target = root.querySelector('p')!.firstChild!;
+      getSelection()!.setBaseAndExtent(target, 3, target, 3);
+    }, markdown);
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.keyboard.insertText('x');
+    await page.clock.runFor(1000);
+    const typed = await page.evaluate(() => window.transactionOnlyFixture.snapshot());
+    expect(typed.calls.length).toBeGreaterThan(0);
+    for (const call of typed.calls) expect(call).toEqual({ text: 'Blox', offset: 4, focused: true });
+    expect(typed).toMatchObject({ exports: 0, rootReads: 0, ordinary: 0 });
+    const exported = await page.evaluate(() => ({ markdown: window.transactionOnlyFixture.markdown(),
+      work: window.transactionOnlyFixture.snapshot() }));
+    expect(exported.markdown).toBe(markdown.replace('Block 0 ', 'Bloxck 0 '));
+    expect(exported.work).toMatchObject({ exports: 1, rootReads: 1, ordinary: 0 });
+    expect(exported.work.calls).toEqual(typed.calls);
+    await page.evaluate(() => window.transactionOnlyFixture.destroy());
+  });
+}
+
+test('vendor transaction dispatch needs no Markdown result and checks all consumer gate combinations', async ({ page }) => {
   await enableDispatchProbe(page);
   await openEditor(page, 'A\n');
   const checks = await page.evaluate(async () => {
@@ -4171,11 +4246,10 @@ test('vendor dispatch distinguishes handled empty input, decline, failure and le
     const engine = window.vditorProbeEngine.vditor;
     const options = engine.options;
     const root = window.vditorEditorFixture.element;
-    const saved = { hook: options.dispatchIRInput, input: options.input, nativeHistory: options.nativeHistory,
+    const saved = { hook: options.dispatchIRTransaction, input: options.input, nativeHistory: options.nativeHistory,
       counter: options.counter.enable, cache: options.cache.enable, devtools: engine.devtools };
     const ordinary: string[] = [];
     let hookCalls = 0;
-    let declineCleanups = 0;
     let cleanAtHook = false;
     const run = () => {
       window.vendorDispatchProbe.start();
@@ -4190,40 +4264,27 @@ test('vendor dispatch distinguishes handled empty input, decline, failure and le
       const paragraph = root.querySelector('p')!;
       paragraph.style.setProperty('--dispatch-probe', '1');
       paragraph.style.removeProperty('--dispatch-probe');
-      options.dispatchIRInput = () => { hookCalls++; cleanAtHook = !root.querySelector('[style=""]'); return ''; };
+      options.dispatchIRTransaction = () => { hookCalls++; cleanAtHook = !root.querySelector('[style=""]'); };
+      const handled = run();
+      window.vditorEditorFixture.setMarkdown('');
       const empty = run();
-      paragraph.style.setProperty('--decline-probe', '1');
-      paragraph.style.removeProperty('--decline-probe');
-      options.dispatchIRInput = () => { hookCalls++; return undefined; };
-      const querySelectorAll = root.querySelectorAll;
-      root.querySelectorAll = ((selector: string) => {
-        if (selector === '[style=""]') declineCleanups++;
-        return querySelectorAll.call(root, selector);
-      }) as typeof root.querySelectorAll;
-      let declined: ReturnType<typeof run>;
-      try { declined = run(); }
-      finally { root.querySelectorAll = querySelectorAll; }
-      const styleAfterDecline = paragraph.getAttribute('style');
-      const declinedExpected = window.nativeIRFixture([{ html: root.innerHTML }])[0].expected;
-      options.dispatchIRInput = undefined;
+      window.vditorEditorFixture.setMarkdown('A\n');
+      options.dispatchIRTransaction = undefined;
       const absent = run();
-      options.dispatchIRInput = () => { hookCalls++; throw new Error('dispatch failure'); };
+      options.dispatchIRTransaction = () => { hookCalls++; throw new Error('dispatch failure'); };
       const failed = run();
-      options.dispatchIRInput = () => { hookCalls++; return 'WRONG'; };
+      options.dispatchIRTransaction = () => { hookCalls++; };
       const gates = [];
-      for (const gate of ['nativeHistory', 'counter', 'cache', 'devtools'] as const) {
-        if (gate === 'nativeHistory') options.nativeHistory = true;
-        else if (gate === 'devtools') engine.devtools = {};
-        else options[gate].enable = true;
-        gates.push({ gate, ...run() });
-        options.nativeHistory = false;
-        options.counter.enable = false;
-        options.cache.enable = false;
-        engine.devtools = undefined;
+      for (let mask = 1; mask < 16; mask++) {
+        options.nativeHistory = Boolean(mask & 1);
+        options.counter.enable = Boolean(mask & 2);
+        options.cache.enable = Boolean(mask & 4);
+        engine.devtools = mask & 8 ? {} : undefined;
+        gates.push({ mask, ...run() });
       }
-      return { empty, declined, declinedExpected, declineCleanups, styleAfterDecline, absent, failed, gates, ordinary, hookCalls, cleanAtHook };
+      return { handled, empty, absent, failed, gates, ordinary, hookCalls, cleanAtHook };
     } finally {
-      options.dispatchIRInput = saved.hook;
+      options.dispatchIRTransaction = saved.hook;
       options.input = saved.input;
       options.nativeHistory = saved.nativeHistory;
       options.counter.enable = saved.counter;
@@ -4231,29 +4292,99 @@ test('vendor dispatch distinguishes handled empty input, decline, failure and le
       engine.devtools = saved.devtools;
     }
   });
-  expect(checks.empty).toMatchObject({ body: '', ordinary: 0, rootReads: 0, exports: 0 });
+  for (const result of [checks.handled, checks.empty]) {
+    expect(result.body).toBeUndefined();
+    expect(result).toMatchObject({ ordinary: 0, rootReads: 0, exports: 0 });
+  }
   expect(checks.cleanAtHook).toBe(true);
-  expect(checks.declineCleanups).toBe(1);
-  expect(checks.styleAfterDecline).toBeNull();
-  expect(checks.declined).toMatchObject({ body: checks.declinedExpected, ordinary: 1, rootReads: 1, exports: 1 });
   for (const result of [checks.absent, ...checks.gates]) {
     expect(result).toMatchObject({ body: 'A\n', ordinary: 1, rootReads: 1, exports: 1 });
   }
   expect(checks.failed).toMatchObject({ error: 'dispatch failure', ordinary: 0, rootReads: 0, exports: 0 });
   expect(checks.hookCalls).toBe(3);
-  expect(checks.ordinary).toEqual([checks.declinedExpected, ...Array(5).fill('A\n')]);
+  expect(checks.ordinary).toEqual(Array(16).fill('A\n'));
+  expect(checks.gates.map(gate => gate.mask)).toEqual(Array.from({ length: 15 }, (_, index) => index + 1));
 });
 
-test('vendor dispatch keeps normalized bodies separate from exact original source and reentrant edits', async ({ page }) => {
+test('delayed transaction exports current Markdown when its callback enables the cache', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await openEditor(page, 'A\n');
+  await page.evaluate(() => window.mountVditorFixture('A\n', false, true, true));
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await page.evaluate(() => {
+    const engine = window.vditorProbeEngine;
+    const options = engine.vditor.options;
+    const hook = options.dispatchIRTransaction;
+    const cache = options.cache;
+    const key = 'coral-transaction-cache-test';
+    let calls = 0;
+    const values: string[] = [];
+    localStorage.removeItem(key);
+    options.cache = { enable: false, id: key, after: value => { values.push(value); } };
+    options.dispatchIRTransaction = () => { calls++; engine.enableCache(); };
+    window.transactionCacheFixture = {
+      snapshot: () => ({ calls, values: [...values], cached: localStorage.getItem(key) }),
+      restore: () => { options.dispatchIRTransaction = hook; options.cache = cache; localStorage.removeItem(key); },
+    };
+    window.vendorDispatchProbe.start();
+    window.scheduleVendorInput();
+  });
+  await page.clock.runFor(1000);
+  const result = await page.evaluate(() => {
+    const result = { ...window.transactionCacheFixture.snapshot(), work: window.vendorDispatchProbe.stop() };
+    window.transactionCacheFixture.restore();
+    return result;
+  });
+  expect(result).toMatchObject({ calls: 1, values: ['A\n'], cached: 'A\n' });
+  expect(result.work).toMatchObject({ ordinary: 0, rootReads: 1, exports: 1 });
+  expect(result.work.calls).toHaveLength(1);
+});
+
+test('vendor transaction keeps its callback when synchronous style cleanup removes the option', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'A\n');
+  const result = await page.evaluate(async () => {
+    await window.mountVditorFixture('A\n', false, true, true);
+    const options = window.vditorProbeEngine.vditor.options;
+    const saved = options.dispatchIRTransaction;
+    let calls = 0;
+    options.dispatchIRTransaction = () => { calls++; };
+    customElements.define('transaction-style-probe', class extends HTMLElement {
+      static observedAttributes = ['style'];
+      attributeChangedCallback(_name: string, _before: string | null, after: string | null) {
+        if (after === null) options.dispatchIRTransaction = undefined;
+      }
+    });
+    const probe = document.createElement('transaction-style-probe');
+    probe.style.setProperty('--transaction-probe', '1');
+    probe.style.removeProperty('--transaction-probe');
+    window.vditorEditorFixture.element.append(probe);
+    window.vendorDispatchProbe.start();
+    try {
+      const body = window.dispatchVendorInput();
+      return { calls, body, hook: typeof options.dispatchIRTransaction, work: window.vendorDispatchProbe.stop() };
+    } finally {
+      probe.remove();
+      options.dispatchIRTransaction = saved;
+    }
+  });
+  expect(result.calls).toBe(1);
+  expect(result.body).toBeUndefined();
+  expect(result.hook).toBe('undefined');
+  expect(result.work).toMatchObject({ ordinary: 0, rootReads: 0, exports: 0 });
+});
+
+test('vendor transactions retain exact original source and reentrant edits without a body result', async ({ page }) => {
   await enableDispatchProbe(page);
   await openEditor(page, 'Host\n');
   const checks = await page.evaluate(async () => {
     const examples = [
-      { original: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nA\r\n', body: 'A\n',
+      { original: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nA\r\n',
         edited: '\uFEFF---\r\ntitle: Note\r\n---\r\n \t\r\nChanged\r\n' },
-      { original: '---\ntitle: Note\n---\n\nA\r\n\r\nB\r\n', body: 'A\n\nB\n',
+      { original: '---\ntitle: Note\n---\n\nA\r\n\r\nB\r\n',
         edited: '---\ntitle: Note\n---\n\nChanged\n' },
-      { original: '', body: '\n', edited: 'Changed' },
+      { original: '', edited: 'Changed' },
     ];
     const results = [];
     for (const example of examples) {
@@ -4282,18 +4413,19 @@ test('vendor dispatch keeps normalized bodies separate from exact original sourc
       afterReentrant: window.vditorEditorFixture.getMarkdown() };
   });
   for (const result of checks.results) {
-    expect(result.unchanged).toBe(result.example.body);
+    expect(result.unchanged).toBeUndefined();
     expect(result.originalSource).toBe(result.example.original);
-    expect(result.edited).toBe('Changed\n');
+    expect(result.edited).toBeUndefined();
     expect(result.editedSource).toBe(result.example.edited);
-    expect(result.restored).toBe(result.example.body);
+    expect(result.restored).toBeUndefined();
     expect(result.restoredSource).toBe(result.example.original);
     expect(result.work.calls).toHaveLength(3);
     for (const call of result.work.calls) {
       expect(call).toMatchObject({ reads: 1, publications: 1, ordinary: 0, rootReads: 0, exports: 0 });
     }
   }
-  expect(checks).toMatchObject({ reentrantBody: 'Captured\n', reentrantSource: 'Captured\n', afterReentrant: 'Replacement\n' });
+  expect(checks.reentrantBody).toBeUndefined();
+  expect(checks).toMatchObject({ reentrantSource: 'Captured\n', afterReentrant: 'Replacement\n' });
 });
 
 test('vendor dispatch cleans empty styles before real rendering and retains complete fallback', async ({ page }) => {
@@ -4320,32 +4452,38 @@ test('vendor dispatch cleans empty styles before real rendering and retains comp
     paragraph.style.removeProperty('--dispatch-probe');
     const emptyStyleBefore = paragraph.getAttribute('style');
     armed = true;
-    const rendered = window.dispatchVendorInput();
+    window.dispatchVendorInput();
     const renderedSource = window.vditorInputTransactions.at(-1)!.markdown;
     const emptyStyleAfter = paragraph.getAttribute('style');
     await window.mountVditorFixture('Plain\n', false, true, true);
     const adapter = window.vditorEditorFixture;
     const plain = adapter.element.querySelector('p')!;
     window.vendorDispatchProbe.start();
-    const first = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const first = window.vditorInputTransactions.at(-1)!.markdown;
     plain.setAttribute('data-unknown', 'probe');
-    const unsupportedAttribute = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const unsupportedAttribute = window.vditorInputTransactions.at(-1)!.markdown;
     const unsupportedHTML = window.vditorInputTransactions.at(-1)!.html;
     plain.removeAttribute('data-unknown');
-    const recovered = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const recovered = window.vditorInputTransactions.at(-1)!.markdown;
     const quote = document.createElement('blockquote');
     quote.innerHTML = '<p>Quoted</p>';
     adapter.element.append(quote);
-    const quoted = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const quoted = window.vditorInputTransactions.at(-1)!.markdown;
     quote.remove();
-    const unquoted = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const unquoted = window.vditorInputTransactions.at(-1)!.markdown;
     (plain.firstChild as Text).appendData('x');
-    const resumed = window.dispatchVendorInput();
+    window.dispatchVendorInput();
+    const resumed = window.vditorInputTransactions.at(-1)!.markdown;
     const work = window.vendorDispatchProbe.stop();
-    return { rendered, renderedSource, renders, dirtyRenders, emptyStyleBefore, emptyStyleAfter,
+    return { renderedSource, renders, dirtyRenders, emptyStyleBefore, emptyStyleAfter,
       first, unsupportedAttribute, unsupportedHTML, recovered, quoted, unquoted, resumed, work };
   });
-  expect(checks).toMatchObject({ rendered: 'Inline $x$.\n\nA\n', renderedSource: 'Inline $x$.\n\nA\n',
+  expect(checks).toMatchObject({ renderedSource: 'Inline $x$.\n\nA\n',
     dirtyRenders: 0, emptyStyleBefore: '', emptyStyleAfter: null, first: 'Plain\n', unsupportedAttribute: 'Plain\n',
     recovered: 'Plain\n', quoted: 'Plain\n\n> Quoted\n', unquoted: 'Plain\n', resumed: 'Plainx\n' });
   expect(checks.renders).toBeGreaterThan(0);
@@ -4398,9 +4536,9 @@ test('input-disabled resets stay lazy and destroying shared input clears the ven
   const editor = await openEditor(page, 'Host\n');
   const nativeOnly = await page.evaluate(async () => {
     await window.mountVditorFixture('Native\n');
-    const native = typeof window.vditorProbeEngine.vditor.options.dispatchIRInput;
+    const native = typeof window.vditorProbeEngine.vditor.options.dispatchIRTransaction;
     await window.mountVditorFixture('No transactions\n', false, false, true);
-    return { native, withoutTransactions: typeof window.vditorProbeEngine.vditor.options.dispatchIRInput };
+    return { native, withoutTransactions: typeof window.vditorProbeEngine.vditor.options.dispatchIRTransaction };
   });
   expect(nativeOnly).toEqual({ native: 'undefined', withoutTransactions: 'undefined' });
   await page.evaluate(() => window.mountVditorFixture('Shared\n', false, true, true));
@@ -4419,7 +4557,7 @@ test('input-disabled resets stay lazy and destroying shared input clears the ven
   const destroyed = await page.evaluate(() => {
     const publications = window.vditorInputTransactions.length;
     window.vditorEditorFixture.destroy();
-    return { publications, hook: typeof window.vditorProbeEngine.vditor.options.dispatchIRInput,
+    return { publications, hook: typeof window.vditorProbeEngine.vditor.options.dispatchIRTransaction,
       remaining: window.vditorPendingTimeouts() };
   });
   await page.clock.runFor(1000);
@@ -4644,7 +4782,7 @@ test('source identity memo keeps a reentrant same-body reset outside the publish
     const repeated = window.inputCaptureFixture.capture();
     return { capturedBody, published, next, repeated };
   });
-  expect(checks.capturedBody).toBe('\n');
+  expect(checks.capturedBody).toBeUndefined();
   expect(checks.published.markdown).toBe('');
   expect(checks.published.sourceVersion).toEqual(expect.any(Number));
   expect(checks.next.markdown).toBe('\uFEFF');

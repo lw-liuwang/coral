@@ -130,7 +130,7 @@ export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?
         }
 
         if (startSpace) {
-            if (vditor.options.dispatchIRInput) {
+            if (vditor.options.dispatchIRTransaction) {
                 dispatchIRInput(vditor);
             } else if (typeof vditor.options.input === "function") {
                 vditor.options.input(getMarkdown(vditor));
@@ -153,7 +153,7 @@ export const input = (vditor: IVditor, range: Range, ignoreSpace = false, event?
                     // FireFox https://github.com/Vanessa219/vditor/issues/239
                     previousNode.classList.remove("vditor-ir__node--expand");
                 }
-                if (vditor.options.dispatchIRInput) {
+                if (vditor.options.dispatchIRTransaction) {
                     dispatchIRInput(vditor);
                 } else if (typeof vditor.options.input === "function") {
                     vditor.options.input(getMarkdown(vditor));

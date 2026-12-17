@@ -41,18 +41,19 @@ Set `nativeHistory: false` when the host owns undo and redo.
 The default is `true`.
 Native history ignores selection changes that leave Markdown unchanged.
 
-The internal `dispatchIRInput()` option can capture and publish IR input.
-It returns the normalized body for that notification.
-A string, including an empty string, replaces the ordinary input callback.
-`undefined` keeps the complete export and ordinary callback.
-The hook must decline before it captures or publishes input.
-The editor clears empty descendant style attributes before the hook runs.
-The hook runs only with native history, counter, cache, and DevTools disabled.
-Input-disabled work and public getters keep the complete export.
+The internal `dispatchIRTransaction()` option publishes IR input without
+returning Markdown. The host owns the notification when the hook is present
+and native history, counter, cache, and DevTools are disabled.
+The editor clears empty descendant style attributes before it calls the hook.
+The selected callback stays bound for that notification if cleanup changes it.
+A hook failure propagates. It does not cause another input notification.
+Other configurations use complete export and the ordinary input callback.
+Input-disabled work and public Markdown getters keep the complete export.
 Coral installs the hook only with a transaction callback and shared history.
-Its body has LF line endings and has no retained BOM or frontmatter prefix.
-The adapter keeps that body separate from the exact imported Markdown.
+The current adapter still exports Markdown for its host consumer.
 Each DOM input and delayed callback still captures its current state.
+If the hook enables the counter or cache, the delayed task exports Markdown
+for that consumer. Counter and cache share the result.
 
 The fork uses local library URLs under `/static/vditor`.
 It has no default toolbar, icon request, browser cache, or media embed.

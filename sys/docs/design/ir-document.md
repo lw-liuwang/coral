@@ -114,23 +114,27 @@ Callers without `onTransaction` keep complete input export and do not start
 a model through input notifications.
 
 With shared history and `onTransaction`, the adapter also installs the
-internal vendor `dispatchIRInput()` hook. It renders, captures, and publishes
-once, then returns the captured normalized body. It does not derive that
-body from the wrapped imported Markdown or read again after a callback.
+internal vendor `dispatchIRTransaction()` hook. It renders, captures, and
+publishes once. The hook returns no value and does not supply Markdown to
+the vendor. The host adapter still creates Markdown for its current
+`onTransaction` consumer. This contract does not make that host path lazy.
 The vendor does not call the ordinary input callback for a handled hook.
 Each later DOM or timer callback remains a separate capture.
 
 The vendor clears empty descendant style attributes before the hook runs,
-as it did before the ordinary callback. A declined hook uses the same
-cleanup pass and complete conversion. The adapter declines before capture
-while uninitialized, destroyed, restoring, or composing. Native history,
-counter, cache, and DevTools configurations keep the ordinary complete
-path. Input-disabled work also keeps that path. Destroy removes the hook.
+as it did before the ordinary callback. The selected callback stays bound
+for that notification if cleanup changes it. A hook failure propagates
+without a fallback notification. The adapter ignores notifications while
+uninitialized, destroyed, restoring, or composing. Native history, counter,
+cache, and DevTools configurations keep the ordinary complete path.
+Input-disabled work also keeps that path. Destroy removes the hook.
+If a transaction callback enables a text consumer, the delayed task exports
+Markdown when that consumer reads it. Counter and cache share that result.
 
 Accepted input captures retain one source result for the same immutable
-raw-source Text object. That result contains the normalized body, imported
-Markdown, and an opaque `sourceVersion`. A hit still reads the model and
-builds the current display effect and selection. It skips only source
+raw-source Text object. That result contains imported Markdown and an opaque
+`sourceVersion`. A hit still reads the model and builds the current display
+effect and selection. It skips only source
 string assembly and import mapping. A changed Text is a miss, even if its
 final Markdown is equal. Refusal, replacement, restore, and destroy clear
 the result. Every new result gets a new version object, including for the
@@ -212,8 +216,8 @@ The model does not map normalized source patch coordinates to imported
 Markdown, frontmatter, BOM, or CRLF. The adapter preserves the original
 mapping rule above the model. Complete canonical strings, Markdown diff,
 and metadata scans can still cost work proportional
-to document size. Handled vendor space and delayed callbacks use the
-capture's body. Unsupported documents still use complete fallback there.
+to document size. Handled vendor space and delayed callbacks publish one
+host capture. Unsupported documents still use complete fallback there.
 Public Markdown reads and other vendor configurations keep complete export.
 Complete HTML capture, conversion,
 and diff remain at replacement and compatibility boundaries.

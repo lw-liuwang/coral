@@ -658,7 +658,7 @@ interface IResize {
 /** @link https://ld246.com/article/1549638745630#options */
 interface IOptions {
     nativeHistory?: boolean;
-    dispatchIRInput?(): string | undefined;
+    dispatchIRTransaction?(): void;
     previewRender?(element: HTMLElement): boolean;
     /** RTL */
     rtl?: boolean;

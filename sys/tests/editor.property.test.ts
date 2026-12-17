@@ -212,22 +212,24 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
           <input name="title" value="Original"><input name="directory" value="notes"><input name="language" value="en"><input name="source_language" value="zh">
           <input name="uri" value="coral://vault/default/note.md"><input name="version" value="v1"><input id="preview-uri" value="coral://vault/default/note.md"><input id="preview-vault" value="default">
           <section class="writing-surface" data-mode="write"><div class="draft-notice" hidden><span data-draft-message></span><button type="button" data-restore-draft>恢复草稿</button><button type="button" data-discard-draft>丢弃草稿</button></div>
-          <div class="writing-toolbar"><button type="button" data-mode="write">源码</button><button type="button" data-mode="live" disabled>即时渲染</button>${['bold', 'italic', 'link', 'code', 'heading', 'list', 'task', 'quote', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
-          <textarea id="editor" name="content"></textarea><div id="markdown-editor"></div><div id="preview"></div><button type="button" data-focus-editor>专注模式</button>
+          <div class="writing-toolbar">${['bold', 'italic', 'link', 'code', 'heading', 'list', 'task', 'quote', 'undo', 'redo'].map(command => `<button type="button" data-editor-command="${command}">${command}</button>`).join('')}</div>
+          <textarea id="editor" name="content"></textarea><div id="markdown-editor"></div><button type="button" data-focus-editor>专注模式</button>
           <div id="save-status"></div><div id="word-count"></div><div id="save-error" hidden></div></section></form></body></html>`);
         await page.locator('textarea').evaluate((field: HTMLTextAreaElement, value) => { field.defaultValue = value; }, original);
         await page.addScriptTag({ content: built.outputFiles[0].text });
+        await page.evaluate(() => (window as unknown as { CoralClients: { mountEditor(): void } }).CoralClients.mountEditor());
+        await page.locator('.cm-content').waitFor({ state: 'visible' });
         const result = await page.evaluate(({ original, length, propertiesEnd, formattingCases, prefixCases, wrappingCommands, group }) => {
           const clients = (window as unknown as { CoralClients: {
-            mountEditor(): void;
             Text: typeof import('@codemirror/state').Text;
             isolateHistory: typeof import('@codemirror/commands').isolateHistory;
             syntaxTree: typeof import('@codemirror/language').syntaxTree;
             EditorView: { findFromDOM(element: Element): import('@codemirror/view').EditorView };
           } }).CoralClients;
-          clients.mountEditor();
           const view = clients.EditorView.findFromDOM(document.querySelector('.cm-content')!);
           const failures: string[] = [];
+          if (document.querySelector('#save-status')!.textContent !== '实时编辑暂不可用，仍可书写和保存') failures.push('fallback status');
+          document.querySelector('[name="title"]')!.dispatchEvent(new Event('input'));
           if (document.querySelector('[name="content"]')) failures.push('mounted content has a second form value');
           if (view.state.selection.main.head !== 0 && view.state.selection.main.head !== propertiesEnd) failures.push('initial cursor inside document properties');
           let expected = original;
@@ -432,7 +434,7 @@ for (const group of editorGroups) test(`generated editor ${group}: counts, conte
             }
           }
           return failures;
-        }, { original, length, propertiesEnd: original.startsWith(longProperties) ? longProperties.length : 0,
+        }, { original, length, propertiesEnd: original.startsWith(longProperties) ? longProperties.length + 1 : 0,
           formattingCases: formattingCases.filter(scenario => scenario.existingMarkup ? group === `wrapping ${scenario.command}` : group === 'wrapping'),
           prefixCases: prefixCases.filter(scenario => scenario.command === group), wrappingCommands, group });
         assert.deepEqual(result, [], `length=${length}`);

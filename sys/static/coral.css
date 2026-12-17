@@ -529,6 +529,7 @@ button[aria-busy="true"]::before { content: ''; position: absolute; inset-block-
 .writing-surface .editor-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-height: 0; height: 62vh; height: 62dvh; min-height: 360px; }
 .source-pane { min-width: 0; min-height: 0; overflow: hidden; }
 #markdown-editor { height: 100%; }
+.source-pane > #editor { min-height: 0; height: 100%; box-sizing: border-box; resize: none; border: 0; border-radius: 0; margin: 0; }
 #live-markdown-editor {
   height: 100%; min-height: 0; border: 0; border-radius: 0; background: var(--card); color: var(--fg);
   --border-color: var(--border); --second-color: var(--muted); --panel-background-color: var(--card);

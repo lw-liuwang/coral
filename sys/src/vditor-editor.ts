@@ -1,7 +1,8 @@
 import { installVditorCompatibility } from './vditor-compat.js';
 import { createVditorRenderer } from './vditor-render.js';
 import { IRStructureCapture } from './vditor-capture.js';
-import type { ImportContext, LiveSnapshot } from './editor-session.js';
+import { mapSourceSelection } from './editor-source-selection.js';
+import type { SourceSelection, ImportContext, LiveSnapshot } from './editor-session.js';
 
 interface VditorState {
   lute: Parameters<typeof installVditorCompatibility>[0];
@@ -69,6 +70,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   let initialized = false;
   let restoring = false;
   let pendingUserEvent = 'input';
+  let selectionForFocus: LiveSnapshot['selection'];
   const renderer = options.renderContext && createVditorRenderer({ ...options.renderContext, frontmatter: () => source.prefix });
   if (host.hidden) renderer?.setActive(false, host);
   const engine = new module.default(host, {
@@ -123,6 +125,23 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   function captureStructure(): LiveSnapshot {
     if (!structureContext || structureContext.original !== original || structureContext.baseline !== baseline) structureContext = { original, baseline };
     return (structureDocument ??= new IRStructureCapture(element)).read(structureContext);
+  }
+
+  function captureSourceSelection(selection?: SourceSelection): LiveSnapshot {
+    if (!selection) return captureStructure();
+    const normalized = splitEditorMarkdown(original.replace(/\r\n?/g, '\n'));
+    const prefix = normalized.prefix.length;
+    const bodySelection = { anchor: Math.max(0, selection.anchor - prefix), head: Math.max(0, selection.head - prefix) };
+    const mapped = mapSourceSelection(engine.vditor.lute, normalized.body, bodySelection).selection;
+    for (const point of [mapped.anchor, mapped.focus]) {
+      const node = point.path.reduce((node, index) => node.childNodes[index], element as Node);
+      const parent = node instanceof Element ? node : node.parentElement;
+      for (let ancestor = parent; ancestor && ancestor !== element; ancestor = ancestor.parentElement) {
+        if (ancestor.classList.contains('vditor-ir__node')) ancestor.classList.add('vditor-ir__node--expand');
+      }
+    }
+    selectionForFocus = mapped;
+    return { ...captureStructure(), selection: mapped };
   }
 
   function exportStructure(snapshot: LiveSnapshot) {
@@ -208,13 +227,15 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   element.addEventListener('compositionend', input);
   element.addEventListener('keydown', keydown, true);
   const closeGroup = () => options.closeGroup?.();
-  element.addEventListener('pointerdown', closeGroup, true);
+  const pointerdown = () => { selectionForFocus = undefined; closeGroup(); };
+  element.addEventListener('pointerdown', pointerdown, true);
   element.addEventListener('blur', closeGroup);
 
   return {
     element,
     getMarkdown,
     captureStructure,
+    captureSourceSelection,
     exportStructure,
     get composing() { return engine.vditor.ir.composingLock; },
     restoreStructure(snapshot: LiveSnapshot, focus = false) {
@@ -224,6 +245,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
         source = splitEditorMarkdown(original);
         baseline = snapshot.context.baseline;
         structureContext = snapshot.context;
+        selectionForFocus = focus ? undefined : snapshot.selection;
         engine.restoreIRSnapshot({ html: snapshot.display.toString(), selection: snapshot.selection }, { focus });
         renderer?.render(element);
         resetDocument();
@@ -255,11 +277,20 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       engine.setValue(source.body, true);
       baseline = engine.getValue();
       renderer?.render(element);
+      selectionForFocus = undefined;
       resetDocument();
     },
     setActive(active: boolean) { renderer?.setActive(active, element); },
     render() { renderer?.render(element); },
-    focus() { engine.focus(); },
+    focus() {
+      const selected = selectionForFocus;
+      if (!selected) { engine.focus(); return; }
+      selectionForFocus = undefined;
+      const point = (path: number[]) => path.reduce((node, index) => node.childNodes[index], element as Node);
+      element.focus();
+      element.ownerDocument.getSelection()!.setBaseAndExtent(point(selected.anchor.path), selected.anchor.offset,
+        point(selected.focus.path), selected.focus.offset);
+    },
     destroy() {
       destroyed = true;
       structureDocument?.destroy();
@@ -269,7 +300,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       for (const name of ['paste', 'cut', 'drop']) element.removeEventListener(name, clipboardInput, true);
       element.removeEventListener('compositionend', input);
       element.removeEventListener('keydown', keydown, true);
-      element.removeEventListener('pointerdown', closeGroup, true);
+      element.removeEventListener('pointerdown', pointerdown, true);
       element.removeEventListener('blur', closeGroup);
       host.classList.remove('coral-vditor');
       renderer?.destroy();

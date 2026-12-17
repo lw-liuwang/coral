@@ -1439,42 +1439,69 @@ editor traces checked those separate boundaries.
 
 ## Editor startup handoff
 
-The following selection rules cover the textarea-to-CodeMirror handoff.
-They do not establish a mapping to the Vditor DOM selection.
+The eager client creates one session while the native textarea is in use.
+The textarea stays editable while the editor module and Vditor load.
+Observed input, selections, composition and undo use this same session.
+The normal path does not create CodeMirror. An explicit source command,
+such as formatting or search during loading, creates it when needed.
+A Vditor JavaScript or stylesheet failure also creates it. An editor
+module failure leaves the native textarea and form submission available.
 
-The native textarea stays editable while the editor module loads. Its
-current value becomes the root document. Its default value remains the
-saved baseline. Text that differs from the saved baseline stays dirty and
-prevents automatic draft recovery from replacing it.
+The session keeps the saved source separate from later input. Early edits
+stay dirty and prevent automatic recovery from replacing them. Attaching
+a live snapshot replaces the current frame without adding an undo step.
+It retains the source and earlier history. If the replaced frame was the
+saved frame, the saved reference moves with it. A save response marks the
+submitted frame as saved. It does not mark later input as saved.
+Undo and redo can return to source frames made before Vditor was ready.
+Those frames are imported into the live editor when restored.
 
-The handoff retains the selection when the eager client observed focus,
-the textarea has focus, its value changed, or its selection bounds are
-nonzero. This includes a cursor at zero after focus moves to another
-control. Textarea positions and root document positions use UTF-16 units
-and LF line endings. A backward selection uses its end as the anchor and
-its start as the head. The untouched textarea keeps the initial cursor
-at the body boundary. Only a focused textarea transfers focus to the root
-editor. A control that already has focus keeps it.
+Textarea selection positions use UTF-16 units and LF line endings.
+Backward selections keep their anchor and head direction. An untouched
+textarea starts at the body boundary. Observed focus retains a cursor at
+zero, including after focus moves to another control. The session can
+keep recovered CRLF source while the textarea displays LF. An unchanged
+textarea value does not replace that source. A real native edit uses the
+textarea value and therefore uses LF.
 
-The eager client tracks composition while the editor module loads. If a
-composition is active when the module is ready, the textarea stays in
-place. Mounting waits until a task after composition ends and reads the
-latest value and selection. If composition is active when that task
-resumes, mounting waits for its end again. Loading failure leaves the
-native textarea in use.
-These listeners cannot identify a composition that started before the
-eager client ran. Synthetic composition events do not verify native IME
-ordering or a Windows input method.
+The live handoff reads the latest session source and selection after
+composition ends. It maps body positions through the Vditor importer.
+A point is exact only when the caret probe gives one point and, after
+probe removal, both the imported DOM and exported Markdown equal their
+unmarked baselines. Expansion classes are excluded from the DOM check.
+Syntax positions that have no exact point use a bounded search of nearby
+positions. If that search fails, the point moves to a body edge. These
+projections do not exactly retain the original source range.
 
-The generated application cases delay the editor module. They check
-continuous keyboard input at two cursor positions, forward and backward
-selections, Chinese and emoji prefixes, another focused control, and an
-available recovery draft. They check exact source, saved Markdown, and
-undo and redo for input after mounting. Separate synthetic cases end
-composition before or after module loading. These are finite traces.
-The handoff does not transfer the native textarea's earlier undo history.
-These checks do not prove every browser input schedule. Records remain in workspace
-`tmp/editor-handoff-20261215/`.
+A selection wholly before the body, with frontmatter present, moves to
+the document properties selection. The dialog opens automatically only
+if the source editor still has focus. Otherwise the selected control
+keeps focus, and the properties selection waits for the dialog to open.
+For a range that crosses metadata and body, its metadata endpoint projects
+to body offset zero. This does not exactly retain the original range.
+Only an active source editor transfers focus to the live editor.
+
+Composition delays both editor module mounting and the live handoff.
+The wait includes a task after composition ends and checks for a new
+active composition before it continues. Composition input forms one
+history group, including selected text replacement and final input.
+The listeners cannot identify a composition that started before the
+eager client ran. They cannot reconstruct unobserved native undo history.
+Synthetic events and Linux Chromium CDP input do not verify a native
+Windows input method or every browser input schedule.
+
+The targeted Linux Chromium run checks delayed module and engine loading,
+early typing and history, forward and backward selections, metadata and
+body ranges, focus on another control, and draft recovery. It also checks
+CDP composition append and replacement, a delayed save response, CRLF
+draft reload, and JavaScript or stylesheet loading failures. These finite
+cases passed in workspace
+`tmp/editor-startup-next-20261218/browser-r2.log`.
+
+Historical textarea-to-CodeMirror records remain in workspace
+`tmp/editor-handoff-20261215/`. That older implementation did not transfer
+the native textarea's earlier undo history. Its results do not establish
+the current textarea-to-live handoff.
 
 
 ## Historical reuse of live presentation analysis

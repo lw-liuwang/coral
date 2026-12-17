@@ -48,7 +48,6 @@ async function probeSession(page: Page) {
     stdin: { resolveDir: resolve('src'), contents: `
       import { EditorView } from '@codemirror/view';
       import { EditorSession } from './editor-session.ts';
-      export { mountEditor } from './editor.ts';
       let session, held, measuring = false;
       const emptyWork = () => ({ captures: 0, deliveries: 0, commits: 0, changedCommits: 0, exports: 0,
         markdownExports: 0, sourceTransactions: 0, sourceChanges: 0, trustedInputs: [] });
@@ -104,7 +103,8 @@ async function probeSession(page: Page) {
           return { html: snapshot?.display.toString(), selection: snapshot?.selection, expectedSelection: held.selection,
             actualHTML: actual.display.toString(), actualSelection: actual.selection, dirty: session.isDirty() };
         },
-      };`,
+      };
+      await import('./client.ts');`,
     },
     bundle: true, format: 'esm', write: false,
     plugins: [{ name: 'observe-live-session', setup(builder) {
@@ -136,7 +136,7 @@ async function probeSession(page: Page) {
     } }],
   }).then(result => result.outputFiles[0].text);
   const contents = await sessionProbeModule;
-  await page.route('**/chunks/editor-*.js', route => route.fulfill({ contentType: 'text/javascript', body: contents }));
+  await page.route('**/static/client.js', route => route.fulfill({ contentType: 'text/javascript', body: contents }));
 }
 
 const test = base.extend<{ applicationUrl: string }>({
@@ -573,6 +573,7 @@ for (const sample of [
     await expect(paragraph).toHaveText(target + 'x');
     await page.clock.runFor(1000);
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    await page.clock.resume();
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
     await expectEditorReady(page);
@@ -1433,7 +1434,7 @@ test('synthetic composition keeps an unrelated rendered block and its text stabl
   await expect.poll(() => editorContent(page)).toBe(original + '中文输入');
 });
 
-async function openDelayedEditor(page: Page, applicationUrl: string, title: string, content: string) {
+async function openDelayedEditor(page: Page, applicationUrl: string, title: string, content: string, stage: 'module' | 'engine' = 'module') {
   const response = await page.request.post(applicationUrl + '/new', {
     form: { vault: 'default', title, content }, headers: { Accept: 'application/json' },
   });
@@ -1444,7 +1445,7 @@ async function openDelayedEditor(page: Page, applicationUrl: string, title: stri
   let observed!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requested = new Promise<void>(resolve => { observed = resolve; });
-  await page.route('**/chunks/editor-*.js', async route => {
+  await page.route(stage === 'module' ? '**/chunks/editor-*.js' : '**/static/vditor/index.js', async route => {
     observed();
     await gate;
     await route.continue();
@@ -1458,12 +1459,13 @@ async function openDelayedEditor(page: Page, applicationUrl: string, title: stri
   } catch (error) { release(); throw error; }
 }
 
-for (let seed = 0; seed < 8; seed++) {
+for (const stage of ['module', 'engine'] as const) for (let seed = 0; seed < 8; seed++) {
   const mode = ['end cursor', 'middle cursor', 'forward selection', 'backward selection'][seed % 4];
-  test(`editor handoff keeps early keyboard input and ${mode} for generated seed ${seed}`, async ({ page, applicationUrl }) => {
+  test(`editor ${stage} handoff keeps early keyboard input and ${mode} for generated seed ${seed}`, async ({ page, applicationUrl }) => {
+    await page.clock.setFixedTime(new Date());
     const atoms = ['中文😀', 'e\u0301 👩‍💻'];
     const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff ' + seed,
-      '# Handoff\n\n' + atoms[Math.floor(seed / 4)] + '\n\nTail marker');
+      '# Handoff\n\n' + atoms[Math.floor(seed / 4)] + '\n\nTail marker', stage);
     try {
       const fallback = page.locator('textarea#editor');
       await fallback.click();
@@ -1486,8 +1488,10 @@ for (let seed = 0; seed < 8; seed++) {
       expect(await fallback.evaluate(element => ({ from: element.selectionStart, to: element.selectionEnd,
         direction: element.selectionDirection }))).toEqual({ from, to, direction: seed % 4 === 3 ? 'backward' : 'forward' });
       delayed.release();
-      const editor = page.locator('.cm-content');
+      const editor = page.locator('#live-markdown-editor [contenteditable="true"]');
       await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+      await expect(page.locator('.cm-editor, button[data-mode], .writing-modes')).toHaveCount(0);
       await expect(editor).toBeFocused();
       await expect.poll(() => editorContent(page)).toBe(early);
       if (seed % 4 === 2 || seed % 4 === 3) {
@@ -1502,6 +1506,10 @@ for (let seed = 0; seed < 8; seed++) {
       await expect.poll(() => editorContent(page)).toBe(continued);
       expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(continued);
       await editor.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(early);
+      await editor.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(delayed.original);
+      await editor.press('ControlOrMeta+Shift+z');
       await expect.poll(() => editorContent(page)).toBe(early);
       await page.getByRole('button', { name: '重做', exact: true }).click();
       await expect.poll(() => editorContent(page)).toBe(continued);
@@ -1526,7 +1534,7 @@ test('editor handoff keeps focus on the control selected after early input', asy
   } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
 
-test('editor handoff keeps an unchanged zero cursor after focus leaves the fallback', async ({ page, applicationUrl }) => {
+test('editor handoff keeps a metadata cursor in document properties after focus leaves the fallback', async ({ page, applicationUrl }) => {
   const delayed = await openDelayedEditor(page, applicationUrl, 'Handoff zero cursor', '---\ncustom: keep\n---\n\n# Handoff\n\nTail marker');
   try {
     const fallback = page.locator('textarea#editor');
@@ -1540,12 +1548,16 @@ test('editor handoff keeps an unchanged zero cursor after focus leaves the fallb
     delayed.release();
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
     await expect(save).toBeFocused();
-    const editor = page.locator('.cm-content');
-    await editor.focus();
+    await page.getByRole('button', { name: '编辑文档属性', exact: true }).click();
+    const properties = page.getByRole('dialog', { name: '文档属性' }).locator('textarea');
+    await expect(properties).toBeFocused();
+    expect(await properties.evaluate(field => ({ from: field.selectionStart, to: field.selectionEnd }))).toEqual({ from: 0, to: 0 });
     await page.keyboard.type('ZERO');
-    await expect.poll(() => editorContent(page)).toBe('ZERO' + delayed.original);
-    await editor.press('ControlOrMeta+z');
+    await expect(properties).toHaveValue(/^ZERO/);
+    await page.getByRole('button', { name: '取消', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(delayed.original);
+    const editor = page.locator('#live-markdown-editor [contenteditable="true"]');
+    await editor.focus();
     await editor.press('ControlOrMeta+End');
     await page.keyboard.type('LATE');
     const continued = delayed.original + 'LATE';
@@ -1566,7 +1578,7 @@ test('editor handoff keeps early input ahead of an available recovery draft', as
     await page.keyboard.type('EARLY');
     delayed.release();
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
-    await expect(page.locator('.cm-content')).toBeFocused();
+    await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeFocused();
     await expect(page.locator('.draft-notice')).toContainText('有未恢复的本地草稿');
     await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
     await page.keyboard.type('LATE');
@@ -1574,6 +1586,42 @@ test('editor handoff keeps early input ahead of an available recovery draft', as
     expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLYLATE');
   } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
+
+for (const backward of [false, true]) {
+  test(`editor handoff projects a ${backward ? 'backward' : 'forward'} metadata and body selection into the body`, async ({ page, applicationUrl }) => {
+    const delayed = await openDelayedEditor(page, applicationUrl, 'Cross boundary', '---\ncustom: keep\n---\n\nTail marker', 'engine');
+    try {
+      const from = delayed.original.indexOf('custom: keep');
+      const body = delayed.original.indexOf('Tail marker');
+      expect(from).toBeGreaterThan(0);
+      expect(body).toBeGreaterThan(from);
+      await page.locator('textarea#editor').evaluate((field, { from, to, backward }) => {
+        field.focus(); field.setSelectionRange(from, to, backward ? 'backward' : 'forward');
+      }, { from, to: body + 2, backward });
+      delayed.release();
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+      const editor = liveEditor(page);
+      await expect(editor).toBeFocused();
+      expect(await page.evaluate(() => {
+        const selection = getSelection()!;
+        const anchor = document.createRange(), focus = document.createRange();
+        anchor.setStart(selection.anchorNode!, selection.anchorOffset);
+        focus.setStart(selection.focusNode!, selection.focusOffset);
+        return { text: selection.toString(), backward: anchor.compareBoundaryPoints(Range.START_TO_START, focus) > 0 };
+      })).toEqual({ text: 'Ta', backward });
+      await expect(page.getByRole('dialog', { name: '文档属性' })).not.toBeVisible();
+      await expect.poll(() => editorContent(page)).toBe(delayed.original);
+      await page.keyboard.insertText('REPLACE');
+      const edited = delayed.original.slice(0, body) + 'REPLACE' + delayed.original.slice(body + 2);
+      await expect.poll(() => editorContent(page)).toBe(edited);
+      await editor.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(delayed.original);
+      await editor.press('ControlOrMeta+Shift+z');
+      await expect.poll(() => editorContent(page)).toBe(edited);
+      expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(edited);
+    } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+}
 
 for (const endsBeforeLoad of [false, true]) {
   test(`editor handoff respects synthetic composition ending ${endsBeforeLoad ? 'before' : 'after'} module load`, async ({ page, applicationUrl }) => {
@@ -1594,14 +1642,14 @@ for (const endsBeforeLoad of [false, true]) {
       if (!endsBeforeLoad) {
         await expect(fallback).toBeVisible();
         await expect(fallback).toBeFocused();
-        await expect(page.locator('.cm-content')).toHaveCount(0);
+        await expect(page.locator('.cm-content, #live-markdown-editor [contenteditable="true"]')).toHaveCount(0);
         await page.keyboard.type('MORE');
         early += 'MORE';
         await expect(fallback).toHaveValue(early);
         await fallback.dispatchEvent('compositionend', { data: 'EARLYMORE' });
       }
       await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
-      await expect(page.locator('.cm-content')).toBeFocused();
+      await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeFocused();
       await expect.poll(() => editorContent(page)).toBe(early);
       await page.keyboard.type('LATE');
       await expect.poll(() => editorContent(page)).toBe(early + 'LATE');
@@ -1609,3 +1657,46 @@ for (const endsBeforeLoad of [false, true]) {
     } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 }
+
+
+test('live startup keeps the native editor while the engine loads and builds no source editor', async ({ page, applicationUrl }) => {
+  const delayed = await openDelayedEditor(page, applicationUrl, 'Live startup', '# Startup\n\n中文😀', 'engine');
+  try {
+    delayed.release();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await expect(page.locator('.cm-editor, textarea#editor, button[data-mode], .writing-modes')).toHaveCount(0);
+    await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
+    await expect.poll(() => editorContent(page)).toBe(delayed.original);
+  } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+});
+
+test('an explicit format while the engine loads keeps its edit and shared history in live writing', async ({ page, applicationUrl }) => {
+  const delayed = await openDelayedEditor(page, applicationUrl, 'Pending format', '# Startup\n\nTail marker', 'engine');
+  try {
+    const fallback = page.locator('textarea#editor');
+    await fallback.focus();
+    await fallback.press('ControlOrMeta+End');
+    await page.keyboard.type('EARLY');
+    await page.getByRole('button', { name: '加粗', exact: true }).click();
+    await expect(page.locator('.cm-content')).toBeFocused();
+    const formatted = await editorContent(page);
+    expect(formatted).toContain('**加粗文字**');
+    delayed.release();
+    const live = page.locator('#live-markdown-editor [contenteditable="true"]');
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+    await expect(page.locator('.cm-editor, textarea#editor')).toHaveCount(0);
+    await expect(live).toBeFocused();
+    await expect.poll(() => editorContent(page)).toBe(formatted);
+    await live.press('ControlOrMeta+z');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
+    await live.press('ControlOrMeta+z');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original);
+    await live.press('ControlOrMeta+Shift+z');
+    await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
+    await live.press('ControlOrMeta+Shift+z');
+    await expect.poll(() => editorContent(page)).toBe(formatted);
+    expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(formatted);
+  } finally { delayed.release(); await page.unrouteAll({ behavior: 'wait' }); }
+});

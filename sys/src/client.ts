@@ -7,6 +7,7 @@ import { mountDirectoryDrafts } from './drafts.js';
 import { mountMotion, reveal, setBusy } from './motion.js';
 import { mountConfirmations } from './confirmation.js';
 import { copyText, showManualCopy } from './copy.js';
+import { mountTextareaEditor } from './editor-textarea.js';
 
 const icons = { Library, Search, FilePlus, FolderPlus, Upload, Save, ArrowLeft, Pencil, Download, Trash2, Copy, Folder, FolderOpen, FolderInput, FileText, CornerLeftUp, ChevronLeft, ChevronRight, Check, Undo2, Redo2, Heading2, Bold, Italic, Link, List, ListTodo, Quote, Code, Maximize2, Ellipsis, ScanSearch, RotateCcw, RefreshCw, TextCursorInput };
 createIcons({ icons });
@@ -114,27 +115,11 @@ document.addEventListener('click', async event => {
 
 const fallbackEditor = document.querySelector<HTMLTextAreaElement>('#editor');
 if (fallbackEditor) {
-  let composing = false;
-  let preserveSelection = false;
-  const trackFocus = () => { preserveSelection = true; };
-  const startComposition = () => { composing = true; };
-  const endComposition = () => { composing = false; };
-  const stopTracking = () => {
-    fallbackEditor.removeEventListener('focus', trackFocus);
-    fallbackEditor.removeEventListener('compositionstart', startComposition);
-    fallbackEditor.removeEventListener('compositionend', endComposition);
-  };
-  fallbackEditor.addEventListener('focus', trackFocus);
-  fallbackEditor.addEventListener('compositionstart', startComposition);
-  fallbackEditor.addEventListener('compositionend', endComposition);
+  const textareaEditor = mountTextareaEditor(fallbackEditor);
   void import('./editor.js').then(async ({ mountEditor }) => {
-    while (composing) {
-      await new Promise<void>(resolve => fallbackEditor.addEventListener('compositionend', () => setTimeout(resolve, 0), { once: true }));
-    }
-    stopTracking();
-    mountEditor(preserveSelection);
+    await textareaEditor.waitForComposition();
+    mountEditor(textareaEditor);
   }).catch(() => {
-    stopTracking();
     const status = document.querySelector<HTMLElement>('#save-status');
     if (status) status.textContent = '增强编辑暂不可用，仍可书写和保存';
   });

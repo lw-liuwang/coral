@@ -478,8 +478,8 @@ test('early input stays editable after its script is ready', async ({ page, appl
     await page.getByRole('textbox', { name: 'Markdown 正文', exact: true }).fill('Typed before the editor loaded.');
     release();
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
-    await expect(page.locator('.cm-content')).toBeVisible();
-    await expect(page.locator('.cm-content')).toHaveText('Typed before the editor loaded.');
+    await expect(liveEditor(page)).toBeVisible();
+    await expect(liveEditor(page)).toHaveText('Typed before the editor loaded.');
     expect(await editorContent(page)).toBe('Typed before the editor loaded.');
     await expect(page.getByRole('button', { name: '加粗', exact: true })).toBeEnabled();
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');

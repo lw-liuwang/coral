@@ -1,0 +1,305 @@
+import { test as base, expect, type Page } from '@playwright/test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { editorContent } from './editor-content.js';
+
+const test = base.extend<{ applicationUrl: string }>({
+  applicationUrl: async ({}, use) => {
+    const temporaryRoot = resolve(process.env.CORAL_TEST_TMP ?? '../tmp');
+    mkdirSync(temporaryRoot, { recursive: true });
+    const directory = mkdtempSync(join(temporaryRoot, 'coral-editor-startup-'));
+    const config = join(directory, 'config.yaml');
+    writeFileSync(config, JSON.stringify({ data_dir: directory }));
+    const child = spawn(resolve('dist', process.platform === 'win32' ? 'coral.exe' : 'coral'), ['--config', config, '--listen', '127.0.0.1:0'], {
+      env: { ...process.env, CORAL_DATA_DIR: directory }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    let output = '';
+    try {
+      const applicationUrl = await new Promise<string>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Rust server startup timed out: ' + output)), 15000);
+        child.once('error', error => { clearTimeout(timeout); reject(error); });
+        child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Rust server exited ${code}: ${output}`)); });
+        child.stderr.on('data', data => { output += data.toString(); });
+        child.stdout.on('data', data => {
+          output += data.toString();
+          const match = /coral: (http:\/\/[^\s]+)/.exec(output);
+          if (match) { clearTimeout(timeout); resolve(match[1]); }
+        });
+      });
+      await use(applicationUrl);
+    } finally {
+      child.kill();
+      await exited;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+});
+
+async function createNote(page: Page, applicationUrl: string, title: string, content: string) {
+  const response = await page.request.post(applicationUrl + '/new', {
+    form: { vault: 'default', title, content }, headers: { Accept: 'application/json' },
+  });
+  expect(response.ok()).toBeTruthy();
+  const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
+  const downloadUrl = applicationUrl + '/download?' + new URLSearchParams({ uri });
+  const downloaded = await page.request.get(downloadUrl);
+  expect(downloaded.ok()).toBeTruthy();
+  return { uri, downloadUrl, original: await downloaded.text() };
+}
+
+async function openVditorPending(page: Page, applicationUrl: string, title: string, content: string) {
+  const note = await createNote(page, applicationUrl, title, content);
+  let release!: () => void;
+  let observed!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requested = new Promise<void>(resolve => { observed = resolve; });
+  await page.route('**/static/vditor/index.js', async route => {
+    observed();
+    await gate;
+    await route.continue();
+  });
+  try {
+    const editorLoaded = page.waitForResponse(response => /\/chunks\/editor-[^/]+\.js$/.test(response.url()));
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: note.uri }), { waitUntil: 'domcontentloaded' });
+    await requested;
+    await editorLoaded;
+    await expect(page.locator('[data-editor-command="bold"]')).toBeEnabled();
+    await expect(page.locator('textarea#editor')).toBeVisible();
+    await expect(page.locator('.cm-editor')).toHaveCount(0);
+    return { ...note, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+async function releaseLive(page: Page, release: () => void) {
+  release();
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+  await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
+  await expect(page.locator('.cm-editor, button[data-mode], .writing-modes')).toHaveCount(0);
+}
+
+async function activeDraft(page: Page, uri: string) {
+  return page.evaluate(uri => {
+    const editor = new URL(location.href).searchParams.get('draft');
+    return Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))
+      .map(key => JSON.parse(localStorage.getItem(key)!))
+      .filter(record => record.format === 2 && record.resource === uri && record.editor === editor
+        && record.state === 'active' && localStorage.getItem('coral:draft-resolved:' + record.id) !== '1')
+      .sort((left, right) => right.updated - left.updated)
+      .map(record => ({ content: record.content as string, version: record.version as string }))[0] ?? null;
+  }, uri);
+}
+
+for (const replace of [false, true]) {
+  test(`pending native ${replace ? 'selected replacement' : 'append'} composition survives engine release as one history step`, async ({ page, applicationUrl }) => {
+    const time = Date.now();
+    await page.clock.setFixedTime(new Date(time));
+    const pending = await openVditorPending(page, applicationUrl, 'Startup composition ' + replace, 'Before\n\nTail');
+    const textarea = page.locator('textarea#editor');
+    const session = await page.context().newCDPSession(page);
+    try {
+      await textarea.press('ControlOrMeta+End');
+      if (replace) {
+        await textarea.evaluate(element => element.setSelectionRange(element.value.indexOf('Before\n\nTail'), element.value.length, 'backward'));
+        expect(await textarea.evaluate(element => element.value.slice(element.selectionStart, element.selectionEnd))).toBe('Before\n\nTail');
+      }
+      const source = await textarea.elementHandle();
+      await session.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+      await expect(textarea).toHaveValue(replace ? pending.original.replace('Before\n\nTail', '中') : pending.original + '中');
+      pending.release();
+      const live = page.locator('#live-markdown-editor [contenteditable="true"]');
+      await expect(live).toContainText('Tail');
+      await expect(live).toBeHidden();
+      expect(await source!.evaluate(element => element.isConnected)).toBeTruthy();
+      await expect(textarea).toBeVisible();
+      await expect(textarea).toBeFocused();
+      await expect(page.locator('.cm-editor')).toHaveCount(0);
+      await expect(page.locator('.writing-surface')).not.toHaveAttribute('data-editor-ready', 'true');
+      await page.clock.setFixedTime(new Date(time + 60000));
+      await session.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+      await expect(textarea).toHaveValue(replace ? pending.original.replace('Before\n\nTail', '中文') : pending.original + '中文');
+      await session.send('Input.insertText', { text: '中文' });
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+      await expect(live).toBeVisible();
+      await expect(live).toBeFocused();
+      await expect(page.locator('.cm-editor, button[data-mode], .writing-modes')).toHaveCount(0);
+      const typed = replace ? pending.original.replace('Before\n\nTail', '中文') : pending.original + '中文';
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.keyboard.insertText('x');
+      await expect.poll(() => editorContent(page)).toBe(typed + 'x');
+      await live.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(typed, 'utf8'));
+    } finally {
+      pending.release();
+      await session.detach();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
+}
+
+test('pending save acknowledgement keeps later input dirty through live handoff', async ({ page, applicationUrl }) => {
+  const pending = await openVditorPending(page, applicationUrl, 'Startup save', 'Before\n\nTail');
+  const textarea = page.locator('textarea#editor');
+  const submitted = pending.original + 'A';
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+  let committed!: (version: string) => void;
+  let rejectCommit!: (reason: unknown) => void;
+  const committedVersion = new Promise<string>((resolve, reject) => { committed = resolve; rejectCommit = reject; });
+  let held = false;
+  await page.route('**/edit', async route => {
+    if (route.request().method() !== 'POST' || held) { await route.continue(); return; }
+    held = true;
+    try {
+      const response = await route.fetch();
+      expect(response.ok()).toBeTruthy();
+      committed((await response.json()).version);
+      await saveGate;
+      await route.fulfill({ response });
+    } catch (error) { rejectCommit(error); throw error; }
+  });
+  try {
+    await textarea.press('ControlOrMeta+End');
+    await page.keyboard.insertText('A');
+    await expect.poll(() => editorContent(page)).toBe(submitted);
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('#save-status')).toHaveText('正在保存…');
+    const version = await committedVersion;
+    await textarea.press('ControlOrMeta+End');
+    await page.keyboard.insertText('B');
+    const later = submitted + 'B';
+    await expect.poll(() => editorContent(page)).toBe(later);
+    await expect.poll(async () => (await activeDraft(page, pending.uri))?.content).toBe(later);
+    await releaseLive(page, pending.release);
+    await expect.poll(() => editorContent(page)).toBe(later);
+    await expect(page.locator('#save-status')).toHaveText('正在保存…');
+    releaseSave();
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    await expect.poll(() => activeDraft(page, pending.uri)).toEqual({ content: later, version });
+    await expect.poll(() => editorContent(page)).toBe(later);
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(submitted, 'utf8'));
+    await expect(page.locator('[name="version"]')).toHaveValue(version);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(submitted);
+    await expect(page.locator('#save-status')).toHaveText('未修改');
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(later);
+    await expect.poll(() => activeDraft(page, pending.uri)).toEqual({ content: later, version });
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(later, 'utf8'));
+  } finally {
+    pending.release();
+    releaseSave();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('pending draft reload keeps CRLF source exact until a real edit', async ({ page, applicationUrl }) => {
+  await page.clock.setFixedTime(new Date());
+  const pending = await openVditorPending(page, applicationUrl, 'Startup CRLF', 'Before\n\nTail');
+  const textarea = page.locator('textarea#editor');
+  let releaseReload = () => {};
+  try {
+    await textarea.press('ControlOrMeta+End');
+    await page.keyboard.insertText('A');
+    await expect.poll(async () => (await activeDraft(page, pending.uri))?.content).toBe(pending.original + 'A');
+    await releaseLive(page, pending.release);
+    const draft = (pending.original + 'A').replace(/\n/g, '\r\n');
+    await page.addInitScript(({ uri, draft }) => {
+      for (const key of Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))) {
+        const record = JSON.parse(localStorage.getItem(key)!);
+        if (record.resource === uri && record.state === 'active') localStorage.setItem(key, JSON.stringify({ ...record, content: draft }));
+      }
+    }, { uri: pending.uri, draft });
+    await page.unroute('**/static/vditor/index.js');
+    let observedReload!: () => void;
+    const reloadGate = new Promise<void>(resolve => { releaseReload = resolve; });
+    const requestedReload = new Promise<void>(resolve => { observedReload = resolve; });
+    await page.route('**/static/vditor/index.js', async route => {
+      observedReload();
+      await reloadGate;
+      await route.continue();
+    });
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await requestedReload;
+    await expect(textarea).toBeVisible();
+    await expect(textarea).toHaveValue(pending.original + 'A');
+    await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+    await expect.poll(() => editorContent(page)).toBe(draft);
+    await expect(page.locator('.cm-editor')).toHaveCount(0);
+    await textarea.press('ControlOrMeta+End');
+    await textarea.dispatchEvent('compositionstart', { data: '' });
+    await textarea.dispatchEvent('compositionend', { data: '' });
+    await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+    await expect.poll(() => editorContent(page)).toBe(draft);
+    await page.keyboard.insertText('中');
+    const edited = pending.original + 'A中';
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    await textarea.press('ControlOrMeta+z');
+    await expect.poll(() => editorContent(page)).toBe(draft);
+    await textarea.press('ControlOrMeta+Shift+Z');
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    await releaseLive(page, releaseReload);
+    await expect.poll(() => editorContent(page)).toBe(edited);
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(edited, 'utf8'));
+  } finally {
+    pending.release();
+    releaseReload();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+for (const resource of ['**/static/vditor/index.js', '**/static/vditor/index.css']) {
+  test(`Vditor ${resource.endsWith('.css') ? 'CSS' : 'JavaScript'} failure keeps source history and save`, async ({ page, applicationUrl }) => {
+    const pending = await createNote(page, applicationUrl, 'Startup failure', 'Before\n\nTail');
+    await page.route(resource, route => route.abort('failed'));
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: pending.uri }));
+    await expect(page.locator('.cm-content')).toBeVisible();
+    await expect(page.locator('#save-status')).toHaveText('实时编辑暂不可用，仍可书写和保存');
+    const editor = page.locator('.cm-content');
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('A');
+    await expect.poll(() => editorContent(page)).toBe(pending.original + 'A');
+    await editor.press('ControlOrMeta+z');
+    await expect.poll(() => editorContent(page)).toBe(pending.original);
+    await editor.press('ControlOrMeta+Shift+Z');
+    await expect.poll(() => editorContent(page)).toBe(pending.original + 'A');
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(pending.original + 'A', 'utf8'));
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+}
+
+test('editor module failure leaves native textarea submit path usable', async ({ page, applicationUrl }) => {
+  const pending = await createNote(page, applicationUrl, 'Startup module failure', 'Tail');
+  await page.route('**/chunks/editor-*.js', route => route.abort('failed'));
+  await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: pending.uri }));
+  const textarea = page.locator('textarea#editor');
+  await expect(textarea).toBeVisible();
+  await expect(page.locator('#save-status')).toHaveText('增强编辑暂不可用，仍可书写和保存');
+  await expect(page.locator('.cm-editor')).toHaveCount(0);
+  await textarea.fill(pending.original + 'A');
+  await expect.poll(() => editorContent(page)).toBe(pending.original + 'A');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page).toHaveURL(/\/document\?uri=/);
+  expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(pending.original + 'A', 'utf8'));
+  await page.unrouteAll({ behavior: 'wait' });
+});

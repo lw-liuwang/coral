@@ -18,7 +18,7 @@ interface Edit extends Field {
 }
 
 interface PreservedField extends Field {
-  kind: 'code' | 'reference' | 'wiki' | 'pipe' | 'break' | 'punctuation';
+  kind: 'code' | 'reference' | 'wiki' | 'pipe' | 'break' | 'punctuation' | 'bracket-math';
   destination?: string;
   title?: string;
   normalizedDestination?: string | null;
@@ -27,7 +27,7 @@ interface PreservedField extends Field {
 
 const tableParser = parser.configure(Table);
 const protectedDOM = 'pre,code,[data-type="html-block"],[data-type="html-inline"],[data-type="math-block"],[data-type="inline-math"],.vditor-ir__preview';
-const compatibilityToken = /coralcompat[0-9a-f]{32}[wpbe]\d+z/g;
+const compatibilityToken = /coralcompat[0-9a-f]{32}[wpbem]\d+z/g;
 const wikiContainers = 'p,h1,h2,h3,h4,h5,h6,li,td,th';
 
 function isEscaped(text: string, offset: number) {
@@ -36,7 +36,7 @@ function isEscaped(text: string, offset: number) {
   return slashes % 2 === 1;
 }
 
-function protectedSourceRanges(text: string) {
+function protectedSourceRanges(text: string, bracketMath = true) {
   const protectedRanges: { from: number; to: number }[] = [];
   tableParser.parse(text).iterate({
     enter(node) {
@@ -56,9 +56,36 @@ function protectedSourceRanges(text: string) {
     tags.set(name, opening);
   }
   for (const match of text.matchAll(/\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\r\n])+\$|\\\([^\r\n]+?\\\)|\\\[[^\r\n]+?\\\]/g)) {
-    if (!isEscaped(text, match.index)) protectedRanges.push({ from: match.index, to: match.index + match[0].length });
+    if ((bracketMath || match[0].startsWith('$')) && !isEscaped(text, match.index)) protectedRanges.push({ from: match.index, to: match.index + match[0].length });
   }
   return protectedRanges;
+}
+
+function findBracketMath(text: string) {
+  if (!text.includes('\\(')) return [];
+  const protectedRanges = protectedSourceRanges(text, false);
+  const spans: { from: number; to: number }[] = [];
+  let end = 0;
+  for (const match of text.matchAll(/\\\(/g)) {
+    const from = match.index;
+    if (from < end || isEscaped(text, from) || protectedRanges.some(range => from >= range.from && from < range.to)) continue;
+    let close = text.indexOf('\\)', from + 2);
+    while (close >= 0 && isEscaped(text, close)) close = text.indexOf('\\)', close + 2);
+    if (close <= from + 2 || /[\r\n]/.test(text.slice(from, close))
+      || protectedRanges.some(range => range.from < close + 2 && range.to > from)) continue;
+    end = close + 2;
+    spans.push({ from, to: end });
+  }
+  return spans;
+}
+
+function encodeBracketMath(field: Field, namespace: string, preserved: Map<string, PreservedField>) {
+  return applyEdits(field, findBracketMath(field.text).map(span => {
+    const token = `${namespace}m${preserved.size}z`;
+    const carets = field.carets.filter(caret => caret >= span.from && caret <= span.to).map(caret => caret - span.from);
+    preserved.set(token, { kind: 'bracket-math', text: field.text.slice(span.from, span.to), carets });
+    return { ...span, text: token, carets: carets.length ? [token.length] : [] };
+  }));
 }
 
 function findWikis(text: string) {
@@ -232,11 +259,34 @@ function encodeDOMWikis(root: DocumentFragment, namespace: string, preserved: Ma
     writeField(replacement, { text: token, carets: field.carets.length ? [token.length] : [] });
     element.replaceWith(...Array.from(replacement.childNodes));
   }
+  encodeDOMFields(root, namespace, preserved, 'wiki', findWikis, '[[');
+}
+
+function encodeDOMBracketMath(root: DocumentFragment, namespace: string, preserved: Map<string, PreservedField>) {
+  for (const element of Array.from(root.querySelectorAll('[data-coral-bracket-math]'))) {
+    const field = readField(element);
+    const span = findBracketMath(field.text)[0];
+    if (!span || span.from !== 0 || span.to !== field.text.length) {
+      writeField(element, field);
+      element.replaceWith(...Array.from(element.childNodes));
+      continue;
+    }
+    const token = `${namespace}m${preserved.size}z`;
+    preserved.set(token, { ...field, kind: 'bracket-math' });
+    const replacement = document.createElement('span');
+    writeField(replacement, { text: token, carets: field.carets.length ? [token.length] : [] });
+    element.replaceWith(...Array.from(replacement.childNodes));
+  }
+  encodeDOMFields(root, namespace, preserved, 'bracket-math', findBracketMath, '\\(');
+}
+
+function encodeDOMFields(root: DocumentFragment, namespace: string, preserved: Map<string, PreservedField>,
+  kind: 'wiki' | 'bracket-math', find: (text: string) => { from: number; to: number }[], marker: string) {
   for (const cell of Array.from(root.querySelectorAll(wikiContainers))) {
     if (cell.closest(protectedDOM)) continue;
-    if (!cell.textContent?.includes('[[') && !cell.querySelector('.vditor-ir__preview')) continue;
+    if (!cell.textContent?.includes(marker) && (kind === 'bracket-math' || !cell.querySelector('.vditor-ir__preview'))) continue;
     const field = readField(cell);
-    const spans = findWikis(field.text);
+    const spans = find(field.text);
     if (!spans.length) continue;
     let offset = 0;
     const segments = textNodes(cell).map(node => {
@@ -253,8 +303,8 @@ function encodeDOMWikis(root: DocumentFragment, namespace: string, preserved: Ma
       range.setEnd(end.node, span.to - end.from);
       if (Array.from(cell.querySelectorAll(`${protectedDOM},br,${wikiContainers},ul,ol,blockquote,table,div`)).some(element => range.intersectsNode(element))) continue;
       const carets = field.carets.filter(caret => caret > span.from && caret < span.to).map(caret => caret - span.from);
-      const token = `${namespace}w${preserved.size}z`;
-      preserved.set(token, { kind: 'wiki', text: field.text.slice(span.from, span.to), carets });
+      const token = `${namespace}${kind === 'wiki' ? 'w' : 'm'}${preserved.size}z`;
+      preserved.set(token, { kind, text: field.text.slice(span.from, span.to), carets });
       const replacement = document.createElement('span');
       writeField(replacement, { text: token, carets: carets.length ? [token.length] : [] });
       range.deleteContents();
@@ -355,6 +405,34 @@ function parseDOM(html: string) {
   return template;
 }
 
+function bracketMathNode(field: Field) {
+  const node = document.createElement('span');
+  node.className = 'vditor-ir__node';
+  node.setAttribute('data-type', 'inline-node');
+  node.setAttribute('data-coral-bracket-math', '');
+  const opening = document.createElement('span');
+  opening.className = 'vditor-ir__marker';
+  writeField(opening, { text: field.text.slice(0, 2), carets: field.carets.filter(caret => caret < 2) });
+  const code = document.createElement('code');
+  code.className = 'vditor-ir__marker vditor-ir__marker--pre';
+  code.setAttribute('data-type', 'math-inline');
+  code.setAttribute('data-newline', '1');
+  const end = field.text.length - 2;
+  writeField(code, { text: field.text.slice(2, end), carets: field.carets.filter(caret => caret >= 2 && caret <= end).map(caret => caret - 2) });
+  const preview = document.createElement('span');
+  preview.className = 'vditor-ir__preview';
+  preview.setAttribute('data-render', '2');
+  const formula = document.createElement('span');
+  formula.className = 'language-math';
+  formula.textContent = field.text.slice(2, end);
+  preview.append(formula);
+  const closing = document.createElement('span');
+  closing.className = 'vditor-ir__marker';
+  writeField(closing, { text: field.text.slice(end), carets: field.carets.filter(caret => caret > end).map(caret => caret - end) });
+  node.append(opening, code, preview, closing);
+  return node;
+}
+
 function restoreTextFields(root: DocumentFragment, preserved: Map<string, PreservedField>) {
   const restoredBreaks: Element[] = [];
   for (const node of textNodes(root)) {
@@ -362,7 +440,7 @@ function restoreTextFields(root: DocumentFragment, preserved: Map<string, Preser
     let offset = 0;
     for (const match of node.data.matchAll(compatibilityToken)) {
       const field = preserved.get(match[0]);
-      if (!field || !['wiki', 'pipe', 'break', 'punctuation'].includes(field.kind)) continue;
+      if (!field || !['wiki', 'pipe', 'break', 'punctuation', 'bracket-math'].includes(field.kind)) continue;
       content.append(document.createTextNode(node.data.slice(offset, match.index)));
       offset = match.index + match[0].length;
       if (field.kind === 'break') {
@@ -370,6 +448,9 @@ function restoreTextFields(root: DocumentFragment, preserved: Map<string, Preser
         content.append(br);
         restoredBreaks.push(br);
         if (node.data[offset] === '\n') offset++;
+      } else if (field.kind === 'bracket-math') {
+        content.append(bracketMathNode(field));
+        if (field.carets.length && offset === node.data.length && node.nextSibling instanceof Element && node.nextSibling.tagName === 'WBR') node.nextSibling.remove();
       } else if (field.kind === 'wiki') {
         const span = document.createElement('span');
         span.setAttribute('data-coral-wiki', '');
@@ -460,7 +541,8 @@ export function installVditorCompatibility(lute: VditorCompatibilityLute): void 
     const preserved = new Map<string, PreservedField>();
     const namespace = namespaceFor(source);
     const wikis = encodeWikiSource({ text: source, carets: [] }, namespace, preserved);
-    const encoded = encodeMarkdown(encodeEmphasis(wikis, namespace, preserved), namespace, preserved, true);
+    const math = encodeBracketMath(wikis, namespace, preserved);
+    const encoded = encodeMarkdown(encodeEmphasis(math, namespace, preserved), namespace, preserved, true);
     return restoreDOM(importMarkdown(encoded.text), preserved, importMarkdown);
   };
   lute.SpinVditorIRDOM = html => {
@@ -468,6 +550,7 @@ export function installVditorCompatibility(lute: VditorCompatibilityLute): void 
     const preserved = new Map<string, PreservedField>();
     const template = parseDOM(html);
     const root = template.content;
+    if (html.includes('\\(') || html.includes('data-coral-bracket-math')) encodeDOMBracketMath(root, namespace, preserved);
     encodeDOMEmphasis(root, namespace, preserved);
     encodeDOMWikis(root, namespace, preserved);
     encodeTablePipes(root, namespace, preserved);

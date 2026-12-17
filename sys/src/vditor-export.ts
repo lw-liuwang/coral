@@ -16,7 +16,7 @@ function trimCharacters(value: string, characters: string): string {
 function hasIRAttributes(element: Element, root = false, headingMarker = false) {
   if (element.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
   for (const { name, value } of Array.from(element.attributes)) {
-    if (name === 'class' && value.split(/\s+/).filter(Boolean).every(value => irClass.test(value))) continue;
+    if (name === 'class' && value.split(/\s+/).filter(Boolean).every(value => irClass.test(value) || root && element.tagName === 'P' && value === 'paragraph-indent')) continue;
     if (name === 'data-type' && (inlineTypes.has(value) || headingMarker && value === 'heading-marker')) continue;
     if (name === 'data-newline' && value === '1') continue;
     if (root && name === 'data-block' && value === '0') continue;

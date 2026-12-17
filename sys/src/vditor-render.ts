@@ -1,12 +1,14 @@
 import { renderMath, stopMath } from './math-client.js';
 import { renderDiagrams } from './diagrams.js';
 import { renderHtmlBlocks, stopHtmlBlocks } from './html.js';
+import { parse as parseYaml } from 'yaml';
 
 interface RenderContext {
   vault: string;
   uri?: string;
   contextUri?: string;
   language?: string | (() => string | undefined);
+  frontmatter?: () => string;
 }
 
 interface PreviewState {
@@ -59,6 +61,75 @@ export function createVditorRenderer(context: RenderContext) {
   const styles = new Map<HTMLElement, HTMLStyleElement[]>();
   let destroyed = false;
   let enabled = true;
+  let previousFrontmatter: string | undefined;
+  let previousLanguage: string | undefined;
+  let indented = false;
+  const paragraphRoots = new Map<HTMLElement, { observer: MutationObserver; pending: MutationRecord[] }>();
+
+  function hasImage(element: Element) {
+    return Boolean(element.querySelector('img,[data-type="img"]'))
+      || Array.from(element.querySelectorAll('[data-coral-wiki]')).some(wiki => sourceText(wiki).startsWith('![['));
+  }
+
+  function renderParagraphs(root: HTMLElement) {
+    const frontmatter = context.frontmatter?.() ?? '';
+    const language = typeof context.language === 'function' ? context.language() : context.language;
+    const metadataChanged = frontmatter !== previousFrontmatter || language !== previousLanguage;
+    if (metadataChanged) {
+      previousFrontmatter = frontmatter;
+      previousLanguage = language;
+      try {
+        const yaml = frontmatter.match(/^\uFEFF?---[^\S\r\n]*(?:\r\n|\n|\r)([\s\S]*?)(?:\r\n|\n|\r)---/);
+        const metadata = yaml && parseYaml(yaml[1]);
+        indented = metadata?.paragraph_indent === undefined ? (language ?? metadata?.coral_language) === 'en' : metadata.paragraph_indent === '2em';
+      } catch { indented = false; }
+    }
+    let state = paragraphRoots.get(root);
+    const dirty = new Set<Element>();
+    if (!state) {
+      const pending: MutationRecord[] = [];
+      const observer = new MutationObserver(records => pending.push(...records));
+      observer.observe(root, { childList: true, characterData: true, attributes: true, subtree: true });
+      paragraphRoots.set(root, state = { observer, pending });
+      for (const block of Array.from(root.children)) dirty.add(block);
+    }
+    const records = state.pending.splice(0);
+    records.push(...state.observer.takeRecords());
+    if (metadataChanged) for (const block of Array.from(root.children)) dirty.add(block);
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (target?.closest('.vditor-ir__preview')) continue;
+      if (record.target === root) {
+        for (const node of Array.from(record.addedNodes)) if (node instanceof Element) dirty.add(node);
+        if (record.nextSibling instanceof Element) dirty.add(record.nextSibling);
+        continue;
+      }
+      let block = target;
+      while (block?.parentElement && block.parentElement !== root) block = block.parentElement;
+      if (block?.parentElement === root) {
+        dirty.add(block);
+        if (block.nextElementSibling) dirty.add(block.nextElementSibling);
+      }
+    }
+    for (const block of dirty) {
+      if (block.parentElement !== root || block.tagName !== 'P') continue;
+      if (!indented) {
+        if (block.classList.contains('paragraph-indent')) block.classList.remove('paragraph-indent');
+        continue;
+      }
+      const previous = block.previousElementSibling;
+      const previousVisual = Boolean(previous?.matches('table,[data-type="code-block"],[data-type="math-block"]')
+        || previous?.tagName === 'P' && hasImage(previous));
+      const image = hasImage(block);
+      const clone = block.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('.vditor-ir__marker,.vditor-ir__preview,code,[data-type="math-inline"]').forEach(element => element.remove());
+      const text = clone.textContent?.trim() ?? '';
+      const caption = /^(?:图|表|Figure|Fig\.?|Table)\s*(?:\d+(?:[.\-–]\d+)*|[一二三四五六七八九十百]+)\s*(?:[:：．、]|\.(?:\D|$))/i.test(text);
+      const indent = indented && Boolean(text) && !image && !(previousVisual && caption);
+      if (block.classList.contains('paragraph-indent') !== indent) block.classList.toggle('paragraph-indent', indent);
+    }
+    state.observer.takeRecords();
+  }
 
   function preventWikiNavigation(event: MouseEvent) {
     if (event.target instanceof Element && event.target.closest('[data-coral-wiki] .vditor-ir__preview a')) event.preventDefault();
@@ -133,13 +204,21 @@ export function createVditorRenderer(context: RenderContext) {
     const language = info.split(/\s+/)[0].toLowerCase();
     const math = parent.getAttribute('data-type') === 'math-block' || element.previousElementSibling.getAttribute('data-type') === 'math-inline'
       || ['math', 'tex', 'coral-math'].includes(language);
-    const html = parent.getAttribute('data-type') === 'html-block' || language === 'html' && info.split(/\s+/)[1]?.toLowerCase() !== 'source';
-    const kind = wiki ? 'wiki' : math ? 'math' : html ? 'html' : language === 'mermaid' ? 'mermaid' : '';
+    const html = language === 'html' && info.split(/\s+/)[1]?.toLowerCase() !== 'source';
+    const kind = wiki ? 'wiki' : math ? 'math' : html ? 'html' : parent.getAttribute('data-type') === 'html-block' ? 'raw-html' : language === 'mermaid' ? 'mermaid' : '';
     if (!kind) return false;
     if (!enabled) return true;
     if (!prepare(element, kind, source)) return true;
     if (kind === 'wiki') {
       renderResolved(element, source, source.startsWith('!'));
+    } else if (kind === 'raw-html') {
+      const state = states.get(element);
+      void resolveMarkdown(source).then(html => {
+        if (destroyed || !element.isConnected || states.get(element) !== state) return;
+        element.innerHTML = html;
+      }).catch(() => {
+        if (!destroyed && element.isConnected && states.get(element) === state) element.textContent = source;
+      });
     } else if (kind === 'math') {
       const formula = document.createElement(element.tagName === 'SPAN' ? 'span' : 'div');
       formula.className = 'math-expression';
@@ -174,7 +253,17 @@ export function createVditorRenderer(context: RenderContext) {
   }
 
   function render(root: HTMLElement) {
-    if (destroyed || !enabled) return;
+    if (destroyed) return;
+    const last = root.lastElementChild;
+    if (last?.matches('[data-type="code-block"],[data-type="math-block"],[data-type="html-block"]')
+      && last.querySelector(':scope > .vditor-ir__preview')) {
+      const paragraph = document.createElement('p');
+      paragraph.dataset.block = '0';
+      paragraph.append(document.createElement('br'));
+      root.append(paragraph);
+    }
+    if (!enabled) return;
+    renderParagraphs(root);
     if (!roots.has(root)) {
       root.addEventListener('click', preventWikiNavigation);
       roots.add(root);
@@ -223,6 +312,8 @@ export function createVditorRenderer(context: RenderContext) {
     requests.clear();
     for (const element of active) { stop(element); element.replaceChildren(); }
     for (const root of roots) root.removeEventListener('click', preventWikiNavigation);
+    for (const { observer } of paragraphRoots.values()) observer.disconnect();
+    paragraphRoots.clear();
     roots.clear();
   } };
 }

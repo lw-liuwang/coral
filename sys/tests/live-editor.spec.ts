@@ -7,174 +7,135 @@ import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
 interface LiveInputWork {
-  modelReads: number;
-  rawReads: number;
-  modelSourceReads: number;
-  canonicalReads: number;
-  markdownReads: number;
-  transactions: number;
-  changedTransactions: number;
+  captures: number;
+  deliveries: number;
+  commits: number;
+  changedCommits: number;
+  exports: number;
+  markdownExports: number;
+  sourceTransactions: number;
+  sourceChanges: number;
   trustedInputs: string[];
+}
+
+interface ProbeSnapshot {
+  html: string;
+  content: string;
+  selection: unknown;
+  context: { original: string; baseline: string };
 }
 
 declare global {
   interface Window {
-    liveSourceMemo: {
-      retain(): { markdown: string; version: number };
-      deliver(): { canonicalReads: number; dispatches: number; documentChanged: boolean };
-      setMarkdown(markdown: string): void;
-      replaceCanonical(markdown: string): void;
-      filterNextDisplay(): void;
-      filterNextInput(): void;
+    liveSessionProbe: {
+      retain(): ProbeSnapshot;
+      deliver(): LiveInputWork;
       document(): string;
-      snapshot(): { html: string; selection: unknown; expectedSelection: unknown; actualHTML: string; actualSelection: unknown };
+      snapshot(): { html: string; selection: unknown; expectedSelection: unknown; actualHTML: string; actualSelection: unknown; dirty: boolean };
+      heldMarkdown(): string;
     };
     liveInputWork: { start(): void; snapshot(): LiveInputWork; stop(): LiveInputWork };
-    observeLiveInput(receive: (capture: unknown, userEvent: string) => void, capture: unknown, userEvent: string): void;
+    observeLiveStructure(receive: (capture: unknown, userEvent: string) => void, capture: unknown, userEvent: string): void;
     recordLiveInput(inputType: string): void;
+    recordStructureCapture(): void;
+    recordLiveMarkdown(): void;
   }
 }
 
-let sourceMemoModule: Promise<string> | undefined;
-async function probeSourceMemo(page: Page) {
-  sourceMemoModule ??= build({
+let sessionProbeModule: Promise<string> | undefined;
+async function probeSession(page: Page) {
+  sessionProbeModule ??= build({
     stdin: { resolveDir: resolve('src'), contents: `
-      import { Text, Transaction, StateEffect, EditorState } from '@codemirror/state';
       import { EditorView } from '@codemirror/view';
-      import { liveSnapshot } from './editor-history.ts';
-      import { IRDocument } from './vditor-document.ts';
+      import { EditorSession } from './editor-session.ts';
       export { mountEditor } from './editor.ts';
-      const view = () => EditorView.findFromDOM(document.querySelector('.cm-editor'));
-      let held;
-      const versions = new Map();
-      const rawSources = new WeakSet();
-      const modelSources = new WeakSet();
-      const canonicalSources = new WeakSet();
-      let measuring = false, captureWindows = 0;
-      const emptyWork = () => ({ modelReads: 0, rawReads: 0, modelSourceReads: 0, canonicalReads: 0,
-        markdownReads: 0, transactions: 0, changedTransactions: 0, trustedInputs: [] });
-      let work = emptyWork(), stringifications = [];
-      const stringify = Text.prototype.toString;
-      Text.prototype.toString = function() {
-        if (measuring && captureWindows) {
-          stringifications.push(this);
-          if (this === view()?.state.doc) canonicalSources.add(this);
-        }
-        return stringify.call(this);
+      let session, held, measuring = false;
+      const emptyWork = () => ({ captures: 0, deliveries: 0, commits: 0, changedCommits: 0, exports: 0,
+        markdownExports: 0, sourceTransactions: 0, sourceChanges: 0, trustedInputs: [] });
+      let work = emptyWork();
+      const attachLive = EditorSession.prototype.attachLive;
+      EditorSession.prototype.attachLive = function(snapshot) {
+        session = this;
+        return attachLive.call(this, snapshot);
       };
-      const readDocument = IRDocument.prototype.read;
-      IRDocument.prototype.read = function() {
+      const commitLive = EditorSession.prototype.commitLive;
+      EditorSession.prototype.commitLive = function(...args) {
+        const changed = commitLive.apply(this, args);
+        if (measuring) { work.commits++; if (changed) work.changedCommits++; }
+        return changed;
+      };
+      const update = EditorView.prototype.update;
+      EditorView.prototype.update = function(transactions) {
         if (measuring) {
-          work.modelReads++;
-          captureWindows++;
-          queueMicrotask(() => { captureWindows--; });
-          if (view()) canonicalSources.add(view().state.doc);
+          work.sourceTransactions += transactions.length;
+          work.sourceChanges += transactions.filter(transaction => transaction.docChanged).length;
         }
-        const update = readDocument.call(this);
-        if (update) {
-          rawSources.add(update.state.rawSource);
-          for (const source of [update.state.rawSource, update.state.source?.filtered, update.state.source?.normalized]) {
-            if (source) modelSources.add(source);
-          }
-        }
-        return update;
+        return update.call(this, transactions);
       };
       window.liveInputWork = {
-        start() { work = emptyWork(); stringifications = []; measuring = true; },
-        snapshot() { return { ...work, trustedInputs: [...work.trustedInputs],
-          rawReads: stringifications.filter(source => rawSources.has(source)).length,
-          modelSourceReads: stringifications.filter(source => modelSources.has(source)).length,
-          canonicalReads: stringifications.filter(source => canonicalSources.has(source)).length }; },
+        start() { work = emptyWork(); measuring = true; },
+        snapshot() { return { ...work, trustedInputs: [...work.trustedInputs] }; },
         stop() { measuring = false; return this.snapshot(); },
       };
       window.recordLiveInput = inputType => { if (measuring) work.trustedInputs.push(inputType); };
-      window.observeLiveInput = (receive, capture, userEvent) => {
-        if (!measuring) return receive(capture, userEvent);
-        const before = view().state.doc;
-        canonicalSources.add(before);
-        if (capture.source) canonicalSources.add(capture.source.document);
-        const observed = new Proxy(capture, { get(target, property, receiver) {
-          if (property === 'markdown') work.markdownReads++;
-          return Reflect.get(target, property, receiver);
-        } });
-        try { return receive(observed, userEvent); }
-        finally {
-          work.transactions++;
-          const after = view().state.doc;
-          canonicalSources.add(after);
-          if (after !== before) work.changedTransactions++;
-        }
+      window.recordStructureCapture = () => { if (measuring) work.captures++; };
+      window.recordLiveMarkdown = () => { if (measuring) work.markdownExports++; };
+      window.observeLiveStructure = (receive, capture, userEvent) => {
+        if (measuring) work.deliveries++;
+        return receive(capture, userEvent);
       };
-      window.liveSourceMemo = {
+      window.observeStructureExport = () => { if (measuring) work.exports++; };
+      window.liveSessionProbe = {
         retain() {
-          held = window.liveSourceMemoAdapter.captureInput();
-          if (held.sourceVersion && !versions.has(held.sourceVersion)) versions.set(held.sourceVersion, versions.size + 1);
-          return { markdown: held.markdown, version: versions.get(held.sourceVersion) ?? 0 };
+          held = window.liveSessionAdapter.captureStructure();
+          return { html: held.display.toString(), content: held.content.toString(), selection: held.selection, context: held.context };
         },
         deliver() {
-          const editor = view();
-          const document = editor.state.doc;
-          const stringify = Text.prototype.toString;
-          const dispatch = editor.dispatch;
-          let canonicalReads = 0, dispatches = 0;
-          Text.prototype.toString = function() { if (this === document) canonicalReads++; return stringify.call(this); };
-          editor.dispatch = function(...specs) { dispatches++; return dispatch.apply(this, specs); };
-          try {
-            window.liveSourceMemoReceive(held, 'input');
-            return { canonicalReads, dispatches, documentChanged: editor.state.doc !== document };
-          } finally { Text.prototype.toString = stringify; editor.dispatch = dispatch; }
+          window.liveInputWork.start();
+          try { window.liveSessionReceive(held, 'input'); }
+          finally { window.liveInputWork.stop(); }
+          return window.liveInputWork.snapshot();
         },
-        setMarkdown(markdown) { window.liveSourceMemoAdapter.setMarkdown(markdown); },
-        replaceCanonical(markdown) {
-          const editor = view();
-          editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: markdown },
-            annotations: Transaction.addToHistory.of(false) });
-        },
-        filterNextDisplay() {
-          let armed = true;
-          view().dispatch({ effects: StateEffect.appendConfig.of(EditorState.transactionFilter.of(transaction => {
-            if (!armed || transaction.docChanged) return transaction;
-            armed = false;
-            return [transaction, { changes: { from: 0, insert: 'FILTER' }, sequential: true }];
-          })) });
-        },
-        filterNextInput() {
-          let armed = true;
-          view().dispatch({ effects: StateEffect.appendConfig.of(EditorState.transactionFilter.of(transaction => {
-            if (!armed || !transaction.docChanged) return transaction;
-            armed = false;
-            return [transaction, { changes: { from: 0, insert: 'FILTER' }, sequential: true }];
-          })) });
-        },
-        document() { return view().state.doc.toString(); },
+        document() { return session.materialize(); },
+        heldMarkdown() { return window.liveSessionAdapter.exportStructure(held); },
         snapshot() {
-          const snapshot = view().state.field(liveSnapshot);
-          const actual = window.liveSourceMemoAdapter.capture();
-          return { html: snapshot?.html, selection: snapshot?.selection, expectedSelection: held.selection,
-            actualHTML: actual.html, actualSelection: actual.selection };
+          const snapshot = session.current().live;
+          const actual = window.liveSessionAdapter.captureStructure();
+          return { html: snapshot?.display.toString(), selection: snapshot?.selection, expectedSelection: held.selection,
+            actualHTML: actual.display.toString(), actualSelection: actual.selection, dirty: session.isDirty() };
         },
       };`,
     },
     bundle: true, format: 'esm', write: false,
-    plugins: [{ name: 'observe-live-source', setup(builder) {
-      builder.onLoad({ filter: /[/\\]vditor-editor\.ts$/ }, async args => ({
-        contents: (await readFile(args.path, 'utf8')).replace('export async function mountVditorEditor(', 'async function mountVditorEditorActual(') + `
+    plugins: [{ name: 'observe-live-session', setup(builder) {
+      builder.onLoad({ filter: /[/\\]vditor-editor\.ts$/ }, async args => {
+        const source = await readFile(args.path, 'utf8');
+        for (const hook of ['export async function mountVditorEditor(', 'function captureStructure(): LiveSnapshot {', 'engine.vditor.lute.VditorIRDOM2Md = html => {']) {
+          if (!source.includes(hook)) throw new Error('Missing session probe hook: ' + hook);
+        }
+        return { contents: source
+          .replace('export async function mountVditorEditor(', 'async function mountVditorEditorActual(')
+          .replace('function captureStructure(): LiveSnapshot {', 'function captureStructure(): LiveSnapshot { window.recordStructureCapture();')
+          .replace('engine.vditor.lute.VditorIRDOM2Md = html => {', 'engine.vditor.lute.VditorIRDOM2Md = html => { window.recordLiveMarkdown();') + `
           export async function mountVditorEditor(host, options) {
-            const receive = options.onTransaction;
-            options.onTransaction = (capture, userEvent) => window.observeLiveInput(receive, capture, userEvent);
-            window.liveSourceMemoReceive = options.onTransaction;
+            const receive = options.onStructure;
+            options.onStructure = (capture, userEvent) => window.observeLiveStructure(receive, capture, userEvent);
+            window.liveSessionReceive = options.onStructure;
             const editor = await mountVditorEditorActual(host, options);
-            window.liveSourceMemoAdapter = editor;
+            const exportStructure = editor.exportStructure;
+            editor.exportStructure = snapshot => { window.observeStructureExport(); return exportStructure(snapshot); };
+            window.liveSessionAdapter = editor;
             editor.element.addEventListener('input', event => {
               if (event.isTrusted) window.recordLiveInput(event.inputType);
             }, true);
             return editor;
           }`,
         loader: 'ts', resolveDir: resolve('src'),
-      }));
+      };
+      });
     } }],
   }).then(result => result.outputFiles[0].text);
-  const contents = await sourceMemoModule;
+  const contents = await sessionProbeModule;
   await page.route('**/chunks/editor-*.js', route => route.fulfill({ contentType: 'text/javascript', body: contents }));
 }
 
@@ -222,7 +183,7 @@ async function openEditor(page: Page, applicationUrl: string, source: string) {
   const uri = new URL((await response.json()).url, applicationUrl).searchParams.get('uri')!;
   const original = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).text();
   await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
-  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  await expectEditorReady(page);
   return { uri, original };
 }
 
@@ -233,6 +194,21 @@ async function saveAndRead(page: Page, applicationUrl: string, uri: string) {
 }
 
 const liveEditor = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"]');
+async function expectEditorReady(page: Page) {
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+  await expect(liveEditor(page)).toBeVisible();
+}
+
+async function changeProperties(page: Page, before: string, after: string) {
+  await page.getByRole('button', { name: '编辑文档属性', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '文档属性', exact: true });
+  const properties = dialog.getByRole('textbox', { name: '文档属性', exact: true });
+  const value = await properties.inputValue();
+  expect(value).toContain(before);
+  await properties.fill(value.replace(before, after));
+  await dialog.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
 const tailLine = (page: Page) => page.locator('#live-markdown-editor [contenteditable="true"] p:visible, .cm-content:visible .cm-line').filter({ hasText: 'Tail marker' });
 
 for (const count of [8, 64]) {
@@ -326,7 +302,7 @@ for (const count of [8, 64]) {
 }
 
 for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '8', '9']) {
-  test(`delivered ${modifier}+Alt+${digit} keeps Coral IR editing and source round trips`, async ({ page, applicationUrl }) => {
+  test(`delivered ${modifier}+Alt+${digit} keeps Coral IR editing, history and saved Markdown`, async ({ page, applicationUrl }) => {
     const tail = 'Tail marker 中文😀';
     const { uri, original } = await openEditor(page, applicationUrl, '---\nfixture: shortcut\n---\nOpening paragraph\n\n' + tail);
     const ir = page.locator('#live-markdown-editor .vditor-ir [contenteditable="true"]');
@@ -365,20 +341,13 @@ for (const modifier of ['Control', 'Meta'] as const) for (const digit of ['7', '
     const edited = original.replace(tail, tail + inserted);
     await expect.poll(() => editorContent(page)).toBe(edited);
     await expect(ir.locator('p').filter({ hasText: tail })).toHaveText(tail + inserted);
-    await page.locator('button[data-mode="write"]').click();
-    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'write');
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(edited);
-    const source = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
-    await source.press('ControlOrMeta+End');
-    await page.keyboard.insertText(' SOURCE');
-    const sourceEdited = edited.replace(tail + inserted, tail + inserted + ' SOURCE');
-    await expect.poll(() => editorContent(page)).toBe(sourceEdited);
-    await page.locator('button[data-mode="live"]').click();
-    await expect(ir).toBeVisible();
-    await expect(ir.locator('p').filter({ hasText: tail })).toHaveText(tail + inserted + ' SOURCE');
     await ir.press('ControlOrMeta+End');
     await page.keyboard.insertText(' LIVE');
-    const final = sourceEdited.replace(tail + inserted + ' SOURCE', tail + inserted + ' SOURCE LIVE');
+    const final = edited.replace(tail + inserted, tail + inserted + ' LIVE');
     await expect.poll(() => editorContent(page)).toBe(final);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(final);
   });
@@ -448,9 +417,6 @@ for (const kind of ['reference', 'footnote'] as const) for (const position of ['
     await editor.press('End');
     await page.keyboard.press('Backspace');
     await expect.poll(() => editorContent(page)).toBe(original);
-    await page.locator('button[data-mode="write"]').click();
-    await expect.poll(() => editorContent(page)).toBe(original);
-    await page.locator('button[data-mode="live"]').click();
     await expect.poll(() => editorContent(page)).toBe(original);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
     const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
@@ -459,14 +425,13 @@ for (const kind of ['reference', 'footnote'] as const) for (const position of ['
   });
 }
 
-test('generated source-equal captures commit changed display and selection and skip repeated empty updates', async ({ page, applicationUrl }) => {
-  await probeSourceMemo(page);
+test('generated content-equal captures keep display and selection without source work or content history', async ({ page, applicationUrl }) => {
+  await probeSession(page);
   const { uri, original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   await expect(editor).toBeVisible();
-  const trace = await page.evaluate(original => {
-    const probe = window.liveSourceMemo;
-    probe.setMarkdown(original);
+  const trace = await page.evaluate(() => {
+    const probe = window.liveSessionProbe;
     const first = probe.retain();
     const cold = probe.deliver();
     const root = document.querySelector('#live-markdown-editor .vditor-ir [contenteditable="true"]')!;
@@ -481,97 +446,73 @@ test('generated source-equal captures commit changed display and selection and s
       const captured = probe.retain();
       const work = probe.deliver();
       const snapshot = probe.snapshot();
-      const recaptured = probe.retain();
-      const recapturedWork = probe.deliver();
       const repeated = probe.deliver();
-      rows.push({ captured, work, repeated, recaptured, recapturedWork,
-        selection: snapshot.selection, expectedSelection: snapshot.expectedSelection,
-        expanded: snapshot.html.includes('vditor-ir__node--expand') });
+      rows.push({ captured, work, repeated, selection: snapshot.selection, expectedSelection: snapshot.expectedSelection,
+        expanded: snapshot.html.includes('vditor-ir__node--expand'), dirty: snapshot.dirty });
     }
     return { first, cold, rows, source: probe.document() };
-  }, original);
-  expect(trace.first).toMatchObject({ markdown: original });
-  expect(trace.first.version).toBeGreaterThan(0);
-  expect(trace.cold).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
+  });
+  expect(trace.first.context.original).toBe(original);
+  for (const work of [trace.cold, ...trace.rows.flatMap(row => [row.work, row.repeated])]) {
+    expect(work).toMatchObject({ commits: 1, changedCommits: 0, exports: 0, markdownExports: 0, sourceTransactions: 0, sourceChanges: 0 });
+  }
   for (const [index, row] of trace.rows.entries()) {
-    expect(row.captured).toEqual(trace.first);
-    expect(row.work).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
-    expect(row.repeated).toEqual({ canonicalReads: 0, dispatches: 0, documentChanged: false });
-    expect(row.recaptured).toEqual(trace.first);
-    expect(row.recapturedWork).toEqual({ canonicalReads: 0, dispatches: 0, documentChanged: false });
+    expect(row.captured.content).toBe(trace.first.content);
+    expect(row.captured.context).toEqual(trace.first.context);
     expect(row.selection).toEqual(row.expectedSelection);
     expect(row.expanded).toBe((index + 1) % 2 === 0);
+    expect(row.dirty).toBe(false);
   }
   expect(trace.source).toBe(original);
   await editor.press('ControlOrMeta+End');
   const beforeEdit = await page.evaluate(() => {
-    window.liveSourceMemo.retain();
-    window.liveSourceMemo.deliver();
-    return window.liveSourceMemo.snapshot();
+    window.liveSessionProbe.retain();
+    window.liveSessionProbe.deliver();
+    return window.liveSessionProbe.snapshot();
   });
   await page.keyboard.insertText(' EDIT');
   await expect.poll(() => editorContent(page)).toBe(original + ' EDIT');
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect.poll(() => editorContent(page)).toBe(original);
-  const restored = await page.evaluate(() => window.liveSourceMemo.snapshot());
+  const restored = await page.evaluate(() => window.liveSessionProbe.snapshot());
   expect(restored.html).toBe(beforeEdit.html);
   expect(restored.selection).toEqual(beforeEdit.selection);
   expect(restored.actualHTML).toBe(beforeEdit.html);
   expect(restored.actualSelection).toEqual(beforeEdit.selection);
+  expect(restored.dirty).toBe(false);
   await page.getByRole('button', { name: '重做', exact: true }).click();
   await expect.poll(() => editorContent(page)).toBe(original + ' EDIT');
   expect(await saveAndRead(page, applicationUrl, uri)).toBe(original + ' EDIT');
 });
 
-test('canonical replacement and a transaction filter invalidate source equality witnesses', async ({ page, applicationUrl }) => {
-  await probeSourceMemo(page);
-  const { original } = await openEditor(page, applicationUrl, 'Alpha\n\nTail marker 中文😀');
-  await expect(page.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toBeVisible();
-  const trace = await page.evaluate(original => {
-    const probe = window.liveSourceMemo;
-    probe.setMarkdown(original);
-    probe.retain();
-    const seed = probe.deliver();
-    probe.replaceCanonical('Replacement source');
-    const changedDocument = probe.deliver();
-    const restored = probe.document();
-    probe.setMarkdown(original);
-    probe.retain();
-    probe.filterNextDisplay();
-    const filtered = probe.deliver();
-    const filterSource = probe.document();
-    const afterFilter = probe.deliver();
-    return { seed, changedDocument, restored, filtered, filterSource, afterFilter, final: probe.document() };
-  }, original);
-  expect(trace.seed).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
-  expect(trace.changedDocument).toMatchObject({ canonicalReads: 0, dispatches: 1, documentChanged: true });
-  expect(trace.restored).toBe(original);
-  expect(trace.filtered).toMatchObject({ dispatches: 1, documentChanged: true });
-  expect(trace.filterSource).toBe('FILTER' + original);
-  expect(trace.afterFilter).toMatchObject({ canonicalReads: 0, dispatches: 1, documentChanged: true });
-  expect(trace.final).toBe(original);
-});
-
-test('CRLF and CR captures do not rewrite normalized canonical source', async ({ page, applicationUrl }) => {
-  await probeSourceMemo(page);
-  await openEditor(page, applicationUrl, 'Initial note');
-  await expect(page.getByRole('textbox', { name: 'Markdown 正文', exact: true })).toBeVisible();
-  const traces = await page.evaluate(() => {
-    const probe = window.liveSourceMemo;
-    return ['A\r\n\r\nB\r\n', 'A\r\rB\r', '\uFEFF---\r\nkind: memo\r\n---\r\n\r\nA\r\n'].map(markdown => {
-      probe.replaceCanonical(markdown);
-      probe.setMarkdown(markdown);
-      const captured = probe.retain();
-      const rows = Array.from({ length: 3 }, () => probe.deliver());
-      return { markdown, captured, rows, canonical: probe.document() };
-    });
+test('property checkpoints survive display-only live captures and shared undo', async ({ page, applicationUrl }) => {
+  await probeSession(page);
+  const { uri, original } = await openEditor(page, applicationUrl, '---\ncustom: before\n---\nAlpha\n\nTail marker 中文😀');
+  await changeProperties(page, 'custom: before', 'custom: after');
+  const updated = original.replace('custom: before', 'custom: after');
+  await expect.poll(() => editorContent(page)).toBe(updated);
+  const trace = await page.evaluate(() => {
+    const probe = window.liveSessionProbe;
+    const root = document.querySelector('#live-markdown-editor [contenteditable="true"]')!;
+    const paragraph = root.lastElementChild!;
+    paragraph.classList.add('vditor-ir__node--expand');
+    const text = paragraph.firstChild!;
+    getSelection()!.setBaseAndExtent(text, text.textContent!.length, text, 1);
+    const captured = probe.retain();
+    const work = probe.deliver();
+    return { captured, work, source: probe.document(), snapshot: probe.snapshot() };
   });
-  for (const [index, trace] of traces.entries()) {
-    expect(trace.captured.markdown).toBe(trace.markdown);
-    expect(trace.captured.version).toBeGreaterThan(0);
-    for (const row of trace.rows) expect(row).toEqual({ canonicalReads: 0, dispatches: 1, documentChanged: false });
-    expect(trace.canonical).toBe(['A\n\nB\n', 'A\n\nB\n', '\uFEFF---\nkind: memo\n---\n\nA\n'][index]);
-  }
+  expect(trace.captured.context.original).toBe(updated);
+  expect(trace.work).toMatchObject({ changedCommits: 0, exports: 0, markdownExports: 0, sourceTransactions: 0, sourceChanges: 0 });
+  expect(trace.snapshot.selection).toEqual(trace.captured.selection);
+  expect(trace.source).toBe(updated);
+  await expect(liveEditor(page).locator('p').last()).toHaveText('Tail marker 中文😀');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(updated);
+  await expect(liveEditor(page).locator('p').last()).toHaveText('Tail marker 中文😀');
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
 });
 
 for (const sample of [
@@ -579,13 +520,15 @@ for (const sample of [
     + '\n\nTail marker 中文😀' },
   { name: 'a paragraph between plain tables', content: '| A | B |\n| - | - |\n| C | D |\n\nTail marker 中文😀\n\n| E | F |\n| - | - |\n| G | H |' },
 ]) {
-  test(`changed input in ${sample.name} keeps canonical transactions without full source strings`, async ({ page, applicationUrl }) => {
-    await probeSourceMemo(page);
+  test(`changed input in ${sample.name} commits structure without hidden source transactions or Markdown export`, async ({ page, applicationUrl }) => {
+    await probeSession(page);
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
     const { uri, original } = await openEditor(page, applicationUrl, sample.content);
     const editor = liveEditor(page);
     const target = 'Tail marker 中文😀';
     const paragraph = editor.locator('p').filter({ hasText: target });
     await expect(paragraph).toHaveCount(1);
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
     await paragraph.evaluate(element => {
       const root = element.closest<HTMLElement>('[contenteditable="true"]')!;
       const range = document.createRange();
@@ -601,12 +544,12 @@ for (const sample of [
     ]) {
       await page.evaluate(() => window.liveInputWork.start());
       await page.keyboard.press(action.key);
-      await expect.poll(() => page.evaluate(() => window.liveInputWork.snapshot().changedTransactions)).toBeGreaterThan(0);
+      await expect.poll(() => page.evaluate(() => window.liveInputWork.snapshot().changedCommits)).toBeGreaterThan(0);
       const work = await page.evaluate(() => window.liveInputWork.stop());
-      expect(work).toMatchObject({ rawReads: 0, modelSourceReads: 0, canonicalReads: 0, markdownReads: 0,
-        changedTransactions: 1 });
-      expect(work.modelReads).toBeGreaterThan(0);
-      expect(work.transactions).toBeGreaterThan(0);
+      expect(work).toMatchObject({ exports: 0, markdownExports: 0, sourceTransactions: 0, sourceChanges: 0, changedCommits: 1 });
+      expect(work.captures).toBeGreaterThan(0);
+      expect(work.deliveries).toBeGreaterThan(0);
+      expect(work.commits).toBeGreaterThan(0);
       expect(work.trustedInputs).toContain(action.inputType);
       updated = original.replace(target, target + action.suffix).replace('\n\n| E | F |', '\n\n\n| E | F |');
       await expect.poll(() => editorContent(page)).toBe(updated);
@@ -627,15 +570,12 @@ for (const sample of [
     await expect.poll(() => editorContent(page)).toBe(original);
     for (let index = 0; index < undone; index++) await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.locator('button[data-mode="write"]').click();
-    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'write');
-    await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.locator('button[data-mode="live"]').click();
     await expect(paragraph).toHaveText(target + 'x');
+    await page.clock.runFor(1000);
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expectEditorReady(page);
     await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
     await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(paragraph).toHaveText(target + 'x');
@@ -646,72 +586,71 @@ for (const sample of [
   });
 }
 
-test('changed source captures keep their original patch base after replacement and filtered input', async ({ page, applicationUrl }) => {
-  await probeSourceMemo(page);
-  const { original } = await openEditor(page, applicationUrl, 'Repeat\n\nRepeat\n\nTail marker 中文😀');
-  const trace = await page.evaluate(original => {
-    const probe = window.liveSourceMemo;
-    const append = (value: string) => {
-      const root = document.querySelector('#live-markdown-editor .vditor-ir [contenteditable="true"]')!;
-      root.lastElementChild!.append(document.createTextNode(value));
-    };
-    probe.setMarkdown(original); probe.retain(); probe.deliver();
-    append(' STALE');
-    const stale = probe.retain();
-    const replacement = 'R'.repeat(original.length);
-    probe.replaceCanonical(replacement);
-    const replaced = probe.document();
-    probe.deliver();
-    const restored = probe.document();
-    probe.setMarkdown(original); probe.retain(); probe.deliver();
-    append(' FILTERED');
-    const changed = probe.retain();
-    probe.filterNextInput();
-    probe.deliver();
-    const filtered = probe.document();
-    probe.deliver();
-    return { stale, replacement, replaced, restored, changed, filtered, final: probe.document() };
-  }, original);
-  expect(trace.stale.markdown).toBe(original + ' STALE');
-  expect(trace.replaced).toBe(trace.replacement);
-  expect(trace.restored).toBe(original + ' STALE');
-  expect(trace.changed.markdown).toBe(original + ' FILTERED');
-  expect(trace.filtered).toBe('FILTER' + original + ' FILTERED');
-  expect(trace.final).toBe(original + ' FILTERED');
+test('held captures keep their import context across property and live checkpoints', async ({ page, applicationUrl }) => {
+  await probeSession(page);
+  const { uri, original } = await openEditor(page, applicationUrl, '---\ncustom: before\n---\nRepeat\n\nRepeat\n\nTail marker 中文😀');
+  await page.evaluate(() => window.liveSessionProbe.retain());
+  await changeProperties(page, 'custom: before', 'custom: after');
+  const checkpoint = original.replace('custom: before', 'custom: after');
+  await expect.poll(() => editorContent(page)).toBe(checkpoint);
+  expect(await page.evaluate(() => window.liveSessionProbe.heldMarkdown())).toBe(original);
+  const displayOnly = await page.evaluate(() => {
+    window.liveSessionProbe.retain();
+    return window.liveSessionProbe.deliver();
+  });
+  expect(displayOnly).toMatchObject({ changedCommits: 0, exports: 0, markdownExports: 0, sourceTransactions: 0, sourceChanges: 0 });
+  await liveEditor(page).press('ControlOrMeta+End');
+  await page.keyboard.insertText(' LIVE');
+  const live = checkpoint + ' LIVE';
+  await expect.poll(() => editorContent(page)).toBe(live);
+  await selectRichText(liveEditor(page).locator('p').first(), 'Repeat');
+  await page.keyboard.insertText('First revised');
+  const final = live.replace('Repeat', 'First revised');
+  await expect.poll(() => editorContent(page)).toBe(final);
+  await expect(liveEditor(page).locator('p').first()).toHaveText('First revised');
+  for (const expected of [live, checkpoint, original]) {
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(expected);
+  }
+  for (const expected of [checkpoint, live, final]) {
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(expected);
+  }
+  await expect(liveEditor(page).locator('p').first()).toHaveText('First revised');
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(final);
 });
 
-for (const boundary of ['mode', 'save'] as const) {
+for (const boundary of ['properties', 'save'] as const) {
   test(`live DOM changes without input flush at the ${boundary} boundary with shared history`, async ({ page, applicationUrl }) => {
-    const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+    const { uri, original } = await openEditor(page, applicationUrl, '---\ncustom: keep\n---\nOpening paragraph\n\nTail marker 中文😀');
     const updated = original.replace('Tail marker 中文😀', 'Tail changed 中文😀');
     await liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' }).evaluate(element => { element.textContent = 'Tail changed 中文😀'; });
     await expect.poll(() => editorContent(page)).toBe(original);
-    if (boundary === 'mode') await page.locator('button[data-mode="write"]').click();
-    else expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+    if (boundary === 'properties') {
+      await page.getByRole('button', { name: '编辑文档属性', exact: true }).click();
+      await page.getByRole('dialog', { name: '文档属性', exact: true }).getByRole('button', { name: '取消', exact: true }).click();
+    } else expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     await expect.poll(() => editorContent(page)).toBe(updated);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.locator('button[data-mode="live"]').click();
     await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail changed 中文😀' })).toHaveText('Tail changed 中文😀');
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
   });
 }
 
-test('a delayed live callback cannot replace newer source edits after a mode switch', async ({ page, applicationUrl }) => {
+test('a delayed live callback cannot replace newer property edits', async ({ page, applicationUrl }) => {
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
-  const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\nTail marker 中文😀');
+  const { uri, original } = await openEditor(page, applicationUrl, '---\ncustom: before\n---\nOpening paragraph\n\nTail marker 中文😀');
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
-  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
+  const editor = liveEditor(page);
   await editor.press('ControlOrMeta+End');
   await page.keyboard.insertText(' LIVE');
   const live = original + ' LIVE';
   await expect.poll(() => editorContent(page)).toBe(live);
-  await page.locator('button[data-mode="write"]').click();
-  await editor.press('ControlOrMeta+End');
-  await page.keyboard.insertText(' SOURCE');
-  const updated = live + ' SOURCE';
+  await changeProperties(page, 'custom: before', 'custom: after');
+  const updated = live.replace('custom: before', 'custom: after');
   await expect.poll(() => editorContent(page)).toBe(updated);
   await page.clock.runFor(1000);
   await expect.poll(() => editorContent(page)).toBe(updated);
@@ -724,8 +663,7 @@ test('a delayed live callback cannot replace newer source edits after a mode swi
   await expect.poll(() => editorContent(page)).toBe(live);
   await page.getByRole('button', { name: '重做', exact: true }).click();
   await expect.poll(() => editorContent(page)).toBe(updated);
-  await page.locator('button[data-mode="live"]').click();
-  await expect(liveEditor(page).locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀 LIVE SOURCE');
+  await expect(editor.locator('p').filter({ hasText: 'Tail marker 中文😀' })).toHaveText('Tail marker 中文😀 LIVE');
 });
 
 test('a synthetic hidden visibility boundary immediately flushes live DOM changes into source and a recovery draft', async ({ page, applicationUrl }) => {
@@ -766,7 +704,7 @@ test('beforeunload flushes live DOM changes before later listeners and reload re
   }));
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
-  await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+  await expectEditorReady(page);
   expect(await page.evaluate(() => sessionStorage.getItem('coral:test-beforeunload-source'))).toBe(updated);
   await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
   await expect.poll(() => editorContent(page)).toBe(updated);
@@ -844,15 +782,10 @@ for (const sample of [
     await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
-    await page.locator('button[data-mode="write"]').click();
-    await editor.press('ControlOrMeta+End');
-    await expect(tailLine(page)).toHaveText('Tail marker 中文');
-    await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.locator('button[data-mode="live"]').click();
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expectEditorReady(page);
     await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
     await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
@@ -872,29 +805,25 @@ for (const sample of [
 ]) {
   test(`existing ${sample.command} markers can be removed with history, drafts and saved bytes`, async ({ page, applicationUrl }) => {
     const { uri, original } = await openEditor(page, applicationUrl, 'Keep this paragraph unchanged.\n\n' + sample.source);
-    await page.locator('button[data-mode="write"]').click();
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-    await editor.press('ControlOrMeta+End');
-    await editor.press('Home');
-    await editor.press('Shift+End');
-    expect(await page.evaluate(() => getSelection()?.toString())).toBe(sample.source);
+    const marked = sample.command === 'bold' ? liveEditor(page).locator('strong').first()
+      : sample.command === 'italic' ? liveEditor(page).locator('em').first() : liveEditor(page).locator('.vditor-ir__link');
+    await marked.click();
+    const visibleText = await marked.innerText();
+    await selectRichText(marked, visibleText);
     const command = page.locator(`[data-editor-command="${sample.command}"]`);
     await expect(command).toHaveAttribute('aria-pressed', 'true');
     await command.click();
     const updated = original.slice(0, -sample.source.length) + sample.text;
     await expect.poll(() => editorContent(page)).toBe(updated);
-    await command.click();
-    await expect.poll(() => editorContent(page)).toBe(original);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(original);
-    await command.click();
+    await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(updated);
     await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
     page.once('dialog', dialog => dialog.accept());
     await page.reload();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expectEditorReady(page);
     await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
     await expect.poll(() => editorContent(page)).toBe(updated);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
@@ -919,22 +848,71 @@ for (const width of [1280, 390]) {
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(original);
     await properties.click();
-    const custom = page.locator('.cm-line').filter({ hasText: 'custom: keep' });
-    await expect(custom).toBeVisible();
-    await custom.click();
-    await editor.press('Home');
-    await editor.press('Shift+End');
-    await page.keyboard.insertText('custom: changed');
+    const dialog = page.getByRole('dialog', { name: '文档属性', exact: true });
+    const fields = dialog.getByRole('textbox', { name: '文档属性', exact: true });
+    const prefix = await fields.inputValue();
+    expect(prefix).toContain('custom: keep');
+    expect(prefix).not.toContain('正文标题');
+    await fields.fill(prefix.replace('custom: keep', 'custom: cancelled'));
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await properties.click();
+    await expect(fields).toHaveValue(prefix);
+    await fields.fill(prefix.replace('custom: keep', 'custom: escaped'));
+    await fields.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await properties.click();
+    await fields.fill(prefix + '---\n');
+    await dialog.getByRole('button', { name: '应用', exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('alert')).toContainText('属性中不能包含单独一行的 ---');
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await changeProperties(page, 'custom: keep', 'custom: changed');
     const updated = await expectEditedMarkdown(page, original.replace('custom: keep', 'custom: changed'));
-    await editor.press('ControlOrMeta+End');
-    await expect(editor).toContainText('custom: changed');
-    await page.locator('button[data-mode="live"]').click();
-    await expect(properties).toBeVisible();
+    await expect(editor).not.toContainText('custom: changed');
+    await expect(liveEditor(page).locator('h1')).toContainText('正文标题');
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(updated);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     await page.screenshot({ path: testInfo.outputPath(`live-properties-${width}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   });
 }
+
+test('parenthesized math renders in live text and keeps protected boundaries', async ({ page, applicationUrl }) => {
+  const source = [
+    String.raw`Plain \(x_i\) and $y_i$.`,
+    '`' + String.raw`code \(z_i\)` + '` and ' + String.raw`[link \(q_i\)](https://example.org).`,
+    '```text\n' + String.raw`\(fenced_i\)` + '\n```',
+    String.raw`Escaped \\(literal_i\\).`,
+  ].join('\n\n');
+  const { uri, original } = await openEditor(page, applicationUrl, source);
+  const editor = liveEditor(page);
+  await expect(editor.locator('[data-tex="x_i"]')).toHaveCount(1);
+  await expect(editor.locator('[data-tex="y_i"]')).toHaveCount(1);
+  await expect(editor.locator('[data-tex="z_i"], [data-tex="q_i"], [data-tex="fenced_i"], [data-tex="literal_i"]')).toHaveCount(0);
+  const math = editor.locator('code[data-type="math-inline"]').filter({ hasText: 'x_i' });
+  const mathBounds = await math.locator('..').locator(':scope > .vditor-ir__preview').boundingBox();
+  expect(mathBounds).not.toBeNull();
+  await page.mouse.click(mathBounds!.x + mathBounds!.width / 2, mathBounds!.y + mathBounds!.height / 2);
+  await expect(math).toBeVisible();
+  await expect(math).toHaveCSS('width', /^(?!0px$)/);
+  await selectRichText(math, 'x_i');
+  await page.keyboard.insertText('w_i');
+  const updated = original.replace('x_i', 'w_i');
+  await expect.poll(() => editorContent(page)).toBe(updated);
+  await expect(editor.locator('[data-tex="w_i"]')).toHaveCount(1);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(updated);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
+});
 
 test('live writing continues lists and quotes through the real keyboard', async ({ page, applicationUrl }) => {
   for (const sample of [
@@ -954,64 +932,10 @@ test('live writing continues lists and quotes through the real keyboard', async 
   }
 });
 
-test('a partial-line code command renders the complete line and keeps undo and saved Markdown', async ({ page, applicationUrl }) => {
-  const { uri, original } = await openEditor(page, applicationUrl, 'Before paragraph\n\nAlpha selected omega\n\nAfter paragraph');
-  await page.locator('button[data-mode="write"]').click();
-  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-  await page.locator('.cm-line').filter({ hasText: 'Alpha selected omega' }).click();
-  await editor.press('Home');
-  for (let index = 0; index < 6; index++) await editor.press('ArrowRight');
-  for (let index = 0; index < 8; index++) await editor.press('Shift+ArrowRight');
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe('selected');
-  const command = page.getByRole('button', { name: '代码块', exact: true });
-  const updated = original.replace('Alpha selected omega', '```\nAlpha selected omega\n```');
-  await command.click();
-  await expect.poll(() => editorContent(page)).toBe(updated);
-  await command.click();
-  await expect.poll(() => editorContent(page)).toBe(original);
-  await command.click();
-  await expect.poll(() => editorContent(page)).toBe(updated);
-  await page.locator('button[data-mode="live"]').click();
-  await editor.press('ControlOrMeta+End');
-  await expect(liveEditor(page).locator('[data-type="code-block"] pre code').first()).toHaveText('Alpha selected omega\n');
-  expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
-  await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect.poll(() => editorContent(page)).toBe(original);
-  await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect.poll(() => editorContent(page)).toBe(updated);
-});
-
-test('a longer code fence can be removed after moving the cursor', async ({ page, applicationUrl }) => {
-  const body = 'first\n```\nsecond';
-  const { uri, original } = await openEditor(page, applicationUrl, body);
-  await page.getByRole('button', { name: '源码', exact: true }).click();
-  const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-  await page.locator('.cm-line').filter({ hasText: /^first$/ }).click();
-  await editor.press('Home');
-  await page.keyboard.down('Shift');
-  await editor.press('ArrowDown');
-  await editor.press('ArrowDown');
-  await editor.press('End');
-  await page.keyboard.up('Shift');
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe(body);
-  const command = page.getByRole('button', { name: '代码块', exact: true });
-  const updated = original.replace(body, '````\n' + body + '\n````');
-  await command.click();
-  await expect.poll(() => editorContent(page)).toBe(updated);
-  await page.locator('.cm-line').filter({ hasText: /^first$/ }).click();
-  await command.click();
-  await expect.poll(() => editorContent(page)).toBe(original);
-  await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect.poll(() => editorContent(page)).toBe(updated);
-  await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect.poll(() => editorContent(page)).toBe(original);
-  expect(await saveAndRead(page, applicationUrl, uri)).toBe(original);
-});
-
 const richTableCells = [
   { kind: 'Wiki', source: '[[Target]]', updated: '[[Target]] 中文🙂' },
-  { kind: 'image', source: '![Original image](assets/pixel.png)', updated: '![Updated image](assets/pixel.png)' },
   { kind: 'math', source: '$x^2$', updated: '$x^3$' },
+  { kind: 'image', source: '![Original image](assets/pixel.png)', updated: '![Updated image](assets/pixel.png)' },
   {
     kind: 'CJK emphasis',
     source: '这里是**“重点”**内容。 **参考答案：**不能。 这里是*“重点”*内容。',
@@ -1051,15 +975,17 @@ for (const sample of richTableCells) {
     await table.locator('tbody tr td').last().click();
     await expect(table).toBeVisible();
     await expect.poll(() => editorContent(page)).toBe(original);
-    await page.locator('button[data-mode="write"]').click();
-    await page.locator('.cm-line').filter({ hasText: line }).click();
-    await editor.press('Home');
-    await editor.press('Shift+End');
-    expect(await page.evaluate(() => getSelection()?.toString())).toBe(line);
-    await page.keyboard.insertText(line.replace(sample.source, sample.updated));
-    const updated = original.replace(sample.source, sample.updated);
-    await expect.poll(() => editorContent(page)).toBe(updated);
-    await page.locator('button[data-mode="live"]').click();
+    if (sample.kind === 'math') {
+      const code = table.locator('code[data-type="math-inline"]');
+      await expect(code).toBeVisible();
+      await expect(code).toHaveCSS('width', /^(?!0px$)/);
+      await selectRichText(code, 'x^2');
+      await page.keyboard.insertText('x^3');
+    } else {
+      await selectRichText(table.locator('tbody tr td').last(), sample.source);
+      await page.keyboard.insertText(sample.updated);
+    }
+    const updated = await expectEditedMarkdown(page, original.replace(sample.source, sample.updated));
     await editor.press('ControlOrMeta+End');
     await expectRichTable(true);
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
@@ -1075,7 +1001,7 @@ for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as 
     const { uri, original } = await openEditor(page, applicationUrl, inlineSource);
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
-    await expect(page.locator('#preview')).toBeHidden();
+    await expect(page.locator('button[data-mode], .writing-modes, #preview')).toHaveCount(0);
     await expect(page.locator('.cm-gutters')).toBeHidden();
     await expect(liveEditor(page).locator('h1')).toContainText('Live heading');
     await expect(liveEditor(page).locator('strong')).toHaveText('Bold 中文🙂');
@@ -1101,18 +1027,8 @@ for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as 
     await expect(editor).toContainText('**Bold 中文🙂**');
     await editor.press('ControlOrMeta+End');
     await expect(liveEditor(page).locator('strong')).toHaveText('Bold 中文🙂');
-    await page.locator('button[data-mode="write"]').click();
-    await expect(editor).toContainText('**Bold 中文🙂**');
-    await expect(page.locator('.cm-gutters')).toBeVisible();
-    await page.locator('button[data-mode="split"]').click();
-    await expect(page.locator('#preview strong')).toHaveText('Bold 中文🙂');
     await expect(editor).toBeVisible();
-    await page.locator('button[data-mode="preview"]').click();
-    await expect(editor).toBeHidden();
-    await expect(page.locator('#preview')).toBeVisible();
-    await page.locator('button[data-mode="live"]').click();
-    await expect(editor).toBeVisible();
-    await expect(page.locator('#preview')).toBeHidden();
+    await expect(page.locator('button[data-mode], .writing-modes, #preview')).toHaveCount(0);
     await expect.poll(() => editorContent(page)).toBe(original);
     expect(errors).toEqual([]);
   });
@@ -1146,12 +1062,7 @@ for (const sample of editableBlocks) {
       await expect(block.frameLocator('iframe').getByRole('button', { name: 'Clicked', exact: true })).toBeVisible();
       await expect.poll(() => editorContent(page)).toBe(original);
       await expect(block.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
-      await expect(page.locator('#preview iframe')).toHaveCount(0);
-      await page.locator('button[data-mode="preview"]').click();
-      await expect(page.locator('#preview iframe')).toHaveCount(1);
-      await expect(block).toBeHidden();
-      await page.locator('button[data-mode="live"]').click();
-      await expect(page.locator('#preview iframe')).toHaveCount(0);
+      await expect(page.locator('#preview')).toHaveCount(0);
       await expect(block.locator('iframe')).toHaveCount(1);
     }
     if (sample.kind === 'image') await block.locator('img').click();
@@ -1440,7 +1351,7 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
       await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
       page.once('dialog', dialog => dialog.accept());
       await page.reload();
-      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expectEditorReady(page);
       await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
       await expect.poll(() => editorContent(page)).toBe(added);
       await expectCells([...secondText, emptyRow]);
@@ -1448,7 +1359,7 @@ for (const columns of [2, 3]) for (const [seed, atom] of generatedTableAtoms.ent
       const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
       expect(await download.body()).toEqual(Buffer.from(added, 'utf8'));
       await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
-      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expectEditorReady(page);
       await expect.poll(() => editorContent(page)).toBe(added);
       await expectCells([...secondText, emptyRow]);
     }
@@ -1467,7 +1378,7 @@ test('an older preview cannot replace the current rendered block', async ({ page
     });
     expect(response.ok()).toBeTruthy();
   }
-  await openEditor(page, applicationUrl, 'Opening paragraph\n\n[[Initial target]]\n\nEnd marker');
+  const { original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\n[[Initial target]]\n\nEnd marker');
   const preview = liveEditor(page).locator('[data-coral-wiki] > .vditor-ir__preview');
   await expect(preview.getByRole('link', { name: 'Initial target', exact: true })).toBeVisible();
   let releaseOld!: () => void;
@@ -1486,14 +1397,15 @@ test('an older preview cannot replace the current rendered block', async ({ page
   });
   try {
     const editor = page.getByRole('textbox', { name: 'Markdown 正文' });
-    await page.locator('button[data-mode="write"]').click();
-    await editor.fill('Opening paragraph\n\n[[Old result]]\n\nEnd marker');
-    await page.locator('button[data-mode="live"]').click();
+    const wikiSource = liveEditor(page).locator('[data-coral-wiki] > code');
+    await selectRichText(wikiSource, '[[Initial target]]');
+    await page.keyboard.insertText('[[Old result]]');
+    await editor.press('ControlOrMeta+End');
     await oldObserved;
-    await page.locator('button[data-mode="write"]').click();
-    const current = 'Opening paragraph\n\n[[Current result]]\n\nEnd marker';
-    await editor.fill(current);
-    await page.locator('button[data-mode="live"]').click();
+    await selectRichText(wikiSource, '[[Old result]]');
+    await page.keyboard.insertText('[[Current result]]');
+    const current = original.replace('[[Initial target]]', '[[Current result]]');
+    await editor.press('ControlOrMeta+End');
     await expect(preview.getByRole('link', { name: 'Current result', exact: true })).toBeVisible();
     releaseOld();
     await oldDone;
@@ -1575,7 +1487,7 @@ for (let seed = 0; seed < 8; seed++) {
         direction: element.selectionDirection }))).toEqual({ from, to, direction: seed % 4 === 3 ? 'backward' : 'forward' });
       delayed.release();
       const editor = page.locator('.cm-content');
-      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
       await expect(editor).toBeFocused();
       await expect.poll(() => editorContent(page)).toBe(early);
       if (seed % 4 === 2 || seed % 4 === 3) {
@@ -1607,7 +1519,7 @@ test('editor handoff keeps focus on the control selected after early input', asy
     const save = page.getByRole('button', { name: '保存', exact: true });
     await expect(save).toBeFocused();
     delayed.release();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
     await expect(save).toBeFocused();
     await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
     expect(await saveAndRead(page, applicationUrl, delayed.uri)).toBe(delayed.original + 'EARLY');
@@ -1626,7 +1538,7 @@ test('editor handoff keeps an unchanged zero cursor after focus leaves the fallb
     const save = page.getByRole('button', { name: '保存', exact: true });
     await expect(save).toBeFocused();
     delayed.release();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
     await expect(save).toBeFocused();
     const editor = page.locator('.cm-content');
     await editor.focus();
@@ -1653,7 +1565,7 @@ test('editor handoff keeps early input ahead of an available recovery draft', as
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('EARLY');
     delayed.release();
-    await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
     await expect(page.locator('.cm-content')).toBeFocused();
     await expect(page.locator('.draft-notice')).toContainText('有未恢复的本地草稿');
     await expect.poll(() => editorContent(page)).toBe(delayed.original + 'EARLY');
@@ -1688,7 +1600,7 @@ for (const endsBeforeLoad of [false, true]) {
         await expect(fallback).toHaveValue(early);
         await fallback.dispatchEvent('compositionend', { data: 'EARLYMORE' });
       }
-      await expect(page.locator('button[data-mode="live"]')).toBeEnabled();
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
       await expect(page.locator('.cm-content')).toBeFocused();
       await expect.poll(() => editorContent(page)).toBe(early);
       await page.keyboard.type('LATE');

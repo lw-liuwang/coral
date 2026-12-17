@@ -21,7 +21,7 @@ async function expectCompositedMotion(page: Page, reduced: boolean) {
       cssTransition: animation instanceof CSSTransition,
       caretBlink: animation instanceof CSSAnimation && ['cm-blink', 'cm-blink2'].includes(animation.animationName)
         && target instanceof Element && target.matches('.cm-focused > .cm-scroller > .cm-cursorLayer'),
-      smallControl: target instanceof Element && target.matches('.btn, .icon-btn, .drawer-controls button, .writing-modes button, .folder-tree summary, .sidebar-nav a, .folder-tree a, .note-list-scroll a, .article-toc-scroll a, .sidebar-trash, .reading-neighbor, #save-status'),
+      smallControl: target instanceof Element && target.matches('.btn, .icon-btn, .drawer-controls button, .folder-tree summary, .sidebar-nav a, .folder-tree a, .note-list-scroll a, .article-toc-scroll a, .sidebar-trash, .reading-neighbor, #save-status'),
       duration: Number(timing?.duration ?? 0),
       iterations: timing?.iterations ?? 0,
       keyframes: keyframes.map(frame => ({ offset: frame.computedOffset, opacity: frame.opacity, easing: frame.easing })),
@@ -113,14 +113,12 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
     await page.screenshot({ path: testInfo.outputPath('reading-motion.png') });
 
     await page.getByRole('link', { name: '编辑', exact: true }).click();
-    await expect(page.locator('button[data-mode]').first()).toBeEnabled();
-    await page.getByRole('button', { name: '分栏', exact: true }).click();
-    await expect(page.locator('#preview [data-math-rendered]')).toHaveCount(motionFormulaCount);
+    await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true', { timeout: 15000 });
+    await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
+    await expect(page.locator('button[data-mode], .writing-modes, #preview')).toHaveCount(0);
+    await expect(page.locator('#live-markdown-editor [data-math-rendered]')).toHaveCount(motionFormulaCount);
     const content = await editorContent(page);
     await page.evaluate(() => {
-      const modes = document.querySelectorAll<HTMLButtonElement>('button[data-mode]');
-      for (let index = 0; index < 20; index++) modes[index % modes.length].click();
-      document.querySelector<HTMLButtonElement>('[data-mode="split"]')!.click();
       const focus = document.querySelector<HTMLButtonElement>('[data-focus-editor]')!;
       for (let index = 0; index < 13; index++) focus.click();
     });
@@ -129,7 +127,7 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
     await page.waitForTimeout(350);
     await expect(page.locator('body')).not.toHaveClass(/editor-focused/);
     await expect(page.locator('[data-focus-editor]')).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'split');
+    await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
     expect(await editorContent(page)).toBe(content);
     await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -219,32 +217,44 @@ test('paragraph edits finish diagram previews without replaying frame or error f
   expect(response.ok()).toBeTruthy();
   const created = await response.json();
   await page.goto(motionApplication.url + '/edit?' + new URLSearchParams({ uri: created.uri }));
-  await expect(page.getByRole('button', { name: '预览', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: '分栏', exact: true }).click();
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+  const editor = page.locator('#live-markdown-editor [contenteditable="true"]');
+  await expect(editor).toBeVisible();
   const rendered = async () => {
-    await expect(page.locator('#preview [data-mermaid-state="rendered"]')).toHaveCount(1);
-    await expect(page.locator('#preview [data-mermaid-state="error"] .mermaid-error')).toHaveCount(1);
-    await expect(page.locator('#preview [data-html-state="rendered"]')).toHaveCount(1);
-    await expect(page.locator('#preview .diagram-status')).toHaveCount(0);
-    await expect(page.locator('#preview .html-frame').contentFrame().getByRole('button', { name: 'Interactive diagram', exact: true })).toBeVisible();
+    await expect(editor.locator('[data-mermaid-state="rendered"]')).toHaveCount(1);
+    await expect(editor.locator('[data-mermaid-state="error"] .mermaid-error')).toHaveCount(1);
+    await expect(editor.locator('[data-html-state="rendered"]')).toHaveCount(1);
+    await expect(editor.locator('.diagram-status')).toHaveCount(0);
+    await expect(editor.locator('.html-frame').contentFrame().getByRole('button', { name: 'Interactive diagram', exact: true })).toBeVisible();
   };
   await rendered();
   await page.evaluate(() => {
     const calls: string[] = [];
-    (window as Window & { previewMotionCalls?: string[] }).previewMotionCalls = calls;
+    (window as Window & { liveMotionCalls?: string[] }).liveMotionCalls = calls;
     const animate = Element.prototype.animate;
     Element.prototype.animate = function(keyframes, options) {
-      if (this.closest('#preview') && this.matches('.mermaid-frame, .html-frame, .mermaid-error')) calls.push(String(this.className));
+      if (this.closest('#live-markdown-editor') && this.matches('.mermaid-frame, .html-frame, .mermaid-error')) calls.push(String(this.className));
       return animate.call(this, keyframes, options);
     };
   });
-  const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+  const paragraph = editor.locator(':scope > p').filter({ hasText: /^Paragraph edit \d+\.$/ });
   for (let index = 1; index <= 3; index++) {
-    await editor.fill(source.replace('Paragraph edit 0.', `Paragraph edit ${index}.`));
-    await expect(page.locator('#preview')).toContainText(`Paragraph edit ${index}.`);
+    const before = `Paragraph edit ${index - 1}.`;
+    const after = `Paragraph edit ${index}.`;
+    await expect(paragraph).toHaveText(before);
+    await paragraph.click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+End');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(before);
+    await page.keyboard.insertText(after);
+    await expect(paragraph).toHaveText(after);
+    await expect.poll(() => editorContent(page)).toContain(after);
     await rendered();
   }
-  expect(await page.evaluate(() => (window as Window & { previewMotionCalls?: string[] }).previewMotionCalls)).toEqual([]);
+  const html = editor.locator('.html-frame').contentFrame();
+  await html.getByRole('button', { name: 'Interactive diagram', exact: true }).click();
+  await expect(html.getByRole('button', { name: 'Updated', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { liveMotionCalls?: string[] }).liveMotionCalls)).toEqual([]);
 });
 
 test('blocked diagram rendering keeps its source readable in a narrow dark window', async ({ page, motionApplication }) => {

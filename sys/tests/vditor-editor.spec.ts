@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { buildVditor } from '../scripts/build-vditor.mjs';
 import type { mountVditorEditor } from '../src/vditor-editor.js';
+import type { LiveSnapshot } from '../src/editor-session.js';
 import { parser } from '@lezer/markdown';
 
 type MountedEditor = Awaited<ReturnType<typeof mountVditorEditor>>;
@@ -131,6 +132,7 @@ interface ProbeEngine {
     lute: {
       SpinVditorIRDOM(html: string): string;
       Md2VditorIRDOM(markdown: string): string;
+      VditorIRDOM2Md(html: string): string;
     };
     hint: { render(vditor: unknown): void };
     options: {
@@ -162,6 +164,9 @@ declare global {
   interface Window {
     vditorEditorFixture: MountedEditor;
     mountVditorFixture(markdown: string, renderContext?: boolean | { language: () => string | undefined }, inputTransactions?: boolean, sharedHistory?: boolean): Promise<void>;
+    mountVditorStructureFixture(markdown: string, renderContext?: boolean): Promise<void>;
+    vditorStructureTransactions: { snapshot: LiveSnapshot; userEvent: string }[];
+    vditorStructureClosedGroups: number;
     vditorProbeEngine: ProbeEngine;
     dispatchVendorInput(): string | undefined;
     scheduleVendorInput(): void;
@@ -614,6 +619,19 @@ test.beforeAll(async () => {
               redo() { window.vditorSharedHistoryCalls.redo++; } } : undefined,
             renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md',
               ...(typeof renderContext === 'object' ? renderContext : {}) } : undefined,
+          });
+        };
+        window.mountVditorStructureFixture = async (markdown, renderContext = false) => {
+          stopDispatchProbe?.();
+          window.vditorEditorFixture?.destroy();
+          window.vditorStructureTransactions = [];
+          window.vditorStructureClosedGroups = 0;
+          window.vditorEditorFixture = await mountVditorEditor(document.querySelector('#fixture-editor'), {
+            markdown,
+            onStructure: (snapshot, userEvent) => window.vditorStructureTransactions.push({ snapshot, userEvent }),
+            closeGroup: () => window.vditorStructureClosedGroups++,
+            history: { undo() {}, redo() {} },
+            renderContext: renderContext ? { vault: 'fixture', uri: 'coral://vault/fixture/Note.md' } : undefined,
           });
         };
 
@@ -4800,4 +4818,241 @@ test('source identity memo keeps a reentrant same-body reset outside the publish
   expect(checks.next.sourceVersion).not.toBe(checks.published.sourceVersion);
   expect(checks.repeated.markdown).toBe('\uFEFF');
   expect(checks.repeated.sourceVersion).toBe(checks.next.sourceVersion);
+});
+
+test('structure snapshots retain complete editable grammar and exact source at export boundaries', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const original = '\uFEFF---\r\ntitle: "中文😀"\r\n---\r\n\r\n# Heading\r\n\r\n'
+    + '- [ ] Task\r\n- List **bold**\r\n\r\n> Quote\r\n\r\n'
+    + '```js full info\r\nconst value = "😀";\r\n```\r\n\r\n'
+    + '$$\r\nx^2 + y^2\r\n$$\r\n\r\n| A | B |\r\n| --- | --- |\r\n| [[Note|标签]] | `x` |\r\n\r\n'
+    + '<div>Raw HTML</div>\r\n\r\nTail 中文😀';
+  const checks = await page.evaluate(async original => {
+    await window.mountVditorStructureFixture(original);
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const target = Array.from(root.querySelectorAll('p')).find(node => node.textContent!.includes('Tail 中文😀'))!;
+    const first = target.firstChild as Text;
+    const tail = first.splitText(4);
+    root.focus();
+    getSelection()!.setBaseAndExtent(tail, tail.length, first, 0);
+    const selected = getSelection()!.toString();
+    const beforeNodes = Array.from(root.querySelectorAll('*'));
+    const lute = window.vditorProbeEngine.vditor.lute;
+    const convert = lute.VditorIRDOM2Md;
+    let exports = 0;
+    lute.VditorIRDOM2Md = function(html) { exports++; return convert.call(this, html); };
+    try {
+      const snapshot = adapter.captureStructure();
+      const oracle = adapter.capture();
+      const keptNodes = beforeNodes.every(node => root.contains(node));
+      adapter.restoreStructure(snapshot, true);
+      const afterRestore = exports;
+      const selection = getSelection()!;
+      const range = selection.getRangeAt(0);
+      const restored = { text: selection.toString(), backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset };
+      const grammar = ['ul', 'input[type="checkbox"]', 'blockquote', '[data-type="code-block"]', '[data-type="math-block"]', 'table', '[data-type="html-block"]']
+        .map(selector => ({ selector, count: root.querySelectorAll(selector).length }));
+      const activeTarget = Array.from(root.querySelectorAll('p')).find(node => node.textContent!.includes('Tail 中文😀'))!;
+      (activeTarget.lastChild as Text).appendData(' edited');
+      const edited = adapter.captureStructure();
+      const beforeExports = exports;
+      const oldValue = adapter.exportStructure(snapshot);
+      const nextValue = adapter.exportStructure(edited);
+      adapter.restoreStructure(edited);
+      return { display: snapshot.display.toString(), oracle: oracle.html, selection: snapshot.selection, oracleSelection: oracle.selection,
+        keptNodes, selected, restored, grammar, afterRestore, beforeExports, oldValue, nextValue, afterExports: exports,
+        allEditable: Array.from(root.querySelectorAll('ul,blockquote,table,[data-type="code-block"]')).every(node => node.closest('[contenteditable="false"]') === null) };
+    } finally { lute.VditorIRDOM2Md = convert; }
+  }, original);
+  expect(checks.display).toBe(checks.oracle);
+  expect(checks.selection).toEqual(checks.oracleSelection);
+  expect(checks.keptNodes).toBe(true);
+  expect(checks.restored).toEqual({ text: checks.selected, backward: true });
+  for (const grammar of checks.grammar) expect(grammar.count, grammar.selector).toBeGreaterThan(0);
+  expect(checks.allEditable).toBe(true);
+  expect(checks.afterRestore).toBe(0);
+  expect(checks.beforeExports).toBe(0);
+  expect(checks.oldValue).toBe(original);
+  expect(checks.nextValue).toMatch(/^\uFEFF---\r\ntitle: "中文😀"\r\n---\r\n\r\n/);
+  expect(checks.nextValue).not.toMatch(/(?<!\r)\n/);
+  for (const value of ['# Heading', 'Task', 'List **bold**', '> Quote', '```js full info', 'const value = "😀";', 'x^2 + y^2', '[[Note|标签]]', '<div>Raw HTML</div>']) expect(checks.nextValue).toContain(value);
+  expect(checks.nextValue).toMatch(/Tail 中文😀 edited$/);
+  expect(checks.afterExports).toBe(2);
+});
+
+test('structure content ignores preview expansion ToC and image rendering but retains source edits', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorStructureFixture('- [ ] Task\n- List **bold**\n\n```js\nconst value = 1;\n```\n\nInline $x$.\n\n![Image](assets/pixel.svg "Caption")\n\n| A | B |\n| --- | --- |\n| Cell | Value |\n\nTail\n');
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const toc = document.createElement('div');
+    toc.setAttribute('data-type', 'toc-block');
+    toc.textContent = 'First outline';
+    root.append(toc);
+    const before = adapter.captureStructure();
+    const preview = root.querySelector<HTMLElement>('.vditor-ir__preview')!;
+    preview.replaceChildren(document.createTextNode('Rendered formula and runtime preview'));
+    preview.dataset.render = '1';
+    preview.classList.add('md-body', 'coral-editor-preview');
+    preview.contentEditable = 'false';
+    const inline = root.querySelector('[data-type="strong"]')!;
+    inline.classList.add('vditor-ir__node--expand');
+    toc.replaceChildren(document.createTextNode('New outline'));
+    const image = root.querySelector<HTMLImageElement>('[data-type="img"] > img')!;
+    image.src = '/fixture-image.svg';
+    image.parentElement!.classList.add('vditor-image');
+    image.parentElement!.setAttribute('data-image-caption', 'Caption');
+    const displayed = adapter.captureStructure();
+    inline.classList.remove('vditor-ir__node--expand');
+    inline.classList.add('vditor-ir__node--hidden');
+    root.focus();
+    const tail = Array.from(root.querySelectorAll('p')).find(node => node.textContent === 'Tail')!.firstChild!;
+    getSelection()!.setBaseAndExtent(tail, 2, tail, 2);
+    const selected = adapter.captureStructure();
+    const changes: { kind: string; changed: boolean; displayMatches: boolean }[] = [];
+    let previous = selected;
+    const edit = (kind: string, change: () => void) => {
+      change();
+      const next = adapter.captureStructure();
+      changes.push({ kind, changed: !next.content.eq(previous.content), displayMatches: next.display.toString() === adapter.capture().html });
+      previous = next;
+    };
+    edit('code', () => (root.querySelector('[data-type="code-block"] .vditor-ir__marker--pre code')!.firstChild as Text).appendData(' edited'));
+    edit('table', () => (root.querySelector('td')!.firstChild as Text).appendData(' edited'));
+    edit('list', () => root.querySelector('li')!.append(document.createTextNode(' edited')));
+    edit('task', () => root.querySelector('input[type="checkbox"]')!.setAttribute('checked', 'checked'));
+    edit('source marker', () => root.querySelector('[data-type="img"] .vditor-ir__marker--link')!.append(document.createTextNode('edited')));
+    return { displayChanged: !before.display.eq(displayed.display), contentReused: before.content === displayed.content,
+      selectionContentReused: displayed.content === selected.content, selection: selected.selection, changes };
+  });
+  expect(checks.displayChanged).toBe(true);
+  expect(checks.contentReused).toBe(true);
+  expect(checks.selectionContentReused).toBe(true);
+  expect(checks.selection).toBeDefined();
+  for (const change of checks.changes) expect(change, change.kind).toMatchObject({ changed: true, displayMatches: true });
+});
+
+test('structure input captures complete rich documents without whole-root clones or Markdown conversion', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await openEditor(page, 'Host\n');
+  const markdown = Array.from({ length: 1600 }, (_, index) => `- Item ${index} **bold** tail`).join('\n') + '\n';
+  await page.evaluate(async markdown => {
+    await window.mountVditorStructureFixture(markdown);
+    const adapter = window.vditorEditorFixture;
+    adapter.captureStructure();
+    const root = adapter.element;
+    const target = root.querySelector('li p')?.firstChild ?? root.querySelector('li')!.firstChild!;
+    root.focus();
+    getSelection()!.setBaseAndExtent(target, 3, target, 3);
+    const lute = window.vditorProbeEngine.vditor.lute;
+    const convert = lute.VditorIRDOM2Md;
+    let exports = 0;
+    lute.VditorIRDOM2Md = function(html) { exports++; return convert.call(this, html); };
+    const clone = root.cloneNode;
+    let clones = 0;
+    root.cloneNode = function(deep) { clones++; return clone.call(this, deep); };
+    const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!;
+    let reads = 0;
+    Object.defineProperty(root, 'innerHTML', { configurable: true, get() { reads++; return innerHTML.get!.call(this); }, set(value) { innerHTML.set!.call(this, value); } });
+    window.transactionCacheFixture = {
+      snapshot: () => ({ calls: exports, values: [String(clones), String(reads)], cached: null }),
+      restore() { lute.VditorIRDOM2Md = convert; root.cloneNode = clone; delete (root as { innerHTML?: string }).innerHTML; },
+    };
+  }, markdown);
+  await page.keyboard.insertText('x');
+  await expect.poll(() => page.evaluate(() => window.vditorStructureTransactions.length)).toBeGreaterThan(0);
+  const result = await page.evaluate(() => {
+    const work = window.transactionCacheFixture.snapshot();
+    window.transactionCacheFixture.restore();
+    const adapter = window.vditorEditorFixture;
+    const snapshot = adapter.captureStructure();
+    return { work, events: window.vditorStructureTransactions.map(transaction => transaction.userEvent),
+      markdown: adapter.exportStructure(snapshot), displayMatches: snapshot.display.toString() === adapter.capture().html };
+  });
+  expect(result.work).toEqual({ calls: 0, values: ['0', '0'], cached: null });
+  expect(result.events).toContain('input.type');
+  expect(result.markdown).toBe(markdown.replace('Item 0', 'Itexm 0'));
+  expect(result.displayMatches).toBe(true);
+});
+
+test('structure snapshots normalize root text runs and reconcile reordered and removed blocks', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const result = await page.evaluate(async () => {
+    await window.mountVditorStructureFixture('One\n\n- List\n\n```js\ncode\n```\n\nTail\n');
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    adapter.captureStructure();
+    const first = root.firstElementChild!;
+    root.append(first);
+    root.children[1].remove();
+    const inserted = document.createElement('p');
+    inserted.setAttribute('data-block', '0');
+    inserted.textContent = 'Inserted 中文😀';
+    root.prepend(inserted);
+    const reordered = adapter.captureStructure();
+    const reorderedMatches = reordered.display.toString() === adapter.capture().html;
+    root.prepend(document.createTextNode('root '), document.createTextNode('中文😀'));
+    root.focus();
+    getSelection()!.setBaseAndExtent(root.childNodes[1], 2, root.firstChild!, 2);
+    const fallback = adapter.captureStructure();
+    const oracle = adapter.capture();
+    adapter.restoreStructure(fallback, true);
+    return { reorderedMatches, fallbackMatches: fallback.display.toString() === oracle.html,
+      selectionMatches: JSON.stringify(fallback.selection) === JSON.stringify(oracle.selection), restoredSelection: getSelection()!.toString() };
+  });
+  expect(result).toEqual({ reorderedMatches: true, fallbackMatches: true, selectionMatches: true, restoredSelection: 'ot 中文' });
+});
+
+test('structure selections match literal UTF-16 oracles across generated Unicode text partitions', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorStructureFixture('Host\n');
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const source = 'A😀é中';
+    const selection = getSelection()!;
+    root.focus();
+    let checks = 0;
+    for (let partition = 0; partition < 32; partition++) {
+      const cuts = [0, ...Array.from({ length: 5 }, (_, index) => index + 1).filter(cut => partition & (1 << (cut - 1))), 6];
+      for (const includeEmpty of [false, true]) {
+        const paragraph = document.createElement('p');
+        paragraph.setAttribute('data-block', '0');
+        const segments = cuts.slice(1).map((to, index) => ({ from: cuts[index], node: document.createTextNode(source.slice(cuts[index], to)) }));
+        for (const segment of segments) {
+          if (includeEmpty) paragraph.append(document.createTextNode(''));
+          paragraph.append(segment.node);
+        }
+        root.replaceChildren(paragraph);
+        const last = segments.at(-1)!.node;
+        const point = (offset: number) => ({ path: [0, 0], offset });
+        for (const { from, node } of segments) {
+          for (let offset = 0; offset <= node.length; offset++) {
+            for (const direction of ['collapsed', 'forward', 'backward']) {
+              const anchor = direction === 'backward' ? last : node;
+              const anchorOffset = direction === 'backward' ? last.length : offset;
+              const focus = direction === 'forward' ? last : node;
+              const focusOffset = direction === 'forward' ? last.length : offset;
+              selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
+              const beforeNodes = Array.from(paragraph.childNodes);
+              const snapshot = adapter.captureStructure();
+              const expected = { anchor: point(direction === 'backward' ? 6 : from + offset), focus: point(direction === 'forward' ? 6 : from + offset) };
+              if (snapshot.display.toString() !== '<p data-block="0">A😀é中</p>' || JSON.stringify(snapshot.selection) !== JSON.stringify(expected)) {
+                throw new Error(`Literal selection mismatch at ${partition}/${includeEmpty}/${from}/${offset}/${direction}`);
+              }
+              if (selection.anchorNode !== anchor || selection.anchorOffset !== anchorOffset || selection.focusNode !== focus || selection.focusOffset !== focusOffset
+                || beforeNodes.some((node, index) => paragraph.childNodes[index] !== node)) throw new Error('Capture changed the active DOM or selection');
+              checks++;
+            }
+          }
+        }
+      }
+    }
+    return checks;
+  });
+  expect(checks).toBeGreaterThan(1000);
 });

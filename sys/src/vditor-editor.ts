@@ -3,6 +3,8 @@ import { ChangeSet, Text, type StateEffect } from '@codemirror/state';
 import { setLiveDisplay, setLiveSnapshot, type LiveDisplayEffect, type LiveEditorSnapshot } from './editor-history.js';
 import { IRDocument, irDocumentMarkdown, type IRDocumentUpdate } from './vditor-document.js';
 import { createVditorRenderer } from './vditor-render.js';
+import { IRStructureCapture } from './vditor-capture.js';
+import type { ImportContext, LiveSnapshot } from './editor-session.js';
 
 export interface LiveInputCapture {
   markdown: string;
@@ -71,7 +73,9 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   label?: string;
   onChange?: (markdown: string, userEvent: string) => void;
   onTransaction?: (capture: LiveInputCapture, userEvent: string) => void;
+  onStructure?: (snapshot: LiveSnapshot, userEvent: string) => void;
   beforeChange?: () => void;
+  closeGroup?: () => void;
   history?: { undo(): void; redo(): void };
   renderContext?: Parameters<typeof createVditorRenderer>[0];
 }) {
@@ -84,7 +88,8 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   let destroyed = false;
   let initialized = false;
   let restoring = false;
-  const renderer = options.renderContext && createVditorRenderer(options.renderContext);
+  let pendingUserEvent = 'input';
+  const renderer = options.renderContext && createVditorRenderer({ ...options.renderContext, frontmatter: () => source.prefix });
   if (host.hidden) renderer?.setActive(false, host);
   const engine = new module.default(host, {
     cdn: '/static/vditor', mode: 'ir', value: '', height: '100%', minHeight: 300,
@@ -94,7 +99,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     toolbarConfig: { hide: true }, icon: '',
     preview: { hljs: { enable: false }, markdown: { autoSpace: false, fixTermTypo: false }, render: { media: { enable: false } } },
     input: () => emit(),
-    dispatchIRTransaction: options.onTransaction && options.history ? () => emit() : undefined,
+    dispatchIRTransaction: (options.onTransaction || options.onStructure) && options.history ? () => emit() : undefined,
   });
   try { await engine.ready; }
   catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
@@ -120,6 +125,9 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   host.classList.add('coral-vditor');
   renderer?.render(element);
   let irDocument: IRDocument | undefined;
+  let structureDocument: IRStructureCapture | undefined;
+  let structureContext: ImportContext | undefined;
+  const structureExports = new WeakMap<LiveSnapshot, string>();
   let importContext: { original: Text; baseline: Text; prefix: Text; keepEnding: boolean } | undefined;
   let sourceMemo: {
     rawSource: IRDocumentUpdate['state']['rawSource'];
@@ -134,6 +142,8 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     importContext = undefined;
     irDocument?.destroy();
     irDocument = undefined;
+    structureDocument?.destroy();
+    structureDocument = undefined;
   };
 
   function importedMarkdown(value: string) {
@@ -142,6 +152,22 @@ export async function mountVditorEditor(host: HTMLElement, options: {
 
   function getMarkdown() {
     return importedMarkdown(engine.getValue());
+  }
+
+  function captureStructure(): LiveSnapshot {
+    if (!structureContext || structureContext.original !== original || structureContext.baseline !== baseline) structureContext = { original, baseline };
+    return (structureDocument ??= new IRStructureCapture(element)).read(structureContext);
+  }
+
+  function exportStructure(snapshot: LiveSnapshot) {
+    let markdown = structureExports.get(snapshot);
+    if (markdown === undefined) {
+      const value = engine.vditor.lute.VditorIRDOM2Md(snapshot.display.toString());
+      const context = snapshot.context;
+      markdown = importEditorMarkdown(value, context.original, splitEditorMarkdown(context.original), context.baseline);
+      structureExports.set(snapshot, markdown);
+    }
+    return markdown;
   }
 
   function readDocument() {
@@ -203,7 +229,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return capture;
   }
 
-  function emit(userEvent = 'input') {
+  function emit(userEvent = 'input', structureEvent = pendingUserEvent) {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
     renderer?.render(element);
     const capture = options.onTransaction ? captureInput() : undefined;
@@ -211,13 +237,19 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     const changed = markdown !== undefined && markdown !== previous;
     if (markdown !== undefined) previous = markdown;
     if (capture) options.onTransaction?.(capture, userEvent);
+    if (options.onStructure) options.onStructure(captureStructure(), structureEvent);
     if (changed) options.onChange?.(markdown!, userEvent);
   }
 
   const input = (event: Event) => {
     const inputType = event instanceof InputEvent ? event.inputType : '';
     const userEvent = inputType.startsWith('delete') ? 'delete' : inputType.startsWith('insertFrom') ? 'input.paste' : 'input.type';
-    queueMicrotask(() => emit(userEvent));
+    const structureEvent = event.type === 'compositionend' ? 'input.compose'
+      : inputType === 'insertText' ? 'input.type'
+      : inputType === 'deleteContentBackward' ? 'delete.backward'
+      : inputType === 'deleteContentForward' ? 'delete.forward' : 'input';
+    pendingUserEvent = structureEvent;
+    queueMicrotask(() => emit(userEvent, structureEvent));
   };
   const beforeInput = (event: InputEvent) => {
     if (event.isComposing || engine.vditor.ir.composingLock) return;
@@ -227,13 +259,23 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       else options.history.undo();
       return;
     }
+    pendingUserEvent = event.inputType === 'insertText' ? 'input.type'
+      : event.inputType === 'deleteContentBackward' ? 'delete.backward'
+      : event.inputType === 'deleteContentForward' ? 'delete.forward' : 'input';
+    if (pendingUserEvent === 'input') options.closeGroup?.();
     options.beforeChange?.();
   };
-  const compositionStart = () => options.beforeChange?.();
+  const compositionStart = () => {
+    pendingUserEvent = 'input.compose';
+    options.closeGroup?.();
+    options.beforeChange?.();
+  };
   const clipboardInput = (event: Event) => {
     if (engine.vditor.ir.composingLock) return;
+    pendingUserEvent = event.type === 'cut' ? 'delete.cut' : 'input.paste';
+    options.closeGroup?.();
     options.beforeChange?.();
-    queueMicrotask(() => emit(event.type === 'cut' ? 'delete.cut' : 'input.paste'));
+    queueMicrotask(() => emit(event.type === 'cut' ? 'delete.cut' : 'input.paste', event.type === 'cut' ? 'delete.cut' : 'input.paste'));
   };
   const checkpoint = () => {
     if (engine.vditor.ir.composingLock) return;
@@ -242,9 +284,12 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || engine.vditor.ir.composingLock) return;
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', 'Tab'].includes(event.key)) options.closeGroup?.();
     if (['Enter', 'Tab', 'Backspace', 'Delete'].includes(event.key)) {
+      pendingUserEvent = event.key === 'Backspace' ? 'delete.backward' : event.key === 'Delete' ? 'delete.forward' : 'input';
+      const structureEvent = pendingUserEvent;
       options.beforeChange?.();
-      queueMicrotask(() => emit(['Backspace', 'Delete'].includes(event.key) ? 'delete' : 'input.type'));
+      queueMicrotask(() => emit(['Backspace', 'Delete'].includes(event.key) ? 'delete' : 'input.type', structureEvent));
     }
     if (!(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
@@ -256,8 +301,10 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     }
     if (key === 'z' && !event.shiftKey) checkpoint();
     if (['b', 'i', 'k', 'u', 'l', 'j'].includes(key)) {
+      pendingUserEvent = 'input.format';
+      options.closeGroup?.();
       options.beforeChange?.();
-      queueMicrotask(() => emit('input.format'));
+      queueMicrotask(() => emit('input.format', 'input.format'));
     }
   };
   element.addEventListener('beforeinput', beforeInput, true);
@@ -266,10 +313,15 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   element.addEventListener('input', input);
   element.addEventListener('compositionend', input);
   element.addEventListener('keydown', keydown, true);
+  const closeGroup = () => options.closeGroup?.();
+  element.addEventListener('pointerdown', closeGroup, true);
+  element.addEventListener('blur', closeGroup);
 
   return {
     element,
     getMarkdown,
+    captureStructure,
+    exportStructure,
     get composing() { return engine.vditor.ir.composingLock; },
     captureDisplay() { return captureDocumentDisplay(readDocument()); },
     captureInput,
@@ -288,14 +340,29 @@ export async function mountVditorEditor(host: HTMLElement, options: {
         resetDocument();
       } finally { restoring = false; }
     },
+    restoreStructure(snapshot: LiveSnapshot, focus = false) {
+      restoring = true;
+      try {
+        original = snapshot.context.original;
+        source = splitEditorMarkdown(original);
+        baseline = snapshot.context.baseline;
+        structureContext = snapshot.context;
+        engine.restoreIRSnapshot({ html: snapshot.display.toString(), selection: snapshot.selection }, { focus });
+        renderer?.render(element);
+        resetDocument();
+      } finally { restoring = false; }
+    },
     command(command: string) {
+      pendingUserEvent = 'input.format';
+      options.closeGroup?.();
       options.beforeChange?.();
       const name = command === 'task' ? 'check' : command === 'heading' ? 'headings' : command;
       const selector = name === 'headings' ? 'button[data-tag="h2"]' : 'button';
       const button = engine.vditor.toolbar.elements[name]?.querySelector<HTMLElement>(selector);
+      if (['bold', 'italic', 'link'].includes(command)) button?.classList.toggle('vditor-menu--current', this.isActive(command));
       const eventName = navigator.userAgent.includes('iPhone') ? 'touchstart' : 'click';
       button?.dispatchEvent(new Event(eventName, { bubbles: true, cancelable: true }));
-      emit('input.format');
+      emit('input.format', 'input.format');
     },
     isActive(command: string) {
       const selection = getSelection();
@@ -323,12 +390,15 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       destroyed = true;
       sourceMemo = undefined;
       irDocument?.destroy();
+      structureDocument?.destroy();
       element.removeEventListener('input', input);
       element.removeEventListener('beforeinput', beforeInput, true);
       element.removeEventListener('compositionstart', compositionStart, true);
       for (const name of ['paste', 'cut', 'drop']) element.removeEventListener(name, clipboardInput, true);
       element.removeEventListener('compositionend', input);
       element.removeEventListener('keydown', keydown, true);
+      element.removeEventListener('pointerdown', closeGroup, true);
+      element.removeEventListener('blur', closeGroup);
       host.classList.remove('coral-vditor');
       renderer?.destroy();
       engine.destroy();

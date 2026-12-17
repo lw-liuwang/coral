@@ -147,10 +147,19 @@ export const processToolbar = (vditor: IVditor, actionBtn: Element, prefix: stri
                 const aTextElement = hasClosestByClassName(range.startContainer, "vditor-ir__link");
                 if (aTextElement) {
                     range.insertNode(document.createElement("wbr"));
-                    aElement.outerHTML = aTextElement.innerHTML;
-                } else {
-                    aElement.outerHTML = aElement.querySelector(".vditor-ir__link").innerHTML + "<wbr>";
                 }
+                const brackets = aElement.querySelectorAll(":scope > .vditor-ir__marker--bracket");
+                const labelRange = document.createRange();
+                labelRange.setStartAfter(brackets[0]);
+                labelRange.setEndBefore(brackets[1]);
+                const label = labelRange.extractContents();
+                label.querySelectorAll(".vditor-ir__link").forEach((element) => {
+                    element.replaceWith(...Array.from(element.childNodes));
+                });
+                if (!aTextElement) {
+                    label.appendChild(document.createElement("wbr"));
+                }
+                aElement.replaceWith(label);
             }
         } else if (commandName === "italic") {
             removeInline(range, vditor, "em");

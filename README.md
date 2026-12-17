@@ -2,7 +2,7 @@
 
 Coral is a self-hosted knowledge base that reads and writes Markdown files directly on disk. Write in Obsidian, read and edit in the web interface, or let an AI agent search and update documents through MCP. All three use the same files.
 
-The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Click formatted content to edit its source. Source, split, and preview views are also available. Undo/redo and local browser drafts use the same Markdown document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
+The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Click formatted content to edit it. Undo/redo and local browser drafts use the same document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
 The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.1 release notes](sys/docs/releases/3.4.1.md) for writing changes, package names, and verification limits.
 
@@ -114,11 +114,11 @@ Notes opened from results retain a return-to-search action with the original que
 
 New notes default to the current directory. Expand the location control to choose another folder. When adding a language to an ordinary note, confirm the source language and Coral selects the other language; an existing association identifies the missing version automatically.
 
-The editor starts in one writing pane. Headings, emphasis, links, lists, and tasks show their format as you write. Click formatted text or a table cell to edit it. Click a code, formula, or diagram preview to edit its Markdown. Use Document properties to edit frontmatter. Source, split, and preview views remain available.
+The editor has one writing pane with no view selector. Headings, emphasis, links, lists, and tasks show their format as you write. Click formatted text or a table cell to edit it. Click a code, formula, or diagram preview to edit its Markdown.
 
-The writing pane uses a local [Vditor fork](sys/vendor/vditor/README.md). Live edits can change Markdown spacing. Source mode edits the Markdown text directly. The editor keeps the original Markdown until you edit it.
+The writing pane uses a local [Vditor fork](sys/vendor/vditor/README.md). Live edits can change Markdown spacing. The editor keeps the original Markdown until you edit it. If the engine cannot load, or you start typing before it is ready, the page keeps a text editor so you can continue writing and saving.
 
-Select **文档属性** to open source mode and edit frontmatter. Select **书写** to return to live editing. Each format action has its own undo step.
+Select **文档属性** to edit the YAML frontmatter in a dialog. Select **应用** to keep the change, or **取消** to leave it unchanged. Property changes and format actions have their own undo steps.
 
 Each editing page keeps its own local browser drafts. A single draft matching the current disk version is restored automatically; otherwise the editor offers recovery choices. Directory pages also list unsaved drafts. Discarding a draft can be undone, and the undo option survives a reload. Typing during a save leaves the newer text as an unsubmitted draft. If another program changes the disk version, saving stops and offers the latest version and a complete draft download for comparison. Older-format drafts retain a recovery path.
 

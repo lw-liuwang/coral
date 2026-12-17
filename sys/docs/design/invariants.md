@@ -1097,9 +1097,13 @@ error and unchanged-disk checks. The original independent heading check
 remains. These finite cases allow removal of one duplicate model. They
 do not prove all Markdown forms, crash schedules, or every invariant.
 
-## Live editor source and history
+## Legacy live editor source and history
 
-The application uses Vditor IR mode for live editing. CodeMirror provides
+This section describes the former application path. Compatibility APIs
+and their direct tests still use it. The application now uses the
+[editor session](editor-session.md) described in the next section.
+
+The legacy host uses Vditor IR mode for live editing. CodeMirror provides
 source editing and the shared Markdown document. Saves, drafts, counts,
 and dirty-state checks read that document. Vditor converts its editable
 DOM to Markdown through the host adapter and compatibility codec. The
@@ -1115,12 +1119,12 @@ source and live edits. Inverse history effects store HTML changes and
 selection context. Selection and preview updates can replace the current
 snapshot without adding an undo step.
 
-The current host does not change canonical source in transactions with
-`Transaction.addToHistory.of(false)`. The two explicit nonhistorical
+The former application host did not change canonical source in
+transactions with `Transaction.addToHistory.of(false)`. The two explicit nonhistorical
 dispatches leave canonical source unchanged. The shared
 history extension does not support arbitrary nonhistorical source changes.
 A pure-state counterexample starts with `A`, appends live `B`, appends
-source-only `C` outside history, and then calls undo. The current extension
+source-only `C` outside history, and then calls undo. The legacy extension
 throws a change-set length error. CodeMirror alone restores `AC`. Other
 schedules can restore source with a mismatched live snapshot. No ordinary
 host producer was found for this unsupported input. These are executable
@@ -1146,11 +1150,61 @@ constructed HTML strings, not browser DOM trees.
 The [Vditor browser fixtures](../../tests/vditor-editor.spec.ts) exercise
 the source fork and host adapter. The
 [application editor cases](../../tests/live-editor.spec.ts) exercise the
-mounted editor, source mode, history, drafts, and saving. These fixed
+mounted editor session, history, drafts, and saving. These fixed
 browser scenarios do not prove all DOM paths, Markdown conversions,
-browser schedules, or native Windows IME behavior. The current solver has
-no model for the new history extension or Vditor. No formal proof of this
-editor is supplied.
+browser schedules, or native Windows IME behavior. The session model below
+does not model the legacy CodeMirror history extension or Vditor.
+
+## Structured editor session
+
+The [session properties](../../tests/editor-session.property.test.ts)
+check mixed live and source edits against an independent history stack.
+They cover undo, redo, branches, selection updates, no-op captures,
+saved frames, copied selection paths, and deferred export. Fixed cases
+retain Unicode and exact CRLF or CR source checkpoints.
+
+The live adapter captures immutable display and content values. Known
+preview, expansion, table-of-contents, and resolved-image changes do not
+change content identity. Other source markers and attributes remain in
+that identity. The [adapter cases](../../tests/vditor-editor.spec.ts)
+exercise these rules with real DOM and Lute, including normalized text
+selection paths and large lists.
+
+A separate browser probe checks 1,000 finite DOM and selection changes
+against full vendor snapshots. Display and selection agree in that run.
+An injected preview span inside link text supplies a boundary
+counterexample: changing its text retains content identity but changes
+Lute export. Fixed Markdown-import and HTML-paste probes do not produce
+that shape. Content equality is not a general invariant for arbitrary DOM
+injection. Records remain in workspace `tmp/structure-review-20261217/`.
+
+The [session browser cases](../../tests/editor-session.spec.ts) exercise
+the actual writing page. They check live input and document-property
+history, frontmatter, exact saved bytes, and input after a submitted save.
+The [composition cases](../../tests/editor-session-composition.spec.ts)
+check the engine-load failure fallback through Chromium's composition
+interface. The normal writing page has no source, split, or preview tabs.
+These are finite checks. They do not establish native Windows IME
+behavior, constant input cost, or a formal proof of the session.
+
+An independent session probe checks 16,384 compatible history steps and
+85,504 retained-frame reads. It also supplies API boundary counterexamples.
+Attaching unmatched live content can retain old raw source. Passing changed
+content as selection does not commit that change. External mutable frames
+can change later reads or dirty checks. Reordered save acknowledgements
+can restore an older baseline. The current host imports before attaching,
+captures selection before content changes, keeps submitted frames, and
+serializes saves. These producer rules are model preconditions, not
+properties of arbitrary API calls. Records remain in workspace
+`tmp/structured-production-20261217/session-invariant-audit.md`.
+
+A separate transition model checks selected session rules under explicit
+premises. Fourteen proof queries return UNSAT, and each premise set is
+satisfiable. Removing compatible attachment or snapshot-pure export gives
+two SAT counterexamples. The model treats history joining as an arbitrary
+Boolean. It does not prove the TypeScript implementation, Lute, DOM
+equality, IME, or input grouping. Source correspondence is a manual review.
+Records remain in workspace `tmp/structured-production-20261217/session-proof/`.
 
 ## Generated Vditor table editing
 

@@ -1,9 +1,10 @@
-# Incremental IR document and shared history
+# Legacy IR source projection and CodeMirror history
 
-`src/vditor-document.ts` maintains source and display values for a checked
-part of Vditor IR. The application captures its source, display, and
-selection together for shared CodeMirror history. Unsupported content
-keeps the complete export path. This integration makes no latency claim.
+`src/vditor-document.ts` and `src/editor-history.ts` provide the legacy
+source projection and CodeMirror history API. Adapter tests still use this
+API. The application uses the [editor session](editor-session.md) instead.
+The remaining sections describe the legacy host contract. They do not
+describe the current application input path.
 
 ## Accepted content
 
@@ -99,15 +100,15 @@ rejection, the complete getter runs before the complete vendor snapshot.
 The getter can remove empty style attributes. A later accepted read starts
 fresh. Capture does not change the public input notification baseline.
 
-The application receives each input capture through `onTransaction`,
+The legacy host receives each input capture through `onTransaction`,
 including captures whose Markdown is unchanged. For unchanged Markdown,
 it records display and selection changes without adding a history step.
 It skips an empty display patch only when the display Text is the same
 object and the selection, original, and baseline are unchanged.
-Replacement and fallback effects keep their commit path. The application
+Replacement and fallback effects keep their commit path. The legacy host
 does not capture again.
 Save, mode changes, visibility loss, and unload use the same input capture.
-The application accepts input callbacks only in live mode. A delayed vendor
+The legacy host accepts input callbacks only in live mode. A delayed vendor
 callback after a mode change must not replace newer source-mode edits.
 The public `onChange` callback still fires only for changed Markdown.
 Callers without `onTransaction` keep complete input export and do not start
@@ -140,17 +141,17 @@ final Markdown is equal. Refusal, replacement, restore, and destroy clear
 the result. Every new result gets a new version object, including for the
 shared empty Text. Public getters and string snapshots keep their paths.
 
-The application can skip its canonical string read after an exact source
+The legacy host can skip its canonical string read after an exact source
 comparison. It retains the compared document object and source version
 only if the display commit leaves that document object unchanged. Both
-identities must match on a later capture. The application still checks
+identities must match on a later capture. The legacy host still checks
 the current display and selection. Changed input uses the existing full
 comparison and contiguous replacement. A successful changed dispatch does
 not establish equality: CodeMirror can normalize CRLF and CR to LF.
 The live-mode guard runs before this shortcut.
 
-The CodeMirror document is the application's current Markdown source.
-After mounting, the application removes the fallback textarea. It does
+The CodeMirror document is the legacy host's current Markdown source.
+After mounting, the legacy host removes the fallback textarea. It does
 not keep a hidden form input with a second current copy. A `formdata`
 listener exports the current document as `content`. This listener does
 not capture live DOM changes. Submit keeps its explicit live capture

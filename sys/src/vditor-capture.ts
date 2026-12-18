@@ -24,6 +24,10 @@ function cleanContent(root: Element) {
   const elements = [root];
   for (let index = 0; index < elements.length; index++) {
     const element = elements[index];
+    if (element.hasAttribute('data-coral-wiki')) {
+      element.classList.remove('vditor-ir__node');
+      element.querySelectorAll(':scope > .vditor-ir__preview').forEach(preview => preview.remove());
+    }
     if (element.classList.contains('vditor-ir__preview')) {
       element.replaceChildren();
       for (const attribute of Array.from(element.attributes)) element.removeAttribute(attribute.name);

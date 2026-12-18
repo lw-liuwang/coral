@@ -1508,6 +1508,11 @@ settings. The browser cases compare cached and fresh mapping, reject a
 different source key, and check real selections and unchanged exports.
 These finite cases do not prove all Lute inputs or native input schedules.
 
+Wiki preview children and the preview node class belong to display only.
+The Wiki code marker remains part of content. Rendering a preview must not
+create an undo step or clear redo. Generated browser cases check Unicode
+targets and labels, preview changes, source edits, export and restoration.
+
 A selection wholly before the body, with frontmatter present, moves to
 the document properties selection. The dialog opens automatically only
 if the source editor still has focus. Otherwise the selected control

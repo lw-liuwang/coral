@@ -8,6 +8,7 @@ declare global {
   interface Window {
     startupEngine: { ready: boolean; imports: string[]; conversions: string[]; returnedHTML: boolean[] };
     startupAfterImport?: () => void;
+    startupCopied?: string[];
   }
 }
 
@@ -127,6 +128,75 @@ async function activeDraft(page: Page, uri: string) {
       .sort((left, right) => right.updated - left.updated)
       .map(record => ({ content: record.content as string, version: record.version as string }))[0] ?? null;
   }, uri);
+}
+
+for (const [kind, content] of Object.entries({
+  plain: 'Plain 中文😀\n\nTail',
+  rich: '## Heading\n\n**Marked** and *italic* with `inline code`.\n\nTail',
+  code: '```js\nconst value = 1;\n```',
+  wiki: 'Before [[Missing note|Label]] after\n\nTail',
+  math: 'Before \\(x + y\\) after\n\nTail',
+  html: '<div>Safe HTML</div>',
+  image: '![image](missing-image.png)\n\nTail',
+  reference: '![image][picture]\n\n[picture]: missing-image.png "Title"\n\nTail',
+})) {
+  test(`untouched ${kind} startup preserves exact source through history edits drafts and save`, async ({ page, applicationUrl }) => {
+    const pending = await openVditorPending(page, applicationUrl, 'Untouched ' + kind, content);
+    const save = page.getByRole('button', { name: '保存', exact: true });
+    try {
+      await save.focus();
+      await releaseLive(page, pending.release);
+      await expect(save).toBeFocused();
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+      if (kind === 'code') {
+        await page.evaluate(() => {
+          window.startupCopied = [];
+          document.execCommand = command => {
+            if (command === 'copy') {
+              const textarea = document.activeElement as HTMLTextAreaElement;
+              window.startupCopied!.push(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd));
+            }
+            return true;
+          };
+        });
+        await page.locator('#live-markdown-editor pre.vditor-ir__preview').hover();
+        await page.locator('#live-markdown-editor .vditor-copy__button').click();
+        expect(await page.evaluate(() => window.startupCopied)).toEqual(['const value = 1;']);
+      }
+      const live = page.locator('#live-markdown-editor [contenteditable="true"]').first();
+      expect(pending.original.endsWith(content)).toBe(true);
+      let typed: string;
+      if (kind === 'code') {
+        await live.locator('pre.vditor-ir__preview').click();
+        await page.keyboard.press('End');
+        await page.keyboard.insertText(' // Changed 中文😀');
+        typed = pending.original.replace('const value = 1;', 'const value = 1; // Changed 中文😀');
+      } else {
+        await live.locator(':scope > p').last().click();
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.insertText('Replacement 中文😀');
+        typed = pending.original.slice(0, -content.length) + 'Replacement 中文😀';
+      }
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await expect.poll(async () => (await activeDraft(page, pending.uri))?.content).toBe(typed);
+      await save.click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(typed, 'utf8'));
+    } finally {
+      pending.release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
 }
 
 for (const resource of ['**/static/vditor/index.js', '**/static/vditor/dist/js/lute/lute.min.js']) {

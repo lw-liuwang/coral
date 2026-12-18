@@ -4482,6 +4482,61 @@ test('legacy space input keeps its callback reference across synchronous style c
   }
 });
 
+test('wiki preview activation preserves canonical content across generated Unicode targets and labels', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const cases = ['目标😀', 'Target with spaces'].flatMap(target => ['中文 <>& é😀', 'Label with spaces', ''].map(label => ({ target, label })));
+  for (const [index, { target, label }] of cases.entries()) {
+    const newline = index % 2 === 0 ? '\n' : '\r\n';
+    const prefix = (index % 2 === 0 ? '' : '\uFEFF') + ['---', 'title: Wiki', '---', '', ''].join(newline);
+    const original = prefix + `Before [[${target}|${label}]] after${newline}${newline}Tail${newline}`;
+    const nextTarget = `Next target 中文😀 ${index}`;
+    const expected = prefix + `Before [[${nextTarget}|${label}]] after${newline}${newline}Tail${newline}`;
+    const imported = await page.evaluateHandle(async original => {
+      document.querySelector<HTMLElement>('#fixture-editor')!.hidden = true;
+      await window.mountVditorStructureFixture(original, true);
+      getSelection()!.removeAllRanges();
+      const adapter = window.vditorEditorFixture;
+      const snapshot = adapter.captureStructure();
+      adapter.setActive(true);
+      return { snapshot };
+    }, original);
+    await expect(page.locator('#fixture-editor [data-coral-wiki] .vditor-ir__preview a')).toHaveAttribute('href', '/fixture-wiki-target');
+    const result = await page.evaluate(({ imported, nextTarget, label }) => {
+      const adapter = window.vditorEditorFixture;
+      const before = imported.snapshot;
+      const displayed = adapter.captureStructure();
+      const displayChanged = !before.display.eq(displayed.display);
+      const wiki = adapter.element.querySelector('[data-coral-wiki]')!;
+      const preview = wiki.querySelector(':scope > .vditor-ir__preview')!;
+      preview.textContent = 'Changed preview <>& 中文😀';
+      const changedPreview = adapter.captureStructure();
+      wiki.classList.remove('vditor-ir__node');
+      preview.remove();
+      const removedPreview = adapter.captureStructure();
+      wiki.classList.add('vditor-ir__node');
+      wiki.append(preview);
+      const restoredPreview = adapter.captureStructure();
+      const previews = [displayed, changedPreview, removedPreview, restoredPreview];
+      const unchanged = previews.map(snapshot => before.content.eq(snapshot.content));
+      const original = adapter.exportStructure(before);
+      const rendered = previews.map(snapshot => adapter.exportStructure(snapshot));
+      const marker = adapter.element.querySelector('[data-coral-wiki] > code.vditor-ir__marker')!;
+      marker.textContent = `[[${nextTarget}|${label}]]`;
+      const edited = adapter.captureStructure();
+      const changed = !displayed.content.eq(edited.content);
+      const updated = adapter.exportStructure(edited);
+      adapter.restoreStructure(before);
+      const undone = adapter.getMarkdown();
+      adapter.restoreStructure(edited);
+      return { unchanged, displayChanged, changed, original, rendered, updated, undone,
+        redone: adapter.getMarkdown(), retained: adapter.exportStructure(before) };
+    }, { imported, nextTarget, label });
+    expect(result, original).toEqual({ unchanged: [true, true, true, true], displayChanged: true, changed: true, original,
+      rendered: [original, original, original, original], updated: expected, undone: original, redone: expected, retained: original });
+    await imported.dispose();
+  }
+});
+
 test('structure content stays stable across display selection and discarded capture boundaries', async ({ page }) => {
   const editor = await openEditor(page, 'First😀\n\nLast中文\n');
   const result = await editor.evaluate(root => {

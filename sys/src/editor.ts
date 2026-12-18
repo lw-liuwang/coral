@@ -290,9 +290,10 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
       if (!live) sourceEditor.requestMeasure();
     }
     fallbackTextarea!.hidden = live || Boolean(sourceEditor);
-    updateCount(); updateFormatState();
+    updateCount();
   }
   showEditor(false);
+  updateFormatState();
   const propertiesDialog = document.createElement('dialog');
   propertiesDialog.className = 'document-properties';
   propertiesDialog.setAttribute('aria-label', '文档属性');
@@ -553,6 +554,7 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
     sourceEditor = undefined;
     pendingEditor.stop();
     fallbackTextarea!.remove();
+    updateFormatState();
     surface.dataset.editorReady = 'true';
     document.addEventListener('selectionchange', updateFormatState);
   }).catch(async () => {
@@ -562,6 +564,7 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
     liveHost.remove();
     ensureSourceEditor();
     showEditor(false);
+    updateFormatState();
     surface.dataset.editorReady = 'true';
     status.textContent = '实时编辑暂不可用，仍可书写和保存';
   });

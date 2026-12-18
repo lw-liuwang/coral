@@ -1521,6 +1521,12 @@ For a range that crosses metadata and body, its metadata endpoint projects
 to body offset zero. This does not exactly retain the original range.
 Only an active source editor transfers focus to the live editor.
 
+The initial live toolbar state is read after the live snapshot is restored
+and the pending editor is removed, before the surface reports ready.
+Generated browser cases check all four format states at that boundary.
+They also check forward and backward Unicode ranges, a caret, focus,
+and exact source. These finite cases do not prove all editor schedules.
+
 Composition delays both editor module mounting and the live handoff.
 The wait includes a task after composition ends and checks for a new
 active composition before it continues. Composition input forms one

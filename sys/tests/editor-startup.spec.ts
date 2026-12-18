@@ -9,6 +9,10 @@ declare global {
     startupEngine: { ready: boolean; imports: string[]; conversions: string[]; returnedHTML: boolean[] };
     startupAfterImport?: () => void;
     startupCopied?: string[];
+    startupHandoff?: {
+      mode: string | undefined; pressed: (string | null)[]; text: string;
+      anchor: number | null; focus: number | null; focused: boolean; source: string;
+    };
   }
 }
 
@@ -128,6 +132,69 @@ async function activeDraft(page: Page, uri: string) {
       .sort((left, right) => right.updated - left.updated)
       .map(record => ({ content: record.content as string, version: record.version as string }))[0] ?? null;
   }, uri);
+}
+
+for (const [command, content, selector] of [
+  ['bold', 'Before **Alpha 中文😀 Omega** after', '[data-type="strong"]'],
+  ['italic', 'Before *Alpha 中文😀 Omega* after', '[data-type="em"]'],
+  ['link', 'Before [Alpha 中文😀 Omega](https://example.invalid/manual) after', '[data-type="a"]'],
+  ['code', '```js\nAlpha 中文😀 Omega\n```', '[data-type="code-block"]'],
+]) for (const direction of ['forward', 'backward', 'caret']) {
+  test(`ready toolbar matches early ${command} ${direction} selection`, async ({ page, applicationUrl }) => {
+    const pending = await openVditorPending(page, applicationUrl, 'Ready format ' + command + ' ' + direction, content);
+    const payload = 'Alpha 中文😀 Omega';
+    const from = payload.indexOf('中文😀');
+    const to = from + '中文😀'.length;
+    const anchor = direction === 'forward' ? from : to;
+    const focus = direction === 'backward' ? from : to;
+    try {
+      await page.locator('textarea#editor').evaluate((field, { payload, anchor, focus, direction }) => {
+        const start = field.value.indexOf(payload);
+        field.focus();
+        field.setSelectionRange(start + Math.min(anchor, focus), start + Math.max(anchor, focus),
+          direction === 'backward' ? 'backward' : 'forward');
+      }, { payload, anchor, focus, direction });
+      expect(await page.locator('textarea#editor').evaluate(field => ({
+        anchor: field.selectionDirection === 'backward' ? field.selectionEnd : field.selectionStart,
+        focus: field.selectionDirection === 'backward' ? field.selectionStart : field.selectionEnd,
+      }))).toEqual({ anchor: pending.original.indexOf(payload) + anchor, focus: pending.original.indexOf(payload) + focus });
+      await page.evaluate(({ payload, selector }) => {
+        const surface = document.querySelector<HTMLElement>('.writing-surface')!;
+        const observer = new MutationObserver(() => {
+          if (surface.dataset.editorReady !== 'true') return;
+          observer.disconnect();
+          const live = surface.querySelector<HTMLElement>('#live-markdown-editor [contenteditable="true"]')!;
+          const selection = getSelection();
+          const point = (node: Node | null | undefined, offset: number | undefined) => {
+            if (!(node instanceof Text) || !live.contains(node) || node.parentElement?.closest('.vditor-ir__preview')
+              || !node.parentElement?.closest(selector)) return null;
+            const start = node.data.indexOf(payload);
+            return start < 0 ? null : offset! - start;
+          };
+          window.startupHandoff = {
+            mode: surface.dataset.mode,
+            pressed: ['bold', 'italic', 'link', 'code'].map(command => surface.querySelector(`[data-editor-command="${command}"]`)!.getAttribute('aria-pressed')),
+            text: selection?.toString() ?? '',
+            anchor: point(selection?.anchorNode, selection?.anchorOffset),
+            focus: point(selection?.focusNode, selection?.focusOffset),
+            focused: document.activeElement === live,
+            source: new FormData(surface.closest('form')!).get('content') as string,
+          };
+        });
+        observer.observe(surface, { attributes: true, attributeFilter: ['data-editor-ready'] });
+      }, { payload, selector });
+      await releaseLive(page, pending.release);
+      expect(await page.evaluate(() => window.startupHandoff)).toEqual({
+        mode: 'live', pressed: ['bold', 'italic', 'link', 'code'].map(value => String(value === command)),
+        text: direction === 'caret' ? '' : '中文😀', anchor, focus, focused: true, source: pending.original,
+      });
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+    } finally {
+      pending.release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
 }
 
 for (const [kind, content] of Object.entries({

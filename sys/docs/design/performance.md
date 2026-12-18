@@ -1984,3 +1984,50 @@ for these fixtures. Old responses range from 1,582 to 6,548 bytes.
 This measures a warm version request. It does not measure first open,
 directory navigation, typing, native Windows input, or whole-application
 speed. The evidence remains in workspace `tmp/reading-version-20261218/`.
+
+## Initial live toolbar state
+
+The live handoff now reads the initial format state after it restores the
+snapshot and removes the pending editor. It still updates the toolbar
+before it reports ready. The old order read selection before restoring the live snapshot. Twelve
+generated browser cases found an unpressed format button at readiness,
+although the live selection was inside that format. The corrected order
+passes those cases. This is a behavior fix, with no measured speed gain.
+
+Production CPU profiles first identified the early selection read as a
+possible cost. Those profiles include sampling and automation costs.
+They do not establish a native layout cause or a speedup.
+
+A separate, frozen Linux Chromium A/B/B/A comparison completed all 96
+planned starts: 16 warmups and 80 measured starts. Each version has ten
+measured starts per file. All content, focus, history and transport checks
+passed. No sample was retried, removed, trimmed or replaced in that run.
+The following values use nearest-rank median and p95. With ten samples,
+p95 is the largest value in each group.
+
+| File | Old median, ms | New median, ms | Old p95, ms | New p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Short plain | 188.4 | 201.4 | 243.1 | 243.6 |
+| Plain, 1600 paragraphs | 347.8 | 369.0 | 488.2 | 544.3 |
+| Rich inline, 1600 paragraphs | 1507.8 | 1586.1 | 1751.0 | 2540.8 |
+| Long frontmatter and body | 371.3 | 394.1 | 421.8 | 503.8 |
+
+Every new median is slower in this run. The rich-file old block medians
+also drift from 1409.9 to 1677.0 ms. The new block medians are 1664.2 and
+1503.4 ms. This finite run does not isolate the cause of the slow samples
+or establish that the change has no performance cost.
+
+Timing starts before the held real Lute request is released. It ends at
+the ready attribute notification. Save keeps focus and no text is entered.
+The interval includes automation and loopback costs. The next animation
+frame is also recorded. Neither value measures physical paint. Early
+typing, Windows input, directory navigation and whole-application speed
+are outside this comparison.
+
+An earlier comparison failed because the copied candidate program had no
+execute permission. It retained 48 old-version starts and 48 unattempted
+candidate records. That failed run remains separate. No earlier sample is
+used in the complete comparison. Evidence remains in workspace
+`tmp/startup-cpu-20261218/`. The complete comparison is in
+`performance-confirmation/run-01/`; the failed one is in
+`performance/run-01/` below that evidence directory.

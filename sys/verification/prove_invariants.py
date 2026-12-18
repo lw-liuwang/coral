@@ -1,4 +1,4 @@
-"""Check arithmetic, ownership, cache, and link models."""
+"""Check arithmetic, ownership, cache, link, and session models."""
 
 import argparse
 import hashlib
@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 
 import z3
+
+from prove_session import run as check_session, verify_source as verify_session_source
 
 
 SOURCES = {
@@ -469,6 +471,7 @@ def main():
     parser.add_argument("--output", type=Path, help="Save queries and results to this directory")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    verify_session_source(root / "src/editor-session.ts")
     for relative, expected in SOURCES.items():
         text = (root / relative).read_text(encoding="utf-8")
         actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -508,8 +511,22 @@ def main():
         results.append(result)
         if actual != expected:
             raise SystemExit(f"Unexpected proof result: {result}")
+    session = check_session(root / "src/editor-session.ts", args.output / "session" if args.output else None)
+    results.extend({**result, "name": "session_" + result["name"]} for result in session["results"])
+    all_expected = all(result["actual"] == result["expected"] for result in results) and session["all_expected"]
     report = {
-        "solver": z3.get_version_string(), "sources": SOURCES, "checks": results,
+        "solver": z3.get_version_string(),
+        "sources": {**SOURCES, "src/editor-session.ts": session["source_sha256_start"]},
+        "checks": results,
+        "session": session,
+        "summary": {
+            "all_expected": all_expected,
+            "checks": len(results),
+            "unsat": sum(result["actual"] == "unsat" for result in results),
+            "sat": sum(result["actual"] == "sat" for result in results),
+            "session_proof_preconditions_sat": sum(result["preconditions_actual"] == "sat" for result in session["results"]),
+            "solver_queries": len(results) + sum(result["preconditions_actual"] is not None for result in session["results"]),
+        },
         "source_functions": {
             "rust/markdown.rs::Links::new": RUST_LINK_KEYS_SHA256,
             **{f"rust/vault.rs::{name}": hashlib.sha256(formula.encode("utf-8")).hexdigest()
@@ -522,7 +539,8 @@ def main():
     if args.output:
         (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
+    return 0 if all_expected else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

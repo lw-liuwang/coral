@@ -756,6 +756,53 @@ async function selectRichText(block: Locator, text: string) {
   }, text);
 }
 
+type LinkSelection = 'start' | 'middle' | 'end' | 'forward' | 'backward' | 'destination';
+
+async function selectRichLink(block: Locator, text: string, selection: LinkSelection) {
+  await block.evaluate((element, { text, selection }) => {
+    element.closest<HTMLElement>('[contenteditable="true"]')!.focus();
+    if (selection === 'destination') {
+      const destination = element.querySelector('.vditor-ir__marker--link')!.firstChild!;
+      getSelection()!.setBaseAndExtent(destination, 1, destination, 1);
+      return;
+    }
+    const brackets = element.querySelectorAll(':scope > .vditor-ir__marker--bracket');
+    const label = document.createRange();
+    label.setStartAfter(brackets[0]); label.setEndBefore(brackets[1]);
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let content = '';
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      if (!label.intersectsNode(node)) continue;
+      nodes.push(node); content += node.data;
+    }
+    if (content !== text) throw new Error(`Link label mismatch: ${JSON.stringify({ content, text })}`);
+    const point = (offset: number) => {
+      let position = 0;
+      for (const current of nodes) {
+        if (offset <= position + current.length) return [current, offset - position] as const;
+        position += current.length;
+      }
+      const last = nodes.at(-1);
+      if (!last) throw new Error('Link label has no text node');
+      return [last, last.length] as const;
+    };
+    if (selection === 'forward' || selection === 'backward') {
+      const start = point(0), end = point(content.length);
+      const anchor = selection === 'forward' ? start : end;
+      const focus = selection === 'forward' ? end : start;
+      getSelection()!.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
+      return;
+    }
+    const characters = Array.from(content);
+    const offsets = { start: 0, middle: characters.slice(0, Math.ceil(characters.length / 2)).join('').length,
+      end: content.length };
+    const caret = point(offsets[selection]);
+    getSelection()!.setBaseAndExtent(caret[0], caret[1], caret[0], caret[1]);
+  }, { text, selection });
+}
+
 const inlineSource = '# Live heading\n\n**Bold 中文🙂** and *emphasis* with [link](https://example.com).\n\n- First item\n- Second item\n\n- [ ] Pending task\n- [x] Finished task\n\n> Quoted text\n\nEnd marker';
 
 for (const sample of [
@@ -830,6 +877,54 @@ for (const sample of [
     expect(await saveAndRead(page, applicationUrl, uri)).toBe(updated);
     const bytes = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).body();
     expect(bytes.equals(Buffer.from(updated, 'utf8'))).toBeTruthy();
+  });
+}
+
+const richLinkLabels = [
+  { kind: 'plain', label: 'Plain 中文😀 label', visible: 'Plain 中文😀 label', source: '[Plain 中文😀 label](https://example.org/plain)' },
+  { kind: 'emphasis', label: '**Bold 中文😀** and *emphasis*', visible: 'Bold 中文😀 and emphasis', source: '[**Bold 中文😀** and *emphasis*](https://example.org/rich "Keep title")' },
+  { kind: 'code-strike', label: 'prefix `code` and ~~strike~~ suffix', visible: 'prefix code and strike suffix', source: '[prefix `code` and ~~strike~~ suffix](https://example.org/code)' },
+  { kind: 'mixed', label: '中文 **bold** `code` *em* 😀', visible: '中文 bold code em 😀', source: '[中文 **bold** `code` *em* 😀](https://example.org/mixed)' },
+] as const;
+
+for (const sample of richLinkLabels) for (const selection of ['start', 'middle', 'end', 'forward', 'backward', 'destination'] as const) {
+  test(`generated ${sample.kind} link removal keeps its complete label from ${selection}`, async ({ page, applicationUrl }) => {
+    const source = 'Opening 中文😀.\n\n' + sample.source + '\n\nTail marker 中文😀';
+    const { uri, original } = await openEditor(page, applicationUrl, source);
+    const link = liveEditor(page).locator('[data-type="a"]');
+    await expect(link).toHaveCount(1);
+    await selectRichLink(link, sample.label, selection);
+    const selected = await link.evaluate(() => {
+      const selected = getSelection()!;
+      const range = selected.getRangeAt(0);
+      const start = range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? range.startContainer as Element : range.startContainer.parentElement;
+      return { text: selected.toString(), collapsed: selected.isCollapsed,
+        backward: !selected.isCollapsed && selected.anchorNode === range.endContainer && selected.anchorOffset === range.endOffset,
+        insideLabel: Boolean(start?.closest('.vditor-ir__link')) };
+    });
+    expect(selected).toMatchObject({ text: selection === 'forward' || selection === 'backward' ? sample.visible : '',
+      collapsed: selection !== 'forward' && selection !== 'backward', backward: selection === 'backward' });
+    if (sample.kind === 'plain') expect(selected.insideLabel).toBe(selection !== 'destination');
+    const command = page.locator('[data-editor-command="link"]');
+    await expect(command).toHaveAttribute('aria-pressed', 'true');
+    await command.click();
+    const expected = original.replace(sample.source, sample.label);
+    await expect.poll(() => editorContent(page)).toBe(expected);
+    await expect(liveEditor(page).locator('[data-type="a"]')).toHaveCount(0);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(expected);
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await expectEditorReady(page);
+    await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+    await expect.poll(() => editorContent(page)).toBe(expected);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(expected);
+    expect(await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }))).body())
+      .toEqual(Buffer.from(expected, 'utf8'));
   });
 }
 

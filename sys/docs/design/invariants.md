@@ -272,7 +272,7 @@ python -m venv ..\output\coral-proof-env
 ..\output\coral-proof-env\Scripts\python.exe verification\prove_invariants.py --output ..\output\coral-proof
 ```
 
-[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **33 UNSAT results and 14 SAT counterexamples**.
+[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **47 UNSAT results and 16 SAT counterexamples**. It also requires SAT for the fourteen session proof premise sets. The session queries and their source snapshot are in the `session` subdirectory. Without `--output`, the command prints results without proof files.
 
 The former live selection queries and source fingerprint are retired
 with the unused CodeMirror live module. The remaining queries do not
@@ -1173,13 +1173,32 @@ serializes saves. These producer rules are model preconditions, not
 properties of arbitrary API calls. Records remain in workspace
 `tmp/structured-production-20261217/session-invariant-audit.md`.
 
-A separate transition model checks selected session rules under explicit
-premises. Fourteen proof queries return UNSAT, and each premise set is
-satisfiable. Removing compatible attachment or snapshot-pure export gives
-two SAT counterexamples. The model treats history joining as an arbitrary
-Boolean. It does not prove the TypeScript implementation, Lute, DOM
-equality, IME, or input grouping. Source correspondence is a manual review.
-Records remain in workspace `tmp/structured-production-20261217/session-proof/`.
+The [session transition model](../../verification/prove_session.py) checks
+selected session rules through the same solver entry point. It requires
+fourteen UNSAT proof results and a separate SAT result for each premise
+set. Removing compatible attachment or snapshot-pure export gives two SAT
+counterexamples. A source digest guard binds the model to the reviewed
+session implementation after normalizing UTF-8 line endings. Source
+correspondence remains a manual review.
+The model assumes immutable owned frames, compatible representation
+changes, snapshot-pure export, and ordered save acknowledgements. History
+joining is an arbitrary Boolean. The model does not prove the TypeScript
+implementation, Lute, DOM equality, IME, or input grouping. Earlier records
+remain in workspace `tmp/structured-production-20261217/session-proof/`.
+
+## Generated Vditor link removal
+
+The application browser suite crosses four link labels with six selections.
+Labels include plain text, strong and emphasis, code and strike, Chinese,
+and emoji. Selections include three caret positions, both directions,
+and the destination. Fixed visible text checks the selected label.
+The plain label cases also check both toolbar branches through the actual
+selection ancestry.
+
+The real toolbar must remove only the link wrapper. A separate literal
+gives the complete expected Markdown label, including its inline marks.
+Each case checks undo, redo, draft reload, saved source, and UTF-8 download
+bytes. This finite domain does not prove arbitrary labels or selections.
 
 ## Generated Vditor table editing
 

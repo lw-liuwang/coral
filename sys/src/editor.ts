@@ -530,7 +530,8 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
     await pendingEditor.waitForComposition();
     while (sourceEditor?.composing) await new Promise<void>(resolve => setTimeout(resolve, 16));
   }
-  void mountVditorEditor(liveHost, { markdown: session.materialize(), label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
+  void mountVditorEditor(liveHost, { markdown: async () => { await waitForSourceInput(); return session.materialize(); },
+    label: fallbackTextarea.getAttribute('aria-label') ?? 'Markdown 正文', beforeChange: rememberLiveSelection,
     renderContext: { vault, uri, contextUri: previewContextUri, language: () => language?.value },
     onStructure: receiveLiveInput, closeGroup: () => session.closeGroup(), history: { undo: commands.undo, redo: commands.redo } }).then(async editor => {
     await waitForSourceInput();

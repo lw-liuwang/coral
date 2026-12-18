@@ -4,6 +4,13 @@ import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { editorContent } from './editor-content.js';
 
+declare global {
+  interface Window {
+    startupEngine: { ready: boolean; imports: string[] };
+    startupAfterImport?: () => void;
+  }
+}
+
 const test = base.extend<{ applicationUrl: string }>({
   applicationUrl: async ({}, use) => {
     const temporaryRoot = resolve(process.env.CORAL_TEST_TMP ?? '../tmp');
@@ -49,16 +56,37 @@ async function createNote(page: Page, applicationUrl: string, title: string, con
   return { uri, downloadUrl, original: await downloaded.text() };
 }
 
-async function openVditorPending(page: Page, applicationUrl: string, title: string, content: string) {
+async function openVditorPending(page: Page, applicationUrl: string, title: string, content: string,
+  resource = '**/static/vditor/index.js') {
   const note = await createNote(page, applicationUrl, title, content);
+  await page.route('**/static/vditor/index.js', route => route.fulfill({ contentType: 'text/javascript', body: `
+    import Vditor from '/static/vditor/index.js?startup-engine';
+    export default class extends Vditor {
+      constructor(...args) {
+        super(...args);
+        const probe = window.startupEngine = { ready: false, imports: [] };
+        this.ready = this.ready.then(() => {
+          const setValue = this.setValue;
+          this.setValue = (markdown, clearStack) => {
+            probe.imports.push(markdown);
+            const result = setValue.call(this, markdown, clearStack);
+            const afterImport = window.startupAfterImport;
+            window.startupAfterImport = undefined;
+            afterImport?.();
+            return result;
+          };
+          probe.ready = true;
+        });
+      }
+    }` }));
   let release!: () => void;
   let observed!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requested = new Promise<void>(resolve => { observed = resolve; });
-  await page.route('**/static/vditor/index.js', async route => {
+  await page.route(resource, async route => {
     observed();
     await gate;
-    await route.continue();
+    await route.fallback();
   });
   try {
     const editorLoaded = page.waitForResponse(response => /\/chunks\/editor-[^/]+\.js$/.test(response.url()));
@@ -95,6 +123,68 @@ async function activeDraft(page: Page, uri: string) {
   }, uri);
 }
 
+for (const resource of ['**/static/vditor/index.js', '**/static/vditor/dist/js/lute/lute.min.js']) {
+  for (const [seed, body] of ['Plain 中文😀', '**Marked** and `code`', '| A | B |\n| --- | --- |\n| 中 | 😀 |'].entries()) {
+    test(`first real import uses current input after ${resource.endsWith('index.js') ? 'module' : 'Lute'} loading, seed ${seed}`, async ({ page, applicationUrl }) => {
+      const content = `## Body ${seed}\n\n${body}\n\nTail`;
+      const pending = await openVditorPending(page, applicationUrl, 'Latest startup ' + seed, content, resource);
+      const textarea = page.locator('textarea#editor');
+      const inserted = ' EARLY' + seed;
+      try {
+        await textarea.press('ControlOrMeta+End');
+        await page.keyboard.insertText(inserted);
+        const typed = pending.original + inserted;
+        await expect.poll(() => editorContent(page)).toBe(typed);
+        await releaseLive(page, pending.release);
+        expect(await page.evaluate(() => window.startupEngine.imports)).toEqual([content + inserted]);
+        await expect.poll(() => editorContent(page)).toBe(typed);
+        await page.getByRole('button', { name: '撤销', exact: true }).click();
+        await expect.poll(() => editorContent(page)).toBe(pending.original);
+        await page.getByRole('button', { name: '重做', exact: true }).click();
+        await expect.poll(() => editorContent(page)).toBe(typed);
+        await page.getByRole('button', { name: '保存', exact: true }).click();
+        await expect(page.locator('#save-status')).toHaveText('已保存');
+        expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(typed, 'utf8'));
+      } finally {
+        pending.release();
+        await page.unrouteAll({ behavior: 'wait' });
+      }
+    });
+  }
+}
+
+test('input after the initial source read is imported before live handoff', async ({ page, applicationUrl }) => {
+  const content = 'Before\n\nTail';
+  const pending = await openVditorPending(page, applicationUrl, 'Late startup input', content);
+  const textarea = page.locator('textarea#editor');
+  try {
+    await textarea.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' EARLY');
+    await page.evaluate(() => {
+      window.startupAfterImport = () => {
+        const textarea = document.querySelector<HTMLTextAreaElement>('textarea#editor')!;
+        textarea.value += ' LATE';
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: ' LATE' }));
+      };
+    });
+    await releaseLive(page, pending.release);
+    const typed = pending.original + ' EARLY LATE';
+    expect(await page.evaluate(() => window.startupEngine.imports)).toEqual([content + ' EARLY', content + ' EARLY LATE']);
+    await expect.poll(() => editorContent(page)).toBe(typed);
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(pending.original + ' EARLY');
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect.poll(() => editorContent(page)).toBe(typed);
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(typed, 'utf8'));
+  } finally {
+    pending.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
 for (const replace of [false, true]) {
   test(`pending native ${replace ? 'selected replacement' : 'append'} composition survives engine release as one history step`, async ({ page, applicationUrl }) => {
     const time = Date.now();
@@ -113,7 +203,8 @@ for (const replace of [false, true]) {
       await expect(textarea).toHaveValue(replace ? pending.original.replace('Before\n\nTail', '中') : pending.original + '中');
       pending.release();
       const live = page.locator('#live-markdown-editor [contenteditable="true"]');
-      await expect(live).toContainText('Tail');
+      await expect.poll(() => page.evaluate(() => window.startupEngine?.ready)).toBe(true);
+      expect(await page.evaluate(() => window.startupEngine.imports)).toEqual([]);
       await expect(live).toBeHidden();
       expect(await source!.evaluate(element => element.isConnected)).toBeTruthy();
       await expect(textarea).toBeVisible();

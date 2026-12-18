@@ -53,7 +53,7 @@ function loadStylesheet() {
 }
 
 export async function mountVditorEditor(host: HTMLElement, options: {
-  markdown: string;
+  markdown: string | (() => string | Promise<string>);
   label?: string;
   onStructure: (snapshot: LiveSnapshot, userEvent: string) => void;
   beforeChange?: () => void;
@@ -63,7 +63,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
 }) {
   const moduleUrl = '/static/vditor/index.js';
   const [module] = await Promise.all([import(moduleUrl) as Promise<VditorModule>, loadStylesheet()]);
-  let original = options.markdown;
+  let original = typeof options.markdown === 'string' ? options.markdown : '';
   let source = splitEditorMarkdown(original);
   let baseline = '';
   let destroyed = false;
@@ -83,8 +83,13 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     input: () => emit(),
     dispatchIRTransaction: () => emit(),
   });
-  try { await engine.ready; }
-  catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
+  try {
+    await engine.ready;
+    if (typeof options.markdown === 'function') {
+      original = await options.markdown();
+      source = splitEditorMarkdown(original);
+    }
+  } catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
   installVditorCompatibility(engine.vditor.lute);
   const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md.bind(engine.vditor.lute);
   let exportedHTML: string | undefined;

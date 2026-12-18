@@ -1442,6 +1442,11 @@ editor traces checked those separate boundaries.
 The eager client creates one session while the native textarea is in use.
 The textarea stays editable while the editor module and Vditor load.
 Observed input, selections, composition and undo use this same session.
+The mount reads its initial source from the session after the engine is ready
+and observed composition has ended. It does not import an earlier source
+snapshot while the engine loads. The handoff still waits for source input and
+checks the current source again. Input after the first read can require another
+import. Direct adapter callers can still supply a fixed source string.
 The normal path does not create CodeMirror. An explicit source command,
 such as formatting or search during loading, creates it when needed.
 A Vditor JavaScript or stylesheet failure also creates it. An editor

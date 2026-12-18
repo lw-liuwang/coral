@@ -6,7 +6,7 @@ import { editorContent } from './editor-content.js';
 
 declare global {
   interface Window {
-    startupEngine: { ready: boolean; imports: string[] };
+    startupEngine: { ready: boolean; imports: string[]; conversions: string[]; returnedHTML: boolean[] };
     startupAfterImport?: () => void;
   }
 }
@@ -64,12 +64,18 @@ async function openVditorPending(page: Page, applicationUrl: string, title: stri
     export default class extends Vditor {
       constructor(...args) {
         super(...args);
-        const probe = window.startupEngine = { ready: false, imports: [] };
+        const probe = window.startupEngine = { ready: false, imports: [], conversions: [], returnedHTML: [] };
         this.ready = this.ready.then(() => {
+          const convert = this.vditor.lute.Md2VditorIRDOM;
+          this.vditor.lute.Md2VditorIRDOM = markdown => {
+            probe.conversions.push(markdown);
+            return convert.call(this.vditor.lute, markdown);
+          };
           const setValue = this.setValue;
           this.setValue = (markdown, clearStack) => {
             probe.imports.push(markdown);
             const result = setValue.call(this, markdown, clearStack);
+            probe.returnedHTML.push(typeof result === 'string');
             const afterImport = window.startupAfterImport;
             window.startupAfterImport = undefined;
             afterImport?.();
@@ -137,6 +143,9 @@ for (const resource of ['**/static/vditor/index.js', '**/static/vditor/dist/js/l
         await expect.poll(() => editorContent(page)).toBe(typed);
         await releaseLive(page, pending.release);
         expect(await page.evaluate(() => window.startupEngine.imports)).toEqual([content + inserted]);
+        const probe = await page.evaluate(() => window.startupEngine);
+        expect(probe.returnedHTML).toEqual([true]);
+        expect(probe.conversions).toHaveLength(2);
         await expect.poll(() => editorContent(page)).toBe(typed);
         await page.getByRole('button', { name: '撤销', exact: true }).click();
         await expect.poll(() => editorContent(page)).toBe(pending.original);
@@ -171,6 +180,8 @@ test('input after the initial source read is imported before live handoff', asyn
     await releaseLive(page, pending.release);
     const typed = pending.original + ' EARLY LATE';
     expect(await page.evaluate(() => window.startupEngine.imports)).toEqual([content + ' EARLY', content + ' EARLY LATE']);
+    expect(await page.evaluate(() => window.startupEngine.returnedHTML)).toEqual([true, true]);
+    expect(await page.evaluate(() => window.startupEngine.conversions)).toHaveLength(3);
     await expect.poll(() => editorContent(page)).toBe(typed);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(() => editorContent(page)).toBe(pending.original + ' EARLY');

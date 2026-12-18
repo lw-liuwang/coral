@@ -18,7 +18,8 @@ type Fixture = {
 declare global {
   interface Window {
     sourceSelectionReady: Promise<void>;
-    mapFixtureSourceSelection: (body: string, selection: Parameters<typeof mapSourceSelection>[2]) => ReturnType<typeof mapSourceSelection>;
+    mapFixtureSourceSelection: (body: string, selection: Parameters<typeof mapSourceSelection>[2], imported?: Parameters<typeof mapSourceSelection>[3]) => ReturnType<typeof mapSourceSelection>;
+    sourceSelectionImports: string[];
     sourceSelectionEngine: {
       getValue(): string;
       vditor: { ir: { element: HTMLElement }; lute: Parameters<typeof mapSourceSelection>[0] };
@@ -86,7 +87,13 @@ window.sourceSelectionReady = (async () => {
   installVditorCompatibility(engine.vditor.lute);
   engine.setValue('Engine sentinel.', true);
   window.sourceSelectionEngine = engine;
-  window.mapFixtureSourceSelection = (body, selection) => mapSourceSelection(engine.vditor.lute, body, selection);
+  window.mapFixtureSourceSelection = (body, selection, imported) => {
+    window.sourceSelectionImports = [];
+    return mapSourceSelection({
+      Md2VditorIRDOM(markdown) { window.sourceSelectionImports.push(markdown); return engine.vditor.lute.Md2VditorIRDOM(markdown); },
+      VditorIRDOM2Md(html) { return engine.vditor.lute.VditorIRDOM2Md(html); },
+    }, body, selection, imported);
+  };
 })();`,
     },
     bundle: true, format: 'esm', write: false,
@@ -137,10 +144,18 @@ test('maps source payload and direction without changing the engine and marks sy
     const engineHTML = engine.vditor.ir.element.innerHTML;
     const engineValue = engine.getValue();
     const root = document.createElement('div');
-    root.innerHTML = lute.Md2VditorIRDOM(body);
+    const importedHTML = lute.Md2VditorIRDOM(body);
+    root.innerHTML = importedHTML;
     root.normalize();
     const baseline = lute.VditorIRDOM2Md(root.innerHTML);
     const mapped = window.mapFixtureSourceSelection(body, { anchor: position(fixture.anchor), head: position(fixture.head) });
+    const uncachedImports = window.sourceSelectionImports;
+    const cached = window.mapFixtureSourceSelection(body, { anchor: position(fixture.anchor), head: position(fixture.head) },
+      { markdown: body, html: importedHTML });
+    const cachedImports = window.sourceSelectionImports;
+    const mismatched = window.mapFixtureSourceSelection(body, { anchor: position(fixture.anchor), head: position(fixture.head) },
+      { markdown: body + ' changed', html: '<p>Wrong cached document</p>' });
+    const mismatchedImports = window.sourceSelectionImports;
     root.contentEditable = 'true';
     document.body.append(root);
     const atPath = (path: number[]) => path.reduce<Node | undefined>((node, index) => node?.childNodes[index], root);
@@ -168,7 +183,8 @@ test('maps source payload and direction without changing the engine and marks sy
       selected = selection.toString();
       backward = anchor.compareBoundaryPoints(Range.START_TO_START, focus) > 0;
     }
-    const result = { id: fixture.id, valid, exact: mapped.exact, selected, backward,
+    const result = { id: fixture.id, valid, exact: mapped.exact, selected, backward, mapped, cached, mismatched,
+      uncachedImports, cachedImports, mismatchedImports,
       exportUnchanged: lute.VditorIRDOM2Md(root.innerHTML) === baseline,
       engineUnchanged: engine.getValue() === engineValue && engine.vditor.ir.element.innerHTML === engineHTML };
     selection.removeAllRanges();
@@ -178,6 +194,12 @@ test('maps source payload and direction without changing the engine and marks sy
   for (const [index, fixture] of scenarios.entries()) {
     const result = results[index];
     expect(result.valid, fixture.id).toBeTruthy();
+    expect(result.cached, fixture.id).toEqual(result.mapped);
+    expect(result.mismatched, fixture.id).toEqual(result.mapped);
+    expect(result.uncachedImports[0], fixture.id).toBe(fixture.body.replace(/\r\n?/g, '\n'));
+    expect(result.cachedImports, fixture.id).toEqual(result.uncachedImports.slice(1));
+    expect(result.cachedImports.length, fixture.id).toBeGreaterThan(0);
+    expect(result.mismatchedImports, fixture.id).toEqual(result.uncachedImports);
     expect(result.exportUnchanged && result.engineUnchanged, fixture.id).toBeTruthy();
     expect(result.exact, fixture.id).toBe(fixture.exact !== false);
     if (fixture.exact !== false) {

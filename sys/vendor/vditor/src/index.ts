@@ -261,7 +261,8 @@ class Vditor extends VditorMethod {
 
     /** 设置编辑器内容 */
     public setValue(markdown: string, clearStack = false) {
-        this.vditor.ir.element.innerHTML = this.vditor.lute.Md2VditorIRDOM(markdown);
+        const html = this.vditor.lute.Md2VditorIRDOM(markdown);
+        this.vditor.ir.element.innerHTML = html;
         this.vditor.ir.element
             .querySelectorAll(".vditor-ir__preview[data-render='2']")
             .forEach((item: HTMLElement) => {
@@ -282,6 +283,7 @@ class Vditor extends VditorMethod {
         if (clearStack) {
             this.clearStack();
         }
+        return html;
     }
 
     /** 空块 */

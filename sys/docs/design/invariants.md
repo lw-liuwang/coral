@@ -1497,6 +1497,17 @@ Syntax positions that have no exact point use a bounded search of nearby
 positions. If that search fails, the point moves to a body edge. These
 projections do not exactly retain the original source range.
 
+The mapper can reuse the raw IR returned by the most recent body import.
+The stored Markdown must equal the normalized body exactly. A different
+body uses a new Lute import. The adapter consumes this stored result on
+its first source selection capture and clears it on snapshot restore.
+It never uses rendered live HTML as the mapper baseline. The detached
+DOM parse, normalization, baseline export, caret imports, and equality
+checks still run. This reuse assumes the same Lute instance and converter
+settings. The browser cases compare cached and fresh mapping, reject a
+different source key, and check real selections and unchanged exports.
+These finite cases do not prove all Lute inputs or native input schedules.
+
 A selection wholly before the body, with frontmatter present, moves to
 the document properties selection. The dialog opens automatically only
 if the source editor still has focus. Otherwise the selected control

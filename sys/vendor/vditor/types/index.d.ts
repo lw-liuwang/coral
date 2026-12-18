@@ -877,7 +877,7 @@ interface VditorEditor {
     getValue(): string;
     captureIRSnapshot(): IIRSnapshot;
     restoreIRSnapshot(snapshot: IIRSnapshot, options?: {focus?: boolean}): void;
-    setValue(markdown: string, clearStack?: boolean): void;
+    setValue(markdown: string, clearStack?: boolean): string;
     destroy(): void;
 }
 

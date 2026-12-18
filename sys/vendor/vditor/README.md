@@ -6,7 +6,8 @@ The npm release source is the base for the fork.
 The application uses this fork for live editing.
 The fork has one editable mode: IR (instant rendering).
 It does not build the upstream SV or WYSIWYG editing engines.
-Coral provides source, split, and preview views in its host editor.
+Coral uses one live writing surface.
+It keeps a source editor for loading failures.
 This fork does not keep the complete upstream editor API.
 The mode option accepts only `ir`.
 It has no edit-mode menu, mode shortcuts, or SV preview-mode API.
@@ -27,6 +28,10 @@ The host must load the CSS before it shows the editor.
 Use `await editor.ready` to wait for the language file and Lute.
 The promise rejects if a required library does not load.
 `destroy()` stops the stored editor timers and removes the input callbacks.
+
+`setValue(markdown, clearStack)` returns the raw IR HTML from Lute.
+This is the string before code previews and outline work change the DOM.
+The host can reuse it for the same Markdown and converter settings.
 
 `captureIRSnapshot()` returns IR HTML and optional selection endpoints.
 Each endpoint uses a child-node path and a node offset.

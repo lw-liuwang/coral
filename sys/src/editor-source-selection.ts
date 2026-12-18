@@ -32,9 +32,9 @@ function removeExpansion(root: Element) {
   }
 }
 
-function createPointMapper(lute: SourceLute, body: string) {
+function createPointMapper(lute: SourceLute, body: string, importedHTML?: string) {
   const caret = '\u2038';
-  const root = parseIR(lute.Md2VditorIRDOM(body));
+  const root = parseIR(importedHTML ?? lute.Md2VditorIRDOM(body));
   const baselineExport = lute.VditorIRDOM2Md(root.innerHTML);
   removeExpansion(root);
   const baselineHTML = root.innerHTML;
@@ -142,8 +142,9 @@ function nearbyOffsets(body: string, offset: number, tree: ReturnType<typeof par
     .sort((left, right) => Math.abs(left - offset) - Math.abs(right - offset) || left - right).slice(0, 8);
 }
 
-export function mapSourceSelection(lute: SourceLute, body: string, selection: SourceSelection): { selection: LiveSelection; exact: boolean } {
-  const mapper = createPointMapper(lute, body);
+export function mapSourceSelection(lute: SourceLute, body: string, selection: SourceSelection,
+  imported?: { markdown: string; html: string }): { selection: LiveSelection; exact: boolean } {
+  const mapper = createPointMapper(lute, body, imported?.markdown === body ? imported.html : undefined);
   let tree: ReturnType<typeof parser.parse> | undefined;
   const mapPoint = (offset: number) => {
     const exact = isSourceBoundary(body, offset) && mapper.pointAt(offset);

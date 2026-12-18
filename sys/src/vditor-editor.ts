@@ -14,7 +14,7 @@ interface VditorInstance {
   ready: Promise<void>;
   vditor: VditorState;
   getValue(): string;
-  setValue(markdown: string, clearStack: boolean): void;
+  setValue(markdown: string, clearStack: boolean): string;
   restoreIRSnapshot(snapshot: { html: string; selection?: LiveSnapshot['selection'] }, options?: { focus?: boolean }): void;
   focus(): void;
   destroy(): void;
@@ -102,7 +102,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     }
     return exportedMarkdown;
   };
-  engine.setValue(source.body, true);
+  let sourceImport: { markdown: string; html: string } | undefined = { markdown: source.body, html: engine.setValue(source.body, true) };
   baseline = engine.getValue();
   initialized = true;
   const element = engine.vditor.ir.element;
@@ -133,11 +133,13 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   }
 
   function captureSourceSelection(selection?: SourceSelection): LiveSnapshot {
+    const imported = sourceImport;
+    sourceImport = undefined;
     if (!selection) return captureStructure();
     const normalized = splitEditorMarkdown(original.replace(/\r\n?/g, '\n'));
     const prefix = normalized.prefix.length;
     const bodySelection = { anchor: Math.max(0, selection.anchor - prefix), head: Math.max(0, selection.head - prefix) };
-    const mapped = mapSourceSelection(engine.vditor.lute, normalized.body, bodySelection).selection;
+    const mapped = mapSourceSelection(engine.vditor.lute, normalized.body, bodySelection, imported).selection;
     for (const point of [mapped.anchor, mapped.focus]) {
       const node = point.path.reduce((node, index) => node.childNodes[index], element as Node);
       const parent = node instanceof Element ? node : node.parentElement;
@@ -246,6 +248,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     restoreStructure(snapshot: LiveSnapshot, focus = false) {
       restoring = true;
       try {
+        sourceImport = undefined;
         original = snapshot.context.original;
         source = splitEditorMarkdown(original);
         baseline = snapshot.context.baseline;
@@ -279,7 +282,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     setMarkdown(markdown: string) {
       original = markdown;
       source = splitEditorMarkdown(markdown);
-      engine.setValue(source.body, true);
+      sourceImport = { markdown: source.body, html: engine.setValue(source.body, true) };
       baseline = engine.getValue();
       renderer?.render(element);
       selectionForFocus = undefined;

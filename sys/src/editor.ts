@@ -176,11 +176,12 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
   }
 
   function updateFormatState() {
+    const liveFormats = surface!.dataset.mode === 'live' && liveEditor ? liveEditor.activeFormats() : undefined;
     documentProperties.hidden = surface!.dataset.mode !== 'live';
     surface!.querySelectorAll<HTMLButtonElement>('[data-editor-command]').forEach(button => {
       const command = button.dataset.editorCommand!;
       if (['bold', 'italic', 'link', 'code'].includes(command)) button.setAttribute('aria-pressed', String(surface!.dataset.mode === 'live' && liveEditor
-        ? liveEditor.isActive(command) : Boolean(sourceEditor?.isActive(command))));
+        ? liveFormats!.has(command) : Boolean(sourceEditor?.isActive(command))));
     });
   }
   function ensureSourceEditor() {
@@ -539,7 +540,7 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
     const focused = document.activeElement === fallbackTextarea || Boolean(sourceEditor?.element.contains(document.activeElement));
     liveEditor = editor;
     const markdown = session.materialize();
-    if (liveEditor.getMarkdown() !== markdown) liveEditor.setMarkdown(markdown);
+    if (!liveEditor.matchesMarkdown(markdown)) liveEditor.setMarkdown(markdown);
     const selected = sourceEditor || pendingEditor.preserveSelection ? session.current().source?.selection : undefined;
     const metadata = propertySelection(markdown, selected);
     const capture = liveEditor.captureSourceSelection(metadata ? undefined : selected);

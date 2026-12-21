@@ -1,5 +1,6 @@
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
 import type { ImportContext, LiveSnapshot } from './editor-session.js';
+import { isIRTrailingFiller } from './vditor-filler.js';
 
 type Point = NonNullable<LiveSnapshot['selection']>['anchor'];
 type Capture = Pick<LiveSnapshot, 'display' | 'content' | 'selection'>;
@@ -76,8 +77,10 @@ function captureNode(root: HTMLElement, node: Element, inner = false) {
     get content() {
       if (content === undefined) {
         readDisplay();
+        const filler = !inner && isIRTrailingFiller(clone);
+        if (inner) for (const child of Array.from(clone.children)) if (isIRTrailingFiller(child)) child.remove();
         cleanContent(clone);
-        content = inner ? clone.innerHTML : clone.outerHTML;
+        content = filler ? '' : inner ? clone.innerHTML : clone.outerHTML;
       }
       return content;
     },

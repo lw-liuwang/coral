@@ -1,7 +1,7 @@
 use crate::{
     Error, Result,
     content::*,
-    markdown::{self, escape, view_url},
+    markdown::{escape, view_url},
     string,
     vault::*,
     views::*,
@@ -24,6 +24,7 @@ pub fn writing_surface(content: &str, label: &str) -> String {
     let toolbar=tools.into_iter().map(|(command,label,symbol)|format!(r#"<button type="button" class="icon-btn" disabled data-editor-command="{command}" aria-label="{label}" title="{label}">{}</button>"#,icon(symbol))).collect::<String>();
     include_str!("writing-surface.html")
         .replace("{{toolbar}}", &toolbar)
+        .replace("{{focusIcon}}", &icon("maximize-2"))
         .replace("{{label}}", &escape(label))
         .replace("{{content}}", &escape(content))
 }
@@ -524,7 +525,7 @@ impl Registry {
     }
     pub fn lint_page(&self, id: &str, nonce: &str) -> Result<String> {
         let scan = self.scan(id)?;
-        let links = markdown::Links::new(&scan.documents);
+        let links = self.links(id, &scan);
         let (mut inbound, mut outbound) = (HashSet::new(), HashSet::new());
         let mut broken = vec![];
         for d in &scan.documents {

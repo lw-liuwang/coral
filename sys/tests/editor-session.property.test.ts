@@ -30,6 +30,23 @@ function fixture(raw: string) {
   return { session, snapshot, exports: () => exports, setTime: (value: number) => { time = value; } };
 }
 
+test('external import contexts remain owned copies even when supplied frozen', () => {
+  for (const frozen of [false, true]) {
+    let original = 'Original', baseline = 'Baseline', reads = 0;
+    const context = { get original() { return original; }, get baseline() { reads++; return baseline; } };
+    if (frozen) Object.freeze(context);
+    const session = new EditorSession({ raw: original }, value => value.context.original + value.context.baseline);
+    session.attachLive({ ...live('Body', 4), context });
+    const retained = session.current().live!;
+    assert.notEqual(retained.context, context);
+    assert.ok(Object.isFrozen(retained.context));
+    assert.equal(reads, 1);
+    original = 'Changed'; baseline = 'Changed';
+    assert.deepEqual(retained.context, { original: 'Original', baseline: 'Baseline' });
+    assert.equal(reads, 1);
+  }
+});
+
 test('live input, selection and dirty checks do not export Markdown and retain exact source checkpoints', () => {
   for (const raw of ['', '\uFEFFplain\r\n', '\uFEFF---\r\ntitle: 中文\r\n---\r\n\r\n**body**\r\n', 'last\rline', 'no ending']) {
     const model = fixture(raw), { session, snapshot } = model;

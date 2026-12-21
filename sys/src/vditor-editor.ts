@@ -1,6 +1,7 @@
 import { installVditorCompatibility } from './vditor-compat.js';
 import { createVditorRenderer } from './vditor-render.js';
 import { IRStructureCapture } from './vditor-capture.js';
+import { isIRTrailingFiller, trailingFillerAttribute } from './vditor-filler.js';
 import { mapSourceSelection } from './editor-source-selection.js';
 import type { SourceSelection, ImportContext, LiveSnapshot } from './editor-session.js';
 
@@ -83,34 +84,42 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     input: () => emit(),
     dispatchIRTransaction: () => emit(),
   });
+  let sourceImport: { markdown: string; html: string } | undefined;
+  let element: HTMLElement;
   try {
     await engine.ready;
     if (typeof options.markdown === 'function') {
       original = await options.markdown();
       source = splitEditorMarkdown(original);
     }
-  } catch (error) { renderer?.destroy(); engine.destroy(); throw error; }
-  installVditorCompatibility(engine.vditor.lute);
-  const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md.bind(engine.vditor.lute);
-  let exportedHTML: string | undefined;
-  let exportedMarkdown = '';
-  engine.vditor.lute.VditorIRDOM2Md = html => {
-    if (html !== exportedHTML) {
-      const markdown = exportMarkdown(html);
-      exportedHTML = html;
-      exportedMarkdown = markdown;
-    }
-    return exportedMarkdown;
-  };
-  let sourceImport: { markdown: string; html: string } | undefined = { markdown: source.body, html: engine.setValue(source.body, true) };
-  baseline = engine.getValue();
-  initialized = true;
-  const element = engine.vditor.ir.element;
-  element.setAttribute('role', 'textbox');
-  element.setAttribute('aria-label', options.label ?? 'Markdown 正文');
-  element.setAttribute('aria-multiline', 'true');
-  host.classList.add('coral-vditor');
-  renderer?.render(element);
+    installVditorCompatibility(engine.vditor.lute);
+    const exportMarkdown = engine.vditor.lute.VditorIRDOM2Md.bind(engine.vditor.lute);
+    let exportedHTML: string | undefined;
+    let exportedMarkdown = '';
+    engine.vditor.lute.VditorIRDOM2Md = html => {
+      if (html !== exportedHTML) {
+        const markdown = exportMarkdown(html);
+        exportedHTML = html;
+        exportedMarkdown = markdown;
+      }
+      return exportedMarkdown;
+    };
+    sourceImport = { markdown: source.body, html: engine.setValue(source.body, true) };
+    baseline = engine.getValue();
+    initialized = true;
+    element = engine.vditor.ir.element;
+    element.setAttribute('role', 'textbox');
+    element.setAttribute('aria-label', options.label ?? 'Markdown 正文');
+    element.setAttribute('aria-multiline', 'true');
+    host.classList.add('coral-vditor');
+    renderer?.render(element);
+  } catch (error) {
+    destroyed = true;
+    host.classList.remove('coral-vditor');
+    renderer?.destroy();
+    engine.destroy();
+    throw error;
+  }
   let structureDocument: IRStructureCapture | undefined;
   let structureContext: ImportContext | undefined;
   const structureExports = new WeakMap<LiveSnapshot, string>();
@@ -162,12 +171,54 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     return markdown;
   }
 
+  function activeFormats() {
+    const active = new Set<string>();
+    const selection = getSelection();
+    const node = selection?.anchorNode;
+    let parent = node instanceof Element ? node : node?.parentElement;
+    if (!parent || !element.contains(parent)) return active;
+    while (parent && parent !== element) {
+      const type = parent.getAttribute('data-type');
+      if (type === 'strong') active.add('bold');
+      else if (type === 'em') active.add('italic');
+      else if (type === 'a') active.add('link');
+      else if (type === 'code-block') active.add('code');
+      parent = parent.parentElement;
+    }
+    return active;
+  }
+
+  function focusSnapshot(selection: LiveSnapshot['selection'], focus: boolean) {
+    if (!focus) return;
+    element.focus();
+    if (!selection) return;
+    const point = (path: number[]) => path.reduce((node, index) => node.childNodes[index], element as Node);
+    element.ownerDocument.getSelection()!.setBaseAndExtent(point(selection.anchor.path), selection.anchor.offset,
+      point(selection.focus.path), selection.focus.offset);
+  }
+
   function emit(userEvent = pendingUserEvent) {
     if (!initialized || destroyed || restoring || engine.vditor.ir.composingLock) return;
+    retireTrailingFillers();
     renderer?.render(element);
     options.onStructure(captureStructure(), userEvent);
   }
 
+  function retireTrailingFillers(event?: Event) {
+    const committedText = event instanceof CompositionEvent ? Boolean(event.data)
+      : event instanceof InputEvent && !event.isComposing && Boolean(event.data);
+    const selection = element.ownerDocument.getSelection();
+    for (const filler of Array.from(element.querySelectorAll(`[${trailingFillerAttribute}]`))) {
+      if (filler.parentNode !== element || !isIRTrailingFiller(filler)
+        || committedText && (filler.contains(selection?.anchorNode ?? null) || filler.contains(selection?.focusNode ?? null))) {
+        filler.removeAttribute(trailingFillerAttribute);
+      }
+    }
+  }
+
+  const captureInput = (event: Event) => {
+    if (event.type === 'compositionend' || !(event instanceof InputEvent && event.isComposing) && !engine.vditor.ir.composingLock) retireTrailingFillers(event);
+  };
   const input = (event: Event) => {
     const inputType = event instanceof InputEvent ? event.inputType : '';
     const structureEvent = event.type === 'compositionend' ? 'input.compose'
@@ -230,6 +281,8 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   element.addEventListener('beforeinput', beforeInput, true);
   element.addEventListener('compositionstart', compositionStart, true);
   for (const name of ['paste', 'cut', 'drop']) element.addEventListener(name, clipboardInput, true);
+  element.addEventListener('input', captureInput, true);
+  element.addEventListener('compositionend', captureInput, true);
   element.addEventListener('input', input);
   element.addEventListener('compositionend', input);
   element.addEventListener('keydown', keydown, true);
@@ -241,9 +294,11 @@ export async function mountVditorEditor(host: HTMLElement, options: {
   return {
     element,
     getMarkdown,
+    matchesMarkdown(markdown: string) { return markdown === original; },
     captureStructure,
     captureSourceSelection,
     exportStructure,
+    activeFormats,
     get composing() { return engine.vditor.ir.composingLock; },
     restoreStructure(snapshot: LiveSnapshot, focus = false) {
       restoring = true;
@@ -254,8 +309,12 @@ export async function mountVditorEditor(host: HTMLElement, options: {
         baseline = snapshot.context.baseline;
         structureContext = snapshot.context;
         selectionForFocus = focus ? undefined : snapshot.selection;
-        engine.restoreIRSnapshot({ html: snapshot.display.toString(), selection: snapshot.selection }, { focus });
-        renderer?.render(element);
+        const html = snapshot.display.toString();
+        if (element.innerHTML === html && (!focus || !snapshot.selection)) focusSnapshot(snapshot.selection, focus);
+        else {
+          engine.restoreIRSnapshot({ html, selection: snapshot.selection }, { focus });
+          renderer?.render(element);
+        }
         resetDocument();
       } finally { restoring = false; }
     },
@@ -272,12 +331,7 @@ export async function mountVditorEditor(host: HTMLElement, options: {
       emit('input.format');
     },
     isActive(command: string) {
-      const selection = getSelection();
-      const node = selection?.anchorNode;
-      const parent = node instanceof Element ? node : node?.parentElement;
-      if (!parent || !element.contains(parent)) return false;
-      const selector: Record<string, string> = { bold: '[data-type="strong"]', italic: '[data-type="em"]', link: '[data-type="a"]', code: '[data-type="code-block"]' };
-      return Boolean(selector[command] && parent.closest(selector[command]));
+      return activeFormats().has(command);
     },
     setMarkdown(markdown: string) {
       original = markdown;
@@ -302,6 +356,8 @@ export async function mountVditorEditor(host: HTMLElement, options: {
     destroy() {
       destroyed = true;
       structureDocument?.destroy();
+      element.removeEventListener('input', captureInput, true);
+      element.removeEventListener('compositionend', captureInput, true);
       element.removeEventListener('input', input);
       element.removeEventListener('beforeinput', beforeInput, true);
       element.removeEventListener('compositionstart', compositionStart, true);

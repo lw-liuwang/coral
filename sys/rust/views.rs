@@ -1,7 +1,7 @@
 use crate::{
     Result,
     content::*,
-    markdown::{Links, RenderedHeading, edit_url, escape, strip_extension, view_url},
+    markdown::{RenderedHeading, edit_url, escape, strip_extension, view_url},
     search::{query_hits, tokens},
     string,
     vault::*,
@@ -770,7 +770,7 @@ impl Registry {
         let d = family.versions.iter().find(|v| v.uri == uri).unwrap();
         let dir = parent(&family.primary.relative);
         let scan = self.scan(&d.vault_id)?;
-        let links = Links::new(&scan.documents);
+        let links = self.links(&d.vault_id, &scan);
         let mut rendered = self.render_document(&scan, d, &links);
         let mut title_anchor = String::new();
         if rendered.html.starts_with("<h1 ")

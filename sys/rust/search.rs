@@ -131,14 +131,18 @@ fn snippet(document: &Document, hits: &[Hit]) -> (String, usize) {
             best_span = span;
         }
     }
-    let hit = document.body[..best_start].chars().count();
-    let begin = hit.saturating_sub(80);
-    let chars: Vec<_> = document.body.chars().collect();
-    let end = (begin + 360).min(chars.len());
-    let prefix: String = chars[..begin].iter().collect();
+    let begin = document.body[..best_start]
+        .char_indices()
+        .rev()
+        .nth(79)
+        .map_or(0, |(offset, _)| offset);
+    let end = document.body[begin..]
+        .char_indices()
+        .nth(360)
+        .map_or(document.body.len(), |(offset, _)| begin + offset);
     let body_offset = document.raw.len().saturating_sub(document.body.len());
-    let line = document.raw[..body_offset].matches('\n').count() + prefix.matches('\n').count() + 1;
-    (chars[begin..end].iter().collect(), line)
+    let line = document.raw[..body_offset + begin].matches('\n').count() + 1;
+    (document.body[begin..end].to_owned(), line)
 }
 impl Registry {
     pub fn search(&self, query: &str, id: &str, limit: usize, cursor: usize) -> Result<Value> {

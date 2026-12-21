@@ -1,5 +1,6 @@
 import { parser, Table } from '@lezer/markdown';
 import { projectIRMarkdown } from './vditor-export.js';
+import { isIRTrailingFiller, trailingFillerAttribute } from './vditor-filler.js';
 
 interface VditorCompatibilityLute {
   Md2VditorIRDOM(source: string): string;
@@ -405,6 +406,13 @@ function parseDOM(html: string) {
   return template;
 }
 
+function clearIRCodePreviews(root: DocumentFragment) {
+  for (const preview of Array.from(root.querySelectorAll('[data-type="code-block"] > pre.vditor-ir__preview[data-render="1"], [data-type="code-block"] > pre.vditor-ir__preview[data-render="2"]'))) {
+    const marker = preview.parentElement!.firstChild;
+    if (marker instanceof Element && marker.getAttribute('data-type') === 'code-block-open-marker') preview.replaceChildren();
+  }
+}
+
 function bracketMathNode(field: Field) {
   const node = document.createElement('span');
   node.className = 'vditor-ir__node';
@@ -543,13 +551,16 @@ export function installVditorCompatibility(lute: VditorCompatibilityLute): void 
     const wikis = encodeWikiSource({ text: source, carets: [] }, namespace, preserved);
     const math = encodeBracketMath(wikis, namespace, preserved);
     const encoded = encodeMarkdown(encodeEmphasis(math, namespace, preserved), namespace, preserved, true);
-    return restoreDOM(importMarkdown(encoded.text), preserved, importMarkdown);
+    const html = importMarkdown(encoded.text);
+    if (!preserved.size && !/<(?:img|image)\b/i.test(html) && !html.includes('link-ref-defs-block')) return html;
+    return restoreDOM(html, preserved, importMarkdown);
   };
   lute.SpinVditorIRDOM = html => {
     const namespace = namespaceFor(html);
     const preserved = new Map<string, PreservedField>();
     const template = parseDOM(html);
     const root = template.content;
+    if (root.childNodes.length === 1 && root.firstChild instanceof Element && isIRTrailingFiller(root.firstChild, true)) return html;
     if (html.includes('\\(') || html.includes('data-coral-bracket-math')) encodeDOMBracketMath(root, namespace, preserved);
     encodeDOMEmphasis(root, namespace, preserved);
     encodeDOMWikis(root, namespace, preserved);
@@ -570,6 +581,10 @@ export function installVditorCompatibility(lute: VditorCompatibilityLute): void 
     const namespace = namespaceFor(html);
     const preserved = new Map<string, PreservedField>();
     const template = parseDOM(html);
+    if (html.includes(trailingFillerAttribute)) {
+      for (const child of Array.from(template.content.children)) if (isIRTrailingFiller(child)) child.remove();
+    }
+    clearIRCodePreviews(template.content);
     const projected = projectIRMarkdown(template.content);
     if (projected !== undefined) return projected;
     encodeDOMWikis(template.content, namespace, preserved);

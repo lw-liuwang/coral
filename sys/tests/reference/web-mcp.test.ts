@@ -7,7 +7,7 @@ import { get } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { VaultRegistry } from './src/vault.js';
 import { reviewedWrite } from '../mcp-ci.js';
 import { startNativeHttp } from '../native-http.js';
@@ -21,7 +21,7 @@ async function fixture(resultsPerPage = 20) {
   mkdirSync(join(project, 'docs'), { recursive: true });
   const raw = '\uFEFF---\r\ntitle: Design\r\n---\r\n# Overview\r\n数据库索引设计\r\n';
   writeFileSync(join(project, 'docs/design.md'), raw);
-  const config = createConfig({ data_dir: join(root, 'data'), vaults: { project: { path: project } }, search: { results_per_page: resultsPerPage } });
+  const config = fixtureConfig({ data_dir: join(root, 'data'), vaults: { project: { path: project } }, search: { results_per_page: resultsPerPage } });
   const registry = new VaultRegistry(config);
   let server: Awaited<ReturnType<typeof startNativeHttp>> | undefined;
   const client = new Client({ name: 'fixture-reader', version: '1' });

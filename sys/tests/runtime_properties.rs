@@ -371,14 +371,29 @@ fn generated_occupied_listeners_reject_startup_without_data_writes() {
 }
 
 #[test]
+fn omitted_server_configuration_uses_the_default_loopback_address_and_port_without_data_access() {
+    let fixture = Fixture::new("127.0.0.1", 8300);
+    for raw in ["{}\n", "server: {}\n", "data_dir: data-dir-is-a-file\n"] {
+        fs::write(fixture.directory.path().join("config.yaml"), raw).unwrap();
+        assert_urls(
+            fixture.run(&["--print-urls"], &[]),
+            "coral: http://127.0.0.1:8300\nMCP: http://127.0.0.1:8300/mcp\n",
+        );
+    }
+}
+
+#[test]
 fn configuration_rejects_invalid_values_and_missing_explicit_files_before_data_access() {
     let fixture = Fixture::new("127.0.0.1", 8300);
     for raw in [
         "data_dir: ''\n",
         "server:\n  port: 0\n",
+        "search:\n  results_per_page: 0\n",
         "search:\n  results_per_page: 101\n",
         "vaults:\n  default:\n    path: ../project\n",
+        "vaults:\n  ../escape:\n    path: ../project\n",
         "vaults:\n  external:\n    path: ''\n",
+        "vaults:\n  x:\n    path: 2\n",
     ] {
         fs::write(fixture.directory.path().join("config.yaml"), raw).unwrap();
         let output = fixture.run(&["--print-urls"], &[]);
@@ -543,7 +558,7 @@ fn configuration_relative_paths_and_data_overrides_select_the_expected_real_note
 
 #[cfg(unix)]
 #[test]
-fn http_sigterm_exits_successfully_releases_its_port_and_preserves_note_bytes() {
+fn generated_http_signals_exit_successfully_release_the_port_and_preserve_note_bytes() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{SocketAddr, TcpStream},
@@ -554,8 +569,6 @@ fn http_sigterm_exits_successfully_releases_its_port_and_preserves_note_bytes() 
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
     }
-    const SIGTERM: i32 = 15;
-
     struct RunningCli(Child);
     impl Drop for RunningCli {
         fn drop(&mut self) {
@@ -566,104 +579,109 @@ fn http_sigterm_exits_successfully_releases_its_port_and_preserves_note_bytes() 
         }
     }
 
-    let fixture = Fixture::new("127.0.0.1", 8300);
-    let vault = fixture.directory.path().join("notes/obsdian/default");
-    fs::create_dir_all(&vault).unwrap();
-    let note = vault.join("中文 saved.md");
-    let saved = "# Keep\r\n\r\n中文 😀 saved bytes.\r\n".as_bytes();
-    fs::write(&note, saved).unwrap();
-    let mut process = RunningCli(
-        fixture
-            .command(&["--listen", "127.0.0.1:0", "--data-dir", "notes"], &[])
-            .spawn()
-            .unwrap(),
-    );
-    let stdout = process.0.stdout.take().unwrap();
-    let (ready, received) = mpsc::sync_channel(1);
-    let output = thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut first_line = String::new();
-        let result = reader.read_line(&mut first_line).map(|_| first_line);
-        let _ = ready.send(result);
-        let mut remaining = Vec::new();
-        reader.read_to_end(&mut remaining).unwrap();
-        remaining
-    });
-    let first_line = received
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    let address: SocketAddr = first_line
-        .strip_prefix("coral: http://")
-        .unwrap()
-        .trim_end()
-        .parse()
-        .unwrap();
-    let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
-    connection
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    connection
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    connection
-        .write_all(
-            b"GET /static/client.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
-    let mut response = Vec::new();
-    connection.read_to_end(&mut response).unwrap();
-    assert!(response.starts_with(b"HTTP/1.1 200 "));
-    let body = response
-        .windows(4)
-        .position(|part| part == b"\r\n\r\n")
-        .unwrap()
-        + 4;
-    assert!(response.len() > body);
-    drop(connection);
-
-    let pid = i32::try_from(process.0.id()).unwrap();
-    let signal_result = unsafe { kill(pid, SIGTERM) };
-    assert_eq!(signal_result, 0, "{}", std::io::Error::last_os_error());
-    let deadline = Instant::now() + Duration::from_secs(7);
-    let status = loop {
-        if let Some(status) = process.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "HTTP CLI did not exit after SIGTERM"
+    for (signal_name, signal) in [("SIGINT", 2), ("SIGTERM", 15)] {
+        let fixture = Fixture::new("127.0.0.1", 8300);
+        let config = fixture.directory.path().join("config.yaml");
+        let saved_config = fs::read(&config).unwrap();
+        let vault = fixture.directory.path().join("notes/obsdian/default");
+        fs::create_dir_all(&vault).unwrap();
+        let note = vault.join("中文 saved.md");
+        let saved = "# Keep\r\n\r\n中文 😀 saved bytes.\r\n".as_bytes();
+        fs::write(&note, saved).unwrap();
+        let mut process = RunningCli(
+            fixture
+                .command(&["--listen", "127.0.0.1:0", "--data-dir", "notes"], &[])
+                .spawn()
+                .unwrap(),
         );
-        thread::sleep(Duration::from_millis(10));
-    };
-    let mut stderr = Vec::new();
-    process
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    assert!(
-        status.success(),
-        "{status:?}: {}",
-        String::from_utf8_lossy(&stderr)
-    );
-    assert_eq!(
-        output.join().unwrap(),
-        format!("MCP: http://{address}/mcp\n").as_bytes()
-    );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .build()
-        .unwrap();
-    let listener = runtime
-        .block_on(tokio::net::TcpListener::bind(address))
-        .unwrap();
-    drop(listener);
-    assert_eq!(fs::read(note).unwrap(), saved);
-    assert_eq!(
-        fs::read(fixture.directory.path().join("data-dir-is-a-file")).unwrap(),
-        b"Keep these bytes."
-    );
+        let stdout = process.0.stdout.take().unwrap();
+        let (ready, received) = mpsc::sync_channel(1);
+        let output = thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut first_line = String::new();
+            let result = reader.read_line(&mut first_line).map(|_| first_line);
+            let _ = ready.send(result);
+            let mut remaining = Vec::new();
+            reader.read_to_end(&mut remaining).unwrap();
+            remaining
+        });
+        let first_line = received
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let address: SocketAddr = first_line
+            .strip_prefix("coral: http://")
+            .unwrap()
+            .trim_end()
+            .parse()
+            .unwrap();
+        let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        connection
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        connection
+            .write_all(
+                b"GET /static/client.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        let mut response = Vec::new();
+        connection.read_to_end(&mut response).unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 "));
+        let body = response
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        assert!(response.len() > body);
+        drop(connection);
+
+        let pid = i32::try_from(process.0.id()).unwrap();
+        let signal_result = unsafe { kill(pid, signal) };
+        assert_eq!(signal_result, 0, "{}", std::io::Error::last_os_error());
+        let deadline = Instant::now() + Duration::from_secs(7);
+        let status = loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "HTTP CLI did not exit after {signal_name}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let mut stderr = Vec::new();
+        process
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        assert!(
+            status.success(),
+            "{status:?}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(
+            output.join().unwrap(),
+            format!("MCP: http://{address}/mcp\n").as_bytes()
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(address))
+            .unwrap();
+        drop(listener);
+        assert_eq!(fs::read(note).unwrap(), saved);
+        assert_eq!(fs::read(config).unwrap(), saved_config);
+        assert_eq!(
+            fs::read(fixture.directory.path().join("data-dir-is-a-file")).unwrap(),
+            b"Keep these bytes."
+        );
+    }
 }

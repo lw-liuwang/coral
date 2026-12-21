@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, existsSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { AppError, headings, parseMarkdown, parseUri, resourceUri, serialize } from './src/content.js';
 import { MAX_FILE_BYTES, VaultRegistry } from './src/vault.js';
 import { startNativeMcp } from '../native-mcp.js';
@@ -16,7 +16,7 @@ function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'coral-ts-'));
   const project = join(directory, 'project');
   mkdirSync(join(project, 'docs'), { recursive: true });
-  const config = createConfig({ data_dir: join(directory, 'data'), vaults: { project: { name: 'Project', path: project } } });
+  const config = fixtureConfig({ data_dir: join(directory, 'data'), vaults: { project: { name: 'Project', path: project } } });
   const registry = new VaultRegistry(config);
   let server: ReturnType<typeof startNativeMcp> | undefined;
   const native = () => server ??= startNativeMcp(config);
@@ -137,7 +137,7 @@ test('renaming a folder cannot relocate a registered knowledge base', async () =
   const { registry, project, directory } = fixture();
   const nested = join(project, 'docs/embedded');
   mkdirSync(nested);
-  const other = new VaultRegistry(createConfig({ data_dir: join(directory, 'other'), vaults: {
+  const other = new VaultRegistry(fixtureConfig({ data_dir: join(directory, 'other'), vaults: {
     project: { path: project }, embedded: { path: nested },
   } }));
   const nativeOther = await startNativeMcp(other.config);
@@ -146,14 +146,6 @@ test('renaming a folder cannot relocate a registered knowledge base', async () =
   await assert.rejects(() => nativeOther.relocate('rename_directory', { uri: entry.uri, name: 'new', version: entry.version }), /包含其他知识库/);
   assert.ok(existsSync(nested));
   assert.ok(registry.browse('project').directories.some(folder => folder.name === 'docs'));
-});
-
-test('configuration defaults and validation', () => {
-  assert.equal(createConfig().server.port, 8300);
-  assert.throws(() => createConfig({ vaults: { default: { path: '/tmp' } } }));
-  assert.throws(() => createConfig({ vaults: { '../escape': { path: '/tmp' } } }));
-  assert.throws(() => createConfig({ search: { results_per_page: 0 } }));
-  assert.throws(() => createConfig({ vaults: { x: { path: 2 } } }));
 });
 
 test('scans reuse unchanged documents and refresh search after external edits and removal', async () => {
@@ -580,7 +572,7 @@ test('folder deletion detects external changes and refuses roots, traversal and 
   }
   createDirectoryLinkFixture(project, join(root, 'linked'));
   assert.equal((await removeDirectory(service.base, resourceUri('default', 'linked'), 'version')).status, 400);
-  const alias = new VaultRegistry(createConfig({ data_dir: registry.config.data_dir, vaults: { nested: { path: join(root, 'folder') } } }));
+  const alias = new VaultRegistry(fixtureConfig({ data_dir: registry.config.data_dir, vaults: { nested: { path: join(root, 'folder') } } }));
   const aliasNative = await startNativeMcp(alias.config);
   cleanup.push(() => aliasNative.close());
   const folder = await aliasNative.folder('default', '', 'folder');
@@ -689,7 +681,7 @@ test('folders replace fixed classifications without moving legacy documents or c
   assert.throws(() => registry.browse('default', 'linked'), AppError);
   assert.throws(() => registry.create('default', 'Blocked', '', {}, undefined, 'linked'), AppError);
   createDirectoryLinkFixture(project, join(directory, 'project-link'));
-  const alias = new VaultRegistry(createConfig({ data_dir: registry.config.data_dir, vaults: { alias: { path: join(directory, 'project-link') } } }));
+  const alias = new VaultRegistry(fixtureConfig({ data_dir: registry.config.data_dir, vaults: { alias: { path: join(directory, 'project-link') } } }));
   assert.equal(alias.browse('alias').directories[0].name, 'docs');
 });
 

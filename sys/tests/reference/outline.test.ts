@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { VaultRegistry } from './src/vault.js';
 import { startNativeHttp } from '../native-http.js';
 
 test('native reading pages separate folders and article chapters without duplicating the main title', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'coral-outline-'));
-  const registry = new VaultRegistry(createConfig({ data_dir: directory }));
+  const registry = new VaultRegistry(fixtureConfig({ data_dir: directory }));
   let server: Awaited<ReturnType<typeof startNativeHttp>> | undefined;
   try {
     const doc = registry.create('default', '笔记标题', '# 笔记标题\n\n## 章节 <script>\n\n### 小节\n\n普通内容。');

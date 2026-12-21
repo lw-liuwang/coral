@@ -2,7 +2,10 @@
 mod registry_fixture;
 use registry_fixture::fixture;
 
-use coral::{config::Config, content::*, document_ci, markdown, mcp, vault::*, web::App};
+use coral::{
+    config::Config, content::*, document_ci, forms::writing_surface, markdown, mcp, vault::*,
+    web::App,
+};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -13,6 +16,22 @@ fn configuration_rejects_scalar_and_sequence_roots_without_panicking() {
     for raw in ["42", "false", "null", "- item", "server: []"] {
         fs::write(&path, raw).unwrap();
         assert!(Config::load(Some(path.clone())).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn writing_surface_stays_in_one_live_mode_without_mode_switch_controls() {
+    let surface = writing_surface("# Note\n", "正文");
+    assert!(surface.contains("data-mode=\"live\""));
+    for marker in [
+        "data-editor-mode",
+        "writing-modes",
+        "data-mode=\"write\"",
+        "data-mode=\"source\"",
+        "data-mode=\"split\"",
+        "data-mode=\"preview\"",
+    ] {
+        assert!(!surface.contains(marker), "{marker}");
     }
 }
 

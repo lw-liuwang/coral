@@ -10,9 +10,13 @@ Coral uses one live writing surface.
 It keeps a source editor for loading failures.
 This fork does not keep the complete upstream editor API.
 The mode option accepts only `ir`.
-It has no edit-mode menu, mode shortcuts, or SV preview-mode API.
+It has no edit-mode menu, mode shortcuts, or preview panel for the complete document.
+The instance `renderPreview()` API and the `preview` toolbar item are removed.
+The editor rejects a `preview` toolbar item before it changes the host.
 The WYSIWYG comment API and toolbar hooks are removed.
-Static preview and outline APIs remain available.
+The toolbar implementation keeps only Coral's eight formatting actions.
+The generated JavaScript bundle is 154,393 bytes after minification.
+Static `Vditor.preview()` and outline APIs remain available.
 The Lute conversion methods remain available for those APIs and IR tables.
 `sys/src/vditor-editor.ts` is the host adapter.
 The browser fixture tests the adapter and the source build.
@@ -46,6 +50,26 @@ Set `nativeHistory: false` when the host owns undo and redo.
 The default is `true`.
 Native history ignores selection changes that leave Markdown unchanged.
 
+Control/Command+A selects the complete body outside a code source.
+An existing selection stays local only when both ends are in the same code source.
+Replacing the complete body removes its old block wrappers.
+Replacing a code-local selection keeps its code fence and language.
+
+Clicks below the last block can add a paragraph for the cursor.
+The fork marks this paragraph with `data-coral-trailing-filler`.
+The host keeps the marked paragraph in display snapshots.
+It excludes this paragraph from content snapshots and Markdown export only
+when it is an exact direct `<p data-block="0" data-coral-trailing-filler="">`
+child with one U+200B text node. A `class` attribute may contain only
+`paragraph-indent` or white space. An empty `style` attribute is also allowed.
+No other attributes are accepted.
+The host checks this shape before it clears display attributes.
+`SpinVditorIRDOM` returns this paragraph unchanged when it is the only root child.
+For this Spin check, the paragraph can also contain one empty `wbr` caret
+node without attributes.
+Committed text and changes to the paragraph remove the marker.
+Unmarked U+200B text stays in content snapshots.
+
 The internal `dispatchIRTransaction()` option publishes IR input without
 returning Markdown. The host owns the notification when the hook is present
 and native history, counter, cache, and DevTools are disabled.
@@ -53,10 +77,13 @@ The editor clears empty descendant style attributes before it calls the hook.
 The selected callback stays bound for that notification if cleanup changes it.
 A hook failure propagates. It does not cause another input notification.
 Other configurations use complete export and the ordinary input callback.
-Input-disabled work and public Markdown getters keep the complete export.
+Input-disabled delayed work exports only when a counter, cache, or DevTools
+needs Markdown.
+Public Markdown getters keep the complete export.
 Coral installs the hook only with a transaction callback and shared history.
-The current adapter still exports Markdown for its host consumer.
-Each DOM input and delayed callback still captures its current state.
+The adapter captures IR structure for its host consumer.
+It exports Markdown when the host requests source.
+The input and delayed transaction notifications capture their current IR state.
 If the hook enables the counter or cache, the delayed task exports Markdown
 for that consumer. Counter and cache share the result.
 
@@ -82,7 +109,7 @@ Runtime preview style sheets stay outside the editable document.
 Pause or destroy the host renderer to stop jobs and remove its preview DOM.
 
 The Markdown export does not replace non-breaking spaces.
-Coral source mode returns its exact text value.
+The source recovery editor returns its exact text value.
 The host keeps unchanged Markdown as source.
 Its codec keeps code info strings and reference titles in editable source fields.
 The codec preserves hard breaks and Wiki pipes in table cells.

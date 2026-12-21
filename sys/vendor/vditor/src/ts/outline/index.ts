@@ -14,13 +14,9 @@ export class Outline {
     }
 
     public render(vditor: IVditor) {
-        const preview = vditor.preview.element.style.display === "block";
-        const editorElement = vditor[vditor.currentMode].element;
-        const contentElement = preview ? vditor.preview.previewElement : editorElement;
-        const tocContainer = preview ? vditor.preview.element : contentElement;
+        const contentElement = vditor.ir.element;
         const renderOutline = this.element.style.display === "block" ||
-            tocContainer.querySelector('[data-type="toc-block"]') !== null ||
-            preview && editorElement.querySelector('[data-type="toc-block"]') !== null;
+            contentElement.querySelector('[data-type="toc-block"]') !== null;
         return outlineRender(contentElement, this.element.lastElementChild, vditor, renderOutline);
     }
 
@@ -36,7 +32,7 @@ export class Outline {
         }
         if (focus && getSelection().rangeCount > 0) {
             const range = getSelection().getRangeAt(0);
-            if (vditor[vditor.currentMode].element.contains(range.startContainer)) {
+            if (vditor.ir.element.contains(range.startContainer)) {
                 setSelectionFocus(range);
             }
         }

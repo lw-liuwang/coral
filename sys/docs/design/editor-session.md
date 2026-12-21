@@ -2,9 +2,13 @@
 
 `src/editor-session.ts` owns content and history in the writing page.
 The page has one live writing surface and no view selector.
-CodeMirror provides a fallback when the live engine cannot load or the
-user starts typing before it is ready. Both paths use the same history.
+The native textarea accepts input while the live engine loads.
+CodeMirror provides a fallback when that engine cannot load or a source
+command needs it during loading. All paths use the same history.
 The Rust service and disk format are unchanged.
+The page does not expose buttons for writing, source, split, or preview
+modes. The toolbar keeps only the eight formatting actions used by Coral:
+headings, bold, italic, link, list, check, quote, and code.
 The former hidden-source change helper and its direct algorithm tests are
 removed. The session no longer updates that source document during live
 input.

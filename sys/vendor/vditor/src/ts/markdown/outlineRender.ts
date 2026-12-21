@@ -29,11 +29,7 @@ export const outlineRender = (contentElement: HTMLElement, targetElement: Elemen
     const tempElement = document.createElement("div");
     if (vditor) {
         vditor.lute.SetToC(true);
-        if (!vditor.preview.element.contains(contentElement)) {
-            tempElement.innerHTML = vditor.lute.SpinVditorIRDOM("<p>[ToC]</p>" + tocHTML);
-        } else {
-            tempElement.innerHTML = vditor.lute.HTML2VditorDOM("<p>[ToC]</p>" + tocHTML);
-        }
+        tempElement.innerHTML = vditor.lute.SpinVditorIRDOM("<p>[ToC]</p>" + tocHTML);
         vditor.lute.SetToC(vditor.options.preview.markdown.toc);
     } else {
         targetElement.classList.add("vditor-outline");
@@ -98,11 +94,7 @@ export const outlineRender = (contentElement: HTMLElement, targetElement: Elemen
                         if (vditor.element.offsetTop < window.scrollY) {
                             window.scrollTo(window.scrollX, vditor.element.offsetTop);
                         }
-                        if (vditor.preview.element.contains(contentElement)) {
-                            contentElement.parentElement.scrollTop = idElement.offsetTop;
-                        } else {
-                            contentElement.scrollTop = idElement.offsetTop;
-                        }
+                        contentElement.scrollTop = idElement.offsetTop;
                     }
                 } else {
                     window.scrollTo(window.scrollX, idElement.offsetTop);

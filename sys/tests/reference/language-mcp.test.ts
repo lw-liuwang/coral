@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { VaultRegistry } from './src/vault.js';
 import { reviewedWrite } from '../mcp-ci.js';
 import { startNativeHttp } from '../native-http.js';
 
 async function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'coral-language-mcp-'));
-  const config = createConfig({ data_dir: root });
+  const config = fixtureConfig({ data_dir: root });
   const registry = new VaultRegistry(config);
   const client = new Client({ name: 'language-writing-agent', version: '1' });
   let server: Awaited<ReturnType<typeof startNativeHttp>> | undefined;

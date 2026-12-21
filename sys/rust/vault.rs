@@ -2,7 +2,7 @@ use crate::{
     Error, Result,
     config::{Config, valid_id, valid_vault_name},
     content::*,
-    markdown::{self, Links, Rendered},
+    markdown::{self, Links, OwnedLinkIndex, Rendered},
     string,
 };
 use cap_std::{
@@ -255,6 +255,11 @@ struct ReadCache {
     browses: HashMap<(String, PathBuf, String), Browse>,
     documents: HashMap<(String, PathBuf), Document>,
     renderings: HashMap<String, CachedRendering>,
+    link_indexes: HashMap<String, CachedLinks>,
+}
+struct CachedLinks {
+    scan: Arc<Scan>,
+    index: Arc<OwnedLinkIndex>,
 }
 struct CachedRendering {
     scan: Arc<Scan>,
@@ -299,6 +304,26 @@ impl Registry {
         let mut registry = self.scoped(true);
         registry.reads = Some(Arc::new(Mutex::new(ReadCache::default())));
         registry
+    }
+    pub(crate) fn links<'a>(&self, id: &str, scan: &'a Arc<Scan>) -> Links<'a> {
+        let Some(reads) = &self.reads else {
+            return Links::new(&scan.documents);
+        };
+        let mut reads = reads.lock().unwrap();
+        if let Some(cached) = reads.link_indexes.get(id)
+            && Arc::ptr_eq(&cached.scan, scan)
+        {
+            return Links::from_cached(&scan.documents, cached.index.clone());
+        }
+        let index = Arc::new(OwnedLinkIndex::new(&scan.documents));
+        reads.link_indexes.insert(
+            id.to_owned(),
+            CachedLinks {
+                scan: scan.clone(),
+                index: index.clone(),
+            },
+        );
+        Links::from_cached(&scan.documents, index)
     }
     pub(crate) fn render_document(
         &self,
@@ -610,7 +635,8 @@ impl Registry {
                 &b.file_name().to_string_lossy(),
             )
         });
-        if !relative.is_empty() || cfg!(not(windows)) {
+        if entries.len() < 2 || (!relative.is_empty() && entries.len() < PARALLEL_SCAN_MIN_ENTRIES)
+        {
             return self.scan_entries(vault, relative, &base, &entries, scan);
         }
         for partial in ordered_chunks(&entries, |entries| {
@@ -826,6 +852,12 @@ impl Registry {
         let entries: Vec<Result<_>> = fs::read_dir(&path)?
             .map(|entry| entry.map_err(Error::from))
             .collect();
+        let known_directories = self.reads.as_ref().map(|_| {
+            scan.directories
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>()
+        });
         let describe_directories = |entries: &[Result<fs::DirEntry>]| -> Result<Vec<Folder>> {
             let mut directories = vec![];
             for entry in entries {
@@ -837,6 +869,12 @@ impl Registry {
                     continue;
                 }
                 let rel = join(relative, &name);
+                if known_directories
+                    .as_ref()
+                    .is_some_and(|directories| !directories.contains(rel.as_str()))
+                {
+                    continue;
+                }
                 let (version, count) = snapshot_with(&vault.root, &rel, |relative, current| {
                     self.cached_digest(&vault.root, &root, relative, current)
                 })?;
@@ -1058,6 +1096,8 @@ impl Registry {
         Ok((bytes, value))
     }
 }
+const PARALLEL_SCAN_MIN_ENTRIES: usize = 64;
+
 fn ordered_chunks<T: Sync, R: Send>(
     entries: &[T],
     operation: impl Fn(&[T]) -> Result<R> + Sync,

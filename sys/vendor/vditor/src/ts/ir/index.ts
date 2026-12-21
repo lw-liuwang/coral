@@ -220,7 +220,7 @@ class IR {
                         range.collapse(false);
                     } else {
                         this.element.insertAdjacentHTML("beforeend",
-                            `<p data-block="0">${Constants.ZWSP}<wbr></p>`);
+                            `<p data-block="0" data-coral-trailing-filler="">${Constants.ZWSP}<wbr></p>`);
                         setRangeByWbr(this.element, range);
                     }
                 }

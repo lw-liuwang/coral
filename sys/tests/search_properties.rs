@@ -24,6 +24,44 @@ fn search_uris(registry: &Registry, query: &str) -> BTreeSet<String> {
 }
 
 #[test]
+fn generated_unicode_snippets_are_bounded_raw_substrings_with_correct_lines() {
+    let lengths = [0, 1, 79, 80, 81, 279, 280, 281, 359, 360, 361, 1024];
+    let characters = ['中', '😀', 'e', '\u{301}', '\n', '背', '景', ' '];
+    for seed in 0..128 {
+        let (_directory, registry) = fixture();
+        let vault = registry.vault("default").unwrap();
+        let query = format!("needle{seed}");
+        let prefix: String = (0..lengths[seed % lengths.len()])
+            .map(|index| characters[(index + seed) % characters.len()])
+            .collect();
+        let suffix: String = (0..lengths[(seed / lengths.len() + seed) % lengths.len()])
+            .map(|index| characters[(index + seed + 1) % characters.len()])
+            .collect();
+        let raw = format!("---\ntitle: Generated\n---\n{prefix} {query} {suffix}\n");
+        fs::write(vault.root.join("generated.md"), &raw).unwrap();
+
+        let result = registry.search(&query, "default", 100, 0).unwrap();
+        assert_eq!(
+            result["results"].as_array().unwrap().len(),
+            1,
+            "seed={seed}"
+        );
+        let item = &result["results"][0];
+        let snippet = item["snippet"].as_str().unwrap();
+        let offset = raw
+            .find(snippet)
+            .expect("snippet must come from the raw document");
+        assert!(snippet.chars().count() <= 360, "seed={seed}");
+        assert!(snippet.contains(&query), "seed={seed}");
+        assert_eq!(
+            item["start_line"].as_u64().unwrap() as usize,
+            raw[..offset].matches('\n').count() + 1,
+            "seed={seed}"
+        );
+    }
+}
+
+#[test]
 fn generated_conjunctions_ignore_order_repetition_case_and_whitespace() {
     for padding in [0, 1, 17, 127] {
         let (_directory, registry) = fixture();

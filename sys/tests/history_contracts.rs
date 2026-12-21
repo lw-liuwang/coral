@@ -2,7 +2,11 @@
 mod registry_fixture;
 use registry_fixture::fixture;
 
-use coral::{content::*, vault::Registry};
+#[path = "support/disk.rs"]
+mod disk_snapshot;
+use disk_snapshot::disk_state;
+
+use coral::{content::*, trash::save_json, vault::Registry};
 use serde_json::json;
 use std::fs;
 
@@ -46,6 +50,31 @@ fn generated_saves_preserve_every_owner_readable_unix_mode() {
                 );
             }
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn generated_json_replacements_preserve_existing_unix_modes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, registry) = fixture();
+    let root = registry.vault("default").unwrap().root;
+    let path = root.join(".coral-state.json");
+    fs::write(&path, b"{\"before\":true}\n").unwrap();
+    for mode in [0o400, 0o440, 0o600, 0o640, 0o660, 0o700, 0o750, 0o755] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        save_json(&root, ".coral-state.json", &json!({"mode": mode})).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            mode,
+            "mode {mode:o}"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            format!("{{\"mode\":{mode}}}\n").as_bytes(),
+            "mode {mode:o}"
+        );
     }
 }
 
@@ -94,6 +123,92 @@ fn generated_recursive_and_damaged_yaml_preserves_readable_source() {
     let scan = registry.scan("default").unwrap();
     assert_eq!(scan.documents.len(), count);
     assert_eq!(scan.skipped, 0);
+}
+
+fn recursive_yaml(container: &str, depth: usize) -> String {
+    let mut payload = String::from("value: &value\n");
+    for level in 0..depth {
+        let indent = "  ".repeat(level + 1);
+        if container == "map" {
+            payload.push_str(&format!("{indent}子项😀:\n"));
+        } else {
+            payload.push_str(&format!("{indent}-\n"));
+        }
+    }
+    let indent = "  ".repeat(depth + 1);
+    if container == "map" {
+        payload.push_str(&format!("{indent}self: *value"));
+    } else {
+        payload.push_str(&format!("{indent}- *value"));
+    }
+    payload
+}
+
+fn truncated_yaml(kind: &str, depth: usize) -> String {
+    let value = "中文😀";
+    match kind {
+        "sequence" => format!("value: [{}{}", value, ", 0".repeat(depth)),
+        "mapping" => format!("value: {{key: {}{}", value, ", nested: 0".repeat(depth)),
+        "quoted" => format!("value: \"{}{}", value, " escaped".repeat(depth)),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn generated_nested_yaml_failures_preserve_raw_bytes_and_tree() {
+    let (directory, registry) = fixture();
+    let vault = registry.vault("default").unwrap();
+    fs::create_dir(vault.root.join("keep")).unwrap();
+    fs::write(vault.root.join("keep/attachment.bin"), [0, 255, 13, 10]).unwrap();
+    fs::write(vault.root.join("keep/valid.md"), "# Keep\n").unwrap();
+
+    let mut payloads = vec![];
+    for container in ["map", "sequence"] {
+        for depth in 0..=12 {
+            payloads.push(recursive_yaml(container, depth));
+        }
+    }
+    for kind in ["sequence", "mapping", "quoted"] {
+        for depth in [0, 1, 4, 12] {
+            payloads.push(truncated_yaml(kind, depth));
+        }
+    }
+
+    let mut cases = 0;
+    for (index, payload) in payloads.into_iter().enumerate() {
+        for (newline, newline_name) in [("\n", "lf"), ("\r\n", "crlf")] {
+            for (prefix, prefix_name) in [("", "plain"), ("\u{feff}", "bom")] {
+                let relative = format!("generated-{index}-{newline_name}-{prefix_name}.md");
+                let marker = format!("YAML_MARKER_{index}_{newline_name}_{prefix_name} 中文😀");
+                let source = format!("---\n{payload}\n---\n\n{marker}\n").replace('\n', newline);
+                let raw = format!("{prefix}{source}");
+                let path = vault.root.join(&relative);
+                fs::write(&path, &raw).unwrap();
+                let uri = resource_uri("default", &relative);
+                let document = registry.document(&uri).unwrap();
+                assert_eq!(&*document.raw, raw.as_str(), "case {cases}");
+                assert_eq!(&*document.body, raw.as_str(), "case {cases}");
+                assert!(!document.warning.is_empty(), "case {cases}");
+                assert_eq!(
+                    registry.download(&uri).unwrap().0,
+                    raw.as_bytes(),
+                    "case {cases}"
+                );
+                assert_eq!(
+                    registry.read(&uri, 0, 64000, None, "").unwrap()["content"],
+                    raw,
+                    "case {cases}"
+                );
+                let before = disk_state(directory.path());
+                let error = registry.update(&uri, &raw, &document.version);
+                assert_eq!(error.err().unwrap().status, 400, "case {cases}");
+                assert_eq!(disk_state(directory.path()), before, "case {cases}");
+                assert_eq!(fs::read(&path).unwrap(), raw.as_bytes(), "case {cases}");
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, (2 * 13 + 3 * 4) * 4);
 }
 
 #[test]

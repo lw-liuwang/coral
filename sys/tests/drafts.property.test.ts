@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DraftStore, draftFingerprint, recoveryDrafts, type Draft, type DraftLocation, type DraftRecord } from '../src/drafts.js';
+import { DraftStore, draftFingerprint, listDrafts, readDraft, recoveryDrafts, type Draft, type DraftLocation, type DraftRecord } from '../src/drafts.js';
 
 type Next = (bound: number) => number;
 const seeded = (seed: number): Next => {
@@ -52,6 +52,95 @@ test('draft fingerprint equality follows editable content for generated Unicode 
     for (const candidate of candidates) {
       assert.equal(draftFingerprint(original) === draftFingerprint(candidate), sameContent(original, candidate),
         `seed=${seed}, original=${JSON.stringify(original)}, candidate=${JSON.stringify(candidate)}`);
+    }
+  }
+});
+
+test('generated mixed localStorage records ignore malformed entries and normalize optional fields', () => {
+  const required = ['content', 'title', 'version', 'editor', 'resource', 'vault', 'folder', 'url'] as const;
+  const wrongTypes = [undefined, null, false, 7, [], {}];
+  const optionalCases: { label: string; stored: Record<string, unknown>; expected: Partial<DraftRecord> }[] = [
+    { label: 'missing-fields', stored: { directory: undefined, updated: undefined, language: undefined,
+      sourceLanguage: undefined, writer: undefined, consumed: undefined, undo: undefined },
+      expected: { directory: '', updated: 0, language: undefined, sourceLanguage: undefined,
+        writer: undefined, consumed: [], undo: undefined } },
+    { label: 'wrong-types', stored: { directory: 7, updated: '20', language: false, sourceLanguage: [],
+      writer: {}, consumed: {}, undo: 5 }, expected: { directory: '', updated: 0, language: undefined,
+      sourceLanguage: undefined, writer: undefined, consumed: [], undo: undefined } },
+    { label: 'nulls', stored: { directory: null, updated: null, language: null, sourceLanguage: null,
+      writer: null, consumed: null, undo: null }, expected: { directory: '', updated: 0, language: undefined,
+      sourceLanguage: undefined, writer: undefined, consumed: [], undo: undefined } },
+    { label: 'unknown-languages', stored: { language: 'fr', sourceLanguage: 'ZH' },
+      expected: { language: undefined, sourceLanguage: undefined } },
+    { label: 'valid-options', stored: { language: 'zh', sourceLanguage: 'en', writer: '', undo: '', updated: -1 },
+      expected: { language: 'zh', sourceLanguage: 'en', writer: '', undo: '', updated: -1 } },
+    { label: 'mixed-consumed', stored: { consumed: ['kept', 3, null, '', {}, ['nested'], '中文😀'] },
+      expected: { consumed: ['kept', '', '中文😀'] } },
+  ];
+  const byID = (records: DraftRecord[]) => records.slice().sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  for (let seed = 1; seed <= Number(process.env.CORAL_PROPERTY_CASES ?? 100); seed++) {
+    const next = seeded(seed), entries: [string, string][] = [];
+    const valid: DraftRecord[] = [];
+    for (let index = 0; index < 8; index++) {
+      const id = `valid:${seed}:${index}`;
+      const record: DraftRecord = { ...draft(next), ...location(), format: 2, id,
+        writer: index % 2 ? 'writer:中文' : undefined, state: index % 3 ? 'active' : 'discarded', consumed: [],
+        undo: index % 2 ? `valid:${seed}:${index - 1}` : undefined };
+      valid.push(record);
+      entries.push([draftKey(id), JSON.stringify(record)]);
+    }
+    for (const example of optionalCases) {
+      const id = `optional:${seed}:${example.label}`, record = { ...valid[0], id };
+      entries.push([draftKey(id), JSON.stringify({ ...record, ...example.stored })]);
+      valid.push({ ...record, ...example.expected });
+    }
+    for (const exponent of ['1e400', '-1e400']) {
+      const record = { ...valid[0], id: `overflow:${seed}:${exponent}`, updated: 0 };
+      entries.push([draftKey(record.id), JSON.stringify(record).replace('"updated":0', '"updated":' + exponent)]);
+      valid.push(record);
+    }
+    const malformed: [string, string][] = [
+      [`invalid-json:${seed}`, '{'],
+      [`empty-json:${seed}`, ''],
+      [`null:${seed}`, 'null'],
+      [`boolean:${seed}`, 'true'],
+      [`number:${seed}`, '7'],
+      [`string:${seed}`, '"draft"'],
+      [`array:${seed}`, JSON.stringify([])],
+      [`wrong-id:${seed}`, JSON.stringify({ ...valid[0], id: `other:${seed}` })],
+    ];
+    for (const field of required) {
+      for (const [index, value] of wrongTypes.entries()) {
+        const id = `invalid:${seed}:${field}:${index}`;
+        malformed.push([id, JSON.stringify({ ...valid[0], id, [field]: value })]);
+      }
+    }
+    for (const [field, values] of [['format', [...wrongTypes, 1, 3, '2']],
+      ['id', wrongTypes], ['state', [...wrongTypes, '', 'ACTIVE', 'pending']]] as const) {
+      for (const [index, value] of values.entries()) {
+        const id = `invalid:${seed}:${field}:${index}`;
+        malformed.push([id, JSON.stringify({ ...valid[0], id, [field]: value })]);
+      }
+    }
+    entries.push(...malformed.map(([id, raw]): [string, string] => [draftKey(id), raw]),
+      ['coral:drawer:v2:notes', 'closed'], ['another-app:draft', JSON.stringify({ ...valid[0], id: 'outside-prefix' })]);
+    for (let order = 0; order < 4; order++) {
+      const storage = new MemoryStorage(), ordered = entries.slice();
+      if (order === 1) ordered.reverse();
+      if (order > 1) for (let index = ordered.length - 1; index > 0; index--) {
+        const other = next(index + 1);
+        [ordered[index], ordered[other]] = [ordered[other], ordered[index]];
+      }
+      for (const [name, raw] of ordered) storage.setItem(name, raw);
+      const before = new Map(storage.values), label = `seed=${seed}, order=${order}`;
+      for (const [id] of malformed) assert.equal(readDraft(storage, id), undefined, `${label}: reject ${id}`);
+      for (const record of valid) assert.deepEqual(readDraft(storage, record.id), record, `${label}: read ${record.id}`);
+      assert.equal(readDraft(storage, 'missing-record'), undefined, `${label}: absent record`);
+      const records = listDrafts(storage);
+      assert.deepEqual(byID(records), byID(valid), `${label}: complete readable records`);
+      assert.ok(records.every((record, index) => index === 0 || records[index - 1].updated >= record.updated),
+        `${label}: newest records first`);
+      assert.deepEqual(storage.values, before, `${label}: reads preserve raw storage`);
     }
   }
 });

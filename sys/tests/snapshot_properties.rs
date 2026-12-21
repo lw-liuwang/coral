@@ -244,6 +244,56 @@ fn generated_sibling_folders_keep_order_versions_and_primary_document_counts() {
 }
 
 #[test]
+fn generated_parallel_scans_preserve_complete_order_and_bytes() {
+    for permutation in 0..4 {
+        let (_directory, registry) = fixture();
+        let vault = registry.vault("default").unwrap();
+        let bulk = vault.root.join("bulk");
+        fs::create_dir(&bulk).unwrap();
+        let mut order: Vec<_> = (0..96).collect();
+        match permutation {
+            1 => order.reverse(),
+            2 => order.rotate_left(31),
+            3 => order.sort_by_key(|value| (value * 37) % 96),
+            _ => {}
+        }
+        for index in order {
+            fs::write(
+                bulk.join(format!("note-{index:03}.md")),
+                format!("Body {index}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(vault.root.join("outside.md"), "Outside\n").unwrap();
+        let scan = registry.scan("default").unwrap();
+        let documents: Vec<_> = scan
+            .documents
+            .iter()
+            .filter(|document| document.relative.starts_with("bulk/"))
+            .collect();
+        assert_eq!(documents.len(), 96);
+        for (index, document) in documents.iter().enumerate() {
+            assert_eq!(document.relative, format!("bulk/note-{index:03}.md"));
+            assert_eq!(document.body.as_ref(), format!("Body {index}\n"));
+        }
+        let browse = registry.browse("default", "bulk").unwrap();
+        assert_eq!(browse.documents.len(), 96);
+        assert_eq!(browse.total, 97);
+        assert_eq!(
+            browse
+                .documents
+                .iter()
+                .map(|document| document.relative.as_str())
+                .collect::<Vec<_>>(),
+            documents
+                .iter()
+                .map(|document| document.relative.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn generated_browse_snapshots_match_full_reads_after_external_changes() {
     for name in ["plain", "中文 空格", "emoji😀+100%"] {
         let (_directory, registry) = fixture();

@@ -2,8 +2,27 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { resolve } from 'node:path';
-import type { Config } from './reference/src/config.js';
 import type { publicDocument } from './reference/src/vault.js';
+
+export interface Config {
+  server: { host: string; port: number };
+  data_dir: string;
+  vaults: Record<string, { name?: string; description: string; path: string }>;
+  search: { results_per_page: number };
+}
+
+export function fixtureConfig(input: {
+  data_dir: string;
+  vaults?: Record<string, { name?: string; path: string }>;
+  search?: Config['search'];
+}): Config {
+  return {
+    server: { host: '127.0.0.1', port: 8300 },
+    data_dir: input.data_dir,
+    vaults: Object.fromEntries(Object.entries(input.vaults ?? {}).map(([id, vault]) => [id, { description: '', ...vault }])),
+    search: input.search ?? { results_per_page: 20 },
+  };
+}
 
 export interface NativeSearchResults {
   results: (ReturnType<typeof publicDocument> & { snippet: string; start_line: number })[];

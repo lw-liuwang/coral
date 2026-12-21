@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, lstatSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import type { Config } from './config.js';
+import type { Config } from '../../native-http.js';
 import { AppError, headings, parseMarkdown, parseUri, resourceUri, safeParts, serialize, titleFor } from './content.js';
 import { documentLanguage, groupNotes, isNoteId, type DocumentLanguage, type NoteLanguageFamily } from './note-languages.js';
 

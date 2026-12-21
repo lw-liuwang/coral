@@ -7,7 +7,6 @@ import {renderToc} from "../util/toc";
 import {setPadding, setTypewriterPosition} from "./initUI";
 
 export const initializeIR = (vditor: IVditor, markdown: string) => {
-    vditor.preview.element.style.display = "none";
     enableToolbar(vditor.toolbar.elements, Constants.EDIT_TOOLBARS);
     removeCurrentToolbar(vditor.toolbar.elements, Constants.EDIT_TOOLBARS);
     disableToolbar(vditor.toolbar.elements, ["outdent", "indent"]);

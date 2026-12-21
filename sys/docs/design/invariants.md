@@ -16,6 +16,12 @@ Run commands from `sys/`, with the Node dependencies installed and Rust 1.89+ an
 
 The property command is in [check-properties.mjs](../../scripts/check-properties.mjs). Rust [native tests](../../tests/native.rs) check document bytes, UTF-16 pages, stale versions, writing CI, language families, search, moves, trash, permissions, large attachments, and symbolic links. The generated page test reports its seed on failure.
 
+The writing page uses one Vditor IR surface. It has no writing, source, split,
+or preview mode buttons. Its toolbar contains only headings, bold, italic,
+link, list, check, quote, and code. The minified Vditor bundle produced by
+`npm run build` is 154,393 bytes in this tree. This is a bundle-size result;
+it is not a claim of a 100x end-to-end latency improvement.
+
 The Rust [history properties](../../tests/history_properties.rs) add generated checks for Unicode resource paths, natural and document ordering, index files, public page limits, typed metadata, stale saves, and link source spans. A state model checks search, listings, and cached Wiki targets after external writes, replacements with the same modification time, invalid UTF-8, repair, deletion, and recreation. Old document snapshots must retain their original targets.
 
 Three Wiki cache properties check public `Document` text changes in 34 real Registry fixtures. Four fixed bodies cover empty text, ordinary targets, Unicode targets, and code that contains hidden targets. Their 16 ordered replacement pairs run before and after cache initialization. Two more fixtures use safe `Arc::make_mut` before and after initialization. Fixed target tables define the expected result. Changed clones must return their current body's targets. Retained and fresh Registry documents must keep their original text, version, and targets. Disk bytes must remain unchanged.
@@ -29,6 +35,8 @@ A separate Linux check covers the combined Wiki repair and Windows byte-read opt
 The byte-read candidate was later rejected after its Windows navigation experiment showed no gain. The source retains the Wiki cache repair. The combined-source checks above remain evidence for their saved snapshot. They are not measurements of the retained source.
 
 The [historical contract tests](../../tests/history_contracts.rs) check 256 owner-readable Unix permission modes, 32 recursive or damaged YAML inputs, and eight paired fixtures for damaged trash records and vault state. The mode check passed on Linux and does not run on Windows. Saves retain the tested permission bits. Rejected stale writes retain current bytes. Each YAML fixture stays readable as source. Each damaged trash fixture leaves healthy vaults visible and retains damaged records when valid entries are cleared. These checks do not cover ACLs, special permission bits, or arbitrary damaged records.
+
+Another YAML generator checks 152 combinations. Recursive map and sequence aliases use zero to twelve nested containers. Truncated flow maps, flow sequences, and quoted strings use four length parameters. Each case combines Unicode with LF or CRLF and an optional BOM. The document body, raw source, content read, and download must retain the input bytes. An update with the current version and the same invalid source must return 400. All paths and file bytes below the temporary data root must remain unchanged after that refusal. These finite cases do not prove arbitrary nesting, alias graphs, or crash behavior.
 
 The [lifecycle properties](../../tests/lifecycle_properties.rs) use six names and two line endings. Twelve plain-file sequences check move, rename, trash, and restore. They check exact bytes, occupied destinations, and stale restore versions. Ordinary `.en.md` files remain independent notes. Twelve directory moves check live-link changes while YAML, link titles, code, raw HTML, and binary attachments retain their bytes. Twelve repeated-create cases check that an occupied slug produces a different filename and retains both notes' bytes and metadata. These are sequential schedules. They do not cover arbitrary concurrent writers or crashes.
 
@@ -67,6 +75,8 @@ The [search properties](../../tests/search_properties.rs) check query reordering
 Four later properties replace the reference rank, highlight, snippet, and primary-language search examples. Exact titles and filenames must rank before path hits and repeated body hits. Case, whitespace, extension case, and repetition variants must retain that order. All page sizes from one through five must reconstruct the fixed ordered result. Highlight checks retain token boundaries, escaped text, duplicate hits, and overlapping marked coverage. Snippets must include deep or nearby query groups and retain original LF/CRLF and frontmatter line numbers. Three filenames check primary-only indexing and logical-note pagination. These are finite checks of public Rust methods, not a proof over all Unicode text.
 
 The [snapshot properties](../../tests/snapshot_properties.rs) compare directory versions and file counts with full byte reads. Generated changes include same-size writes with a restored modification time, replacements, deletions, hidden files, binary data, and renames. Attachments larger than the document limit must remain part of the version. Nine sibling directories in three creation orders check fixed natural order, empty and Unicode names, similar prefixes, cross-directory language families, and invalid UTF-8. Expected counts and document order use fixed tables. A retained writer changes an attachment among six visible directories before the next browse request. No flush, separate metadata read, or full snapshot occurs before that request. The full-byte comparison shares the production walker. It checks cache and scheduling behavior, not the walker independently. Unix cases also check that symlinks stay opaque and public reads reject them. Windows file-symlink coverage requires permission to create those links.
+
+A four-order fixture adds 96 Markdown files to one directory. This crosses the parallel scan threshold. The property checks every returned path, body, and directory total against fixed values after reverse, rotated, and deterministic shuffled creation orders. The same documents must appear in the same natural order through `scan` and `browse`. This covers the observable ordering and completeness invariant of the parallel scan path. It does not prove thread scheduling, atomic external writes, or every filesystem failure.
 
 The sibling fixture also browses `a`. Its only child must be `a/nested` with one primary note. Its direct document list must contain only `a/primary.md`. This adds a non-root count check without copying the counting algorithm.
 
@@ -116,9 +126,9 @@ The [runtime properties](../../tests/runtime_properties.rs) run the real CLI wit
 
 Thirty real-binary help/version cases combine five flags, three configuration states, and two environment states. They must ignore invalid configuration and avoid data writes and binds. Four occupied-listener cases combine two listen flags with absent or existing data paths. Normal HTTP CLI startup must fail with empty stdout and leave configuration, sentinel bytes, and directory entries unchanged. No connection may reach the occupied listener. The test failed before the bind moved before `App::new`, then passed. These startup checks do not cover the separate desktop entry point or arbitrary startup failures.
 
-One Unix-only HTTP lifecycle case starts the real CLI on a random loopback port. It reads an HTTP 200 response with a nonempty embedded asset body until the connection closes. It sends a real SIGTERM and requires a successful exit within seven seconds. A Tokio listener must then bind the same address. The fixed CRLF and Unicode note bytes and a separate sentinel file must remain unchanged.
+The generated Unix-only HTTP lifecycle case starts the real CLI on a random loopback port twice. Each run reads an HTTP 200 response with a nonempty embedded asset body until the connection closes, then sends one real signal: SIGINT or SIGTERM. Both signals require a successful exit within seven seconds. A Tokio listener must then bind the same address. The fixed CRLF and Unicode note bytes, configuration bytes, and a separate sentinel file must remain unchanged.
 
-The selected case, complete runtime target, and scoped Clippy passed on Linux. Commands, source fingerprints, and logs remain in workspace `tmp/runtime-sigterm-verification-20261209-0c26fdf3/`. This case does not cover SIGINT, stdio shutdown, Windows console signals, idle keep-alive connections, active request drain, or the desktop entry point.
+The complete runtime target passed on Linux after the SIGINT extension and configuration-byte assertion. The original SIGTERM-only verification remains in workspace `tmp/runtime-sigterm-verification-20261209-0c26fdf3/`. The later review is in `tmp/todo-date-and-signal-review-20261221.md`. This finite case does not cover stdio shutdown, Windows console signals, idle keep-alive connections, active request drain, or the desktop entry point.
 
 The [writing CI properties](../../tests/writing_ci_properties.rs) check review gates, Markdown scope, source positions, and sentence limits. Fixed review tables require the current content hash, all five named groups, and a reason. Missing, unknown, extra, failed, blocked, and stale review inputs cannot pass. Generated Markdown forms combine known visible or excluded text with frontmatter, BOM, and LF or CRLF. Expected rule, line, and column tuples come from fixed examples. Other fixed tables check the 20-word procedural limit, 25-word descriptive limit, six-sentence paragraph limit, section modes, and note or warning profiles. These direct checker tests do not replace arbitrary UTF-8 fuzzing or validate an agent's evidence.
 
@@ -250,6 +260,10 @@ The complete todo target passed on Linux. In an isolated source copy, the genera
 
 The fault runs shared a build directory. A later root check reused the last faulty test executable and failed. The failed log remains. After removing Coral's development build artifacts, the complete Rust suite, formatting, all-target Clippy, and diff check passed from the unchanged root source. Future fault runs must use separate build directories. No new npm or browser run was needed for this test-only change.
 
+The generated [todo date properties](../../tests/todo_date_properties.rs) call the real MCP dispatcher and Web router. Thirty-two selected years span `0001` through `9999`, including leap-year and century boundaries. A fixed Gregorian table supplies the expected results. Each year stores the first day of every month, February 28, and each other month's last day. Leap years also store February 29. Reopening the data root must return the same dates and version.
+
+The same target generates invalid month and day values, non-leap century February 29 values, other separators, whitespace, time suffixes, Unicode digits, and extended years. MCP creation and replacement must reject each value. Web editing must return 400. Each rejection must keep the data tree and file bytes unchanged. Reading must return the previous item and version. The first run found that Web editing accepted `+10000-01-01`. `TodoFile::validate` now requires a ten-byte date before parsing and comparison with the `YYYY-MM-DD` output. This property checks the observed failure and its repair.
+
 These are finite sequential checks. They do not prove arbitrary Unicode inputs, concurrent writers, native Windows behavior, or browser DOM parsing. The existing browser examples for multiline edits, conflict drafts, and deletion without JavaScript remain. No new browser or Windows run is claimed for these test additions. The broader historical audit remains incomplete.
 
 ## Optional solver checks
@@ -272,7 +286,7 @@ python -m venv ..\output\coral-proof-env
 ..\output\coral-proof-env\Scripts\python.exe verification\prove_invariants.py --output ..\output\coral-proof
 ```
 
-[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **47 UNSAT results and 16 SAT counterexamples**. It also requires SAT for the fourteen session proof premise sets. The session queries and their source snapshot are in the `session` subdirectory. Without `--output`, the command prints results without proof files.
+[prove_invariants.py](../../verification/prove_invariants.py) writes the SMT queries and `results.json` to the selected directory. A successful run expects **50 UNSAT results and 17 SAT counterexamples**. It also requires SAT for the fourteen session proof premise sets. The session queries and their source snapshot are in the `session` subdirectory. Without `--output`, the command prints results without proof files.
 
 The former live selection queries and source fingerprint are retired
 with the unused CodeMirror live module. The remaining queries do not
@@ -306,6 +320,9 @@ those properties.
 | `rust_adjacent_backlink_unstable_predicate_counterexample`, `rust_adjacent_backlink_cross_source_previous_counterexample` | Two SAT | Equal targets can change from false to true under an unstable predicate. Retaining the previous target across sources can also skip a match in the new source. These counterexamples show why stability and a reset for every source are required. |
 | `rust_link_key_initial`, `rust_link_key_append_decision`, `rust_link_key_transition`, `rust_link_key_next_document` | Four UNSAT | For one arbitrary key, increasing unique Document identities make the last-entry check match the former per-document set. Initialization and each step preserve this rule. |
 | `rust_link_key_reused_identity` | One SAT | Reusing a Document identity can skip a required key occurrence. The model requires distinct identities. |
+| `rust_link_index_build_bounds_finite` | One UNSAT | For zero through four documents and one arbitrary key, every stored path or name position is within the owner scan. The path keeps the first match. The name vector keeps one position per matching document. |
+| `rust_link_index_selected_owner_finite`, `rust_link_index_selected_positions_finite` | Two UNSAT | In the same finite model, a cache hit requires the requested Scan identity. A miss builds from the requested Scan. Both paths select that owner and the same bounded positions as a fresh requested index. Identity determines immutable length and key membership. |
+| `rust_link_index_missing_scan_identity_counterexample` | One SAT | For the same vault entry, an index built from `[A,B]` resolves A to B when reused with `[B,A]` without the Scan identity guard. Both scans have length two, so a length check cannot prevent this error. |
 
 The page and read queries cover all inputs that satisfy their preconditions at both machine widths. They do not sample integers. The chunk queries use mathematical integers, with the total bounded by the 64-bit `usize` maximum. The 32-bit totals are a subset. Coverage and disjointness establish one interval per entry position. Interval order does not prove thread completion or result-consumption order. These formulas do not verify Rust slice internals or every machine operation. The ownership queries use unbounded integer arrays. They describe one transition, not every browser/storage interleaving. These models do not prove storage atomicity, scalar alignment, encoding fidelity, cryptographic uniqueness, filesystem behavior, or application correctness.
 
@@ -359,6 +376,24 @@ The complete history, language, and Markdown targets passed on Linux. The option
 
 The [server properties](../../tests/server_properties.rs) check the real Rust server in eight fixtures. Two stop methods cover no connection, a completed close request, and one or two idle keep-alive connections. Fourteen GET requests must return the exact compiled client asset. Each retained connection completes two requests. Cancellation must return success, close idle connections, release the port for immediate reuse, and keep every fixture path and file byte. These checks passed on Linux and native Windows. Active request drain, partial headers, arbitrary schedules, signals, and desktop controls remain outside this finite domain.
 
+The [server drain properties](../../tests/server_drain_properties.rs) add 24 real TCP schedules. They vary one-shot send or drop, one through three started requests, both release orders, and close or keep-alive connections. The server must stay pending while started requests are blocked. All requests must return complete binary or Unicode responses. The server must then exit normally and let the test bind the same address again. These checks pass on Linux. They do not cover new-connection rejection, partial headers, OS signals, Windows console behavior, or real save operations.
+
+The same target adds 36 Linux-only Web save schedules. A test layer reports
+entry into the real App router after the client sends complete headers
+and part of an `/edit` body. The client then sends or drops the stop signal.
+The server must stay pending, and the original file must stay unchanged.
+The remaining request bytes must still produce a complete success response,
+the exact submitted body, a matching saved version, and fresh cached reads.
+The unchanged attachment and immediate port reuse are also checked.
+The inputs vary plain, Unicode CRLF, and URL-escaped text; three body split
+positions; both stop methods; and close or keep-alive connections.
+An isolated runtime mutation replaces the final connection wait with
+connection cancellation. The new property rejects its early successful
+server return. This checks one fault, not a historical production incident.
+These schedules stop before the save writes files. They do not cover
+shutdown during filesystem writes, partial headers, new connections,
+signals, or native Windows behavior.
+
 The [relocation validation properties](../../tests/relocation_validation_properties.rs) retain the error order from `b0770ec`. Twelve filename, directory, and extension fixtures produce 72 internal tool rejections and 24 Web router rejections. Fixed status and message tables define the expected results. Every rejection must keep all data paths and file bytes, including backups, trash, and an existing nonempty write lock. These checks passed on Linux and native Windows. They do not check the public HTTP MCP schema, first-write lock setup, symlinks, permissions, timestamps, or concurrent writers. Evidence for both targets remains in workspace `tmp/server-relocation-windows-validation-20261210/` and the separate Linux target logs.
 
 A later change classification covers all 39 files in `3ab2d91`, the next commit. Eleven files change runtime behavior or work. Sixteen change tests, seven change documents, three change manifests, and two add verification support. Current properties cover selected URI/read bounds, index types, token values, link spans, validation order, transfer recovery, drafts, browser state, archives, and URL sets. This classification adds no test result or family count. Finite output checks do not enforce asymptotic time or allocation bounds. Evidence remains in workspace `tmp/history-3ab2d91-audit-20261210/`.
@@ -378,7 +413,7 @@ The 2026-12-01 audit of public history through `5aa06f6` recorded **47 active re
 | Drawer preferences and fresh confirmation approval: `217e2f3`, `25e0bf5` | The two generated browser traces described above | Clipboard, focus, reading restoration, motion timing, and no-JavaScript behavior retain their scenario tests. |
 | Move/trash/restore ownership: `80d2dae`, `fe0c841`, current counterexample fixes | [lifecycle properties](../../tests/lifecycle_properties.rs) for plain-note lifecycles; [recovery tests](../../rust/recovery_tests.rs) for transfer, wrapper, and batch recovery | Selected replacement/rollback schedules and private-namespace assumptions, not all interruptions or power failures. The removed Go concurrent-editor fuzz domain is not fully reproduced. |
 | Offline package contents and usable interface URLs: `a89a545` | [archives.property.test.ts](../../tests/archives.property.test.ts): tar/ar checks, whitelist, determinism, and structural ELF rejection; [Rust CLI properties](../../tests/runtime_properties.rs) and private URL-set properties | Current Rust checks empty discovery, duplicates, permutations, and a fixed address catalog. Rust and former Go rules differ for broadcast, mapped IPv6, and adapter state. These checks do not establish executable loading, systemd installation state, arbitrary network discovery, or full former Go fuzz coverage. |
-| Cache freshness, Git staging, forms/import outcomes, and service startup: `816e59a`, `217e2f3`, `a89a545` | Current cache/snapshot, Git, and [import outcome properties](../../tests/import_outcomes_properties.rs), regression and browser scenarios, finite real-binary help/version and occupied-port properties, cross-platform server cancellation properties, native stdio EOF lifecycle properties, and one Unix HTTP SIGTERM lifecycle case | Full generated coverage remains incomplete. Desktop initialization, SIGINT, stdio signal shutdown, Windows console signals, active connection-drain schedules, and arbitrary filesystem schedules remain outside these checks. Release-language/branding requirements from `5aa06f6` also require editorial review. |
+| Cache freshness, Git staging, forms/import outcomes, and service startup: `816e59a`, `217e2f3`, `a89a545` | Current cache/snapshot, Git, and [import outcome properties](../../tests/import_outcomes_properties.rs), regression and browser scenarios, finite real-binary help/version and occupied-port properties, cross-platform server cancellation properties, Linux [active request and partial save body drain properties](../../tests/server_drain_properties.rs), native stdio EOF lifecycle properties, and one Unix HTTP SIGINT/SIGTERM lifecycle case | Full generated coverage remains incomplete. Desktop initialization, stdio signal shutdown, Windows console signals, partial headers, new-connection rejection, shutdown during filesystem writes, and arbitrary filesystem schedules remain outside these checks. Release-language/branding requirements from `5aa06f6` also require editorial review. |
 | Linux new-file sharing permissions: `af819863` | [stdio properties](../../tests/stdio_transport_properties.rs) create notes and directories under the packaged mask and the historical private mask | Finite Unix creation inputs, exact permission bits, owner IDs, group IDs, and bytes. No separate-user read, installed systemd service, ACL, or mount-policy check. |
 
 Seven retired families concern the removed Python/LLM wiki, journals/jobs, templates/pins, old editor routes, and Docker build path. Their removal was recorded in the earlier rebuilds, including `c651c5c` and `3bca84a`; it is not code reduction achieved by this iteration. Remaining reference-only TypeScript tests do not by themselves validate Rust. Native HTTP scenarios in that directory exercise Rust directly.
@@ -640,7 +675,8 @@ The corrected property passes on the old and new constructors. The first
 fixture incorrectly assumed that H1 supplied the title. It was corrected
 to use explicit YAML titles. That failure is not a runtime bug.
 
-The constructor borrows key strings from the immutable Document slice.
+The uncached constructor borrows key strings from the immutable Document
+slice. The cached constructor owns its keys. Both use the same index builder.
 String and str use the same byte equality and hashing. The full stripped
 path and each suffix after a slash have the same bytes as the old split
 and join results. Slash is one ASCII byte, so each new suffix starts at a
@@ -648,29 +684,65 @@ UTF-8 boundary. Metadata aliases retain their string values. The paths map
 still keeps the first exact match. Resolver branches are unchanged.
 
 Fix one arbitrary key. All its occurrences for one Document are processed
-before the next Document. The last stored Document equals the current one
-exactly when the current Document has already supplied that key. The old
-per-document set and the new last-entry check therefore append on the same
-occurrence. At the next Document, the old seen state resets and all stored
-identities are earlier. Induction gives the same ordered matches for each
-key. Map iteration order does not affect resolution.
+before the next Document. The builder stores positions from `enumerate`.
+The last stored position equals the current one exactly when the current
+Document has already supplied that key. These unique increasing positions
+represent the same objects as the old pointer-identity check. Both checks
+append on the same occurrence. At the next Document, all stored positions
+are earlier. Induction gives the same ordered matches for each key. Map
+iteration order does not affect resolution.
 
-Four new UNSAT queries check initialization, append decisions, occurrence
+Four UNSAT queries check initialization, append decisions, occurrence
 transitions and the next-document step. One SAT query shows that reused
 identities break the rule. Document slice positions are distinct live
 objects with nonzero size. Pointer equality identifies those positions;
-it does not order them. URI equality cannot replace object identity. The
-duplicate-URI runtime case checks this boundary. The complete solver run
-returns 32 UNSAT and 13 SAT results. All forty earlier query files and
-outcomes remain unchanged.
+`enumerate` orders them. The model's -1 empty value represents Rust's `None`.
+URI equality cannot replace object identity. The duplicate-URI runtime case
+checks this boundary. The original link-key run returned 32 UNSAT and 13 SAT
+results. All forty earlier query files and outcomes stayed unchanged in that
+run.
 
-The source digest guard binds this constructor to manual model review.
-Rust checks the lifetime of keys and values. The solver does not translate
-Rust or prove HashMap behavior, pointer semantics, UTF-8 slicing, resolver
+The source digest guard covers the common index builder, its stored
+positions, and both Link storage paths. The four UNSAT formulas and the SAT
+boundary formula are unchanged. The correspondence to slice positions is a
+manual argument. Rust checks the key borrows and bounds each indexed access.
+The solver does not translate Rust or prove HashMap behavior, pointer
+semantics, UTF-8 slicing, resolver
 correctness, allocation, filesystem schedules or the complete application.
-There is no persistent index or new shared cache. The existing explicit
-cache replacement rule stays in effect. Records remain in workspace
-`tmp/links-borrow-20261211/`.
+The owned index is held in the read cache with its Scan Arc. Reuse requires
+the same Scan Arc, and explicit refresh replaces the read cache. An old
+scope keeps its own cache. The source review checks these facts. The original
+link-key queries do not prove scan-identity matching or cached index validity.
+Original records remain in workspace `tmp/links-borrow-20261211/`.
+
+The separate finite cache model fixes one vault cache entry and one arbitrary
+key. Each scan has zero through four documents. Independent path and name
+predicates describe whether each document supplies the key. A name predicate
+combines repeated occurrences in one document. The link-key model above
+checks that this combination matches the last-position rule. The cache model
+builds the first path position and a compact vector of name positions.
+
+Three UNSAT queries check every stored position, the selected owner, and
+equality with a fresh requested index. An arbitrary valid vector slot covers
+every stored name position. A Scan identity determines one immutable length
+and set of membership predicates. A hit requires equal identities. A miss
+uses a new index for the requested identity. These formulas cover both cache
+branches within the stated finite range.
+
+One SAT query uses old scan `[A,B]` and new scan `[B,A]` for the same vault.
+Both lengths are two. The old path and name positions for A are zero. The
+new positions are one. Without the identity guard, both lookups return B.
+This is a synthetic model fault. It is not a fault observed in the current
+runtime, whose guard rejects that reuse.
+
+Text guards now bind `CachedLinks` and `Registry::links` to this model.
+The existing digest binds the builder and both Link storage paths. The
+integrated run on 2026-12-19 returned all 50 expected UNSAT results and 17
+expected SAT results, plus fourteen SAT session premise checks. Records
+remain in workspace `tmp/link-index-proof-20261219/`. These models do not
+prove arbitrary scan lengths, Arc pointer semantics, Rust, HashMap behavior,
+cache-fill schedules, resolver correctness, allocation, or filesystem
+freshness. Source correspondence remains a manual argument.
 
 ## Static byte lifetime and response contracts
 
@@ -1466,10 +1538,11 @@ and observed composition has ended. It does not import an earlier source
 snapshot while the engine loads. The handoff still waits for source input and
 checks the current source again. Input after the first read can require another
 import. Direct adapter callers can still supply a fixed source string.
-The normal path does not create CodeMirror. An explicit source command,
-such as formatting or search during loading, creates it when needed.
-A Vditor JavaScript or stylesheet failure also creates it. An editor
-module failure leaves the native textarea and form submission available.
+The editor module statically imports the source editor and its CodeMirror
+dependencies. The normal path does not create a CodeMirror view. An explicit
+source command, such as formatting or search during loading, creates the view
+when needed. A Vditor JavaScript or stylesheet failure also creates it.
+An editor module failure leaves the native textarea and form submission available.
 
 The session keeps the saved source separate from later input. Early edits
 stay dirty and prevent automatic recovery from replacing them. Attaching
@@ -1684,11 +1757,10 @@ The document model would then copy that unchanged heading again.
 Generated browser checks require stable IDs to create no ID mutations.
 Real paragraph input checks also require no copies of unchanged headings.
 It skips heading HTML conversion only when there is no outline or ToC consumer.
-The preview consumer search includes the complete preview element because
-the preview parse hook can add a ToC outside its content root.
-The current editor is also a consumer while preview is visible.
-Its input path can still update an editable ToC after a preview hook
-removes the preview's ToC. A real input test reproduces this counterexample.
+The former full-document preview also needed a complete consumer search.
+A preview hook could remove its ToC while the editable ToC still needed updates.
+That panel and its instance API are now removed. The remaining consumer
+check uses the IR root.
 Showing the outline builds its current content before it can be used.
 The standalone outline API still takes the complete render path by default.
 
@@ -2029,3 +2101,20 @@ The checks replace one fixed mixed-upload scenario. The other upload
 scenario still checks `.markdown`, Unicode names, and typed metadata.
 These finite inputs do not prove arbitrary multipart parsing, storage
 failures, filesystem schedules, crashes, or native Windows behavior.
+
+## Internal JSON replacement permissions
+
+`save_json` writes a complete JSON value to a same-directory temporary file and
+then renames it over the target. When the target already exists as a regular
+file, its permissions are copied to the temporary file before the rename. A
+new target still uses the process creation mask. This keeps replacement
+metadata at the same access boundary as the file it replaces.
+
+The [history contract](../../tests/history_contracts.rs) sets an existing
+state file to eight owner-readable Unix modes from `0400` through `0755`,
+replaces it through the real `save_json` function, and checks both exact mode
+and bytes. A pre-fix run failed at `0400`, producing `0644` under the current
+process mask. The retained implementation passes all eight cases. This is a
+Unix mode property; ACLs, Windows security descriptors, crashes between the
+temporary write and rename, and concurrent permission changes remain outside
+its scope.

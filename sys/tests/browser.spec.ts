@@ -50,6 +50,32 @@ function liveEditor(page: Page) {
   return page.locator('#live-markdown-editor .vditor-ir [contenteditable="true"]');
 }
 
+for (const javaScriptEnabled of [true, false]) {
+  test.describe(javaScriptEnabled ? 'brand with JavaScript' : 'brand without JavaScript', () => {
+    test.use({ javaScriptEnabled });
+
+    test('brand keeps the book icon, accessible name, and local favicon', async ({ page, applicationUrl }) => {
+      const response = await page.request.get(applicationUrl);
+      const html = await response.text();
+      expect(response.ok()).toBeTruthy();
+      expect(html).toContain('aria-label="coral · 全部知识库"');
+      expect(html).toContain('data-lucide="library"');
+      expect(html).not.toContain('🪸');
+      expect(html).toContain('href="/static/coral.svg"');
+
+      await page.goto(applicationUrl);
+      const brand = page.getByRole('link', { name: 'coral · 全部知识库', exact: true });
+      await expect(brand).toBeVisible();
+      await expect(brand).toHaveAttribute('href', '/');
+      await expect(brand.locator('img')).toHaveCount(0);
+      await expect(brand.locator('[data-lucide="library"]')).toHaveCount(1);
+      await brand.focus();
+      await expect(brand).toBeFocused();
+      await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/coral.svg');
+    });
+  });
+}
+
 async function replaceLiveMarkdown(editor: Locator, markdown: string) {
   await expect(editor).toBeVisible();
   await editor.focus();
@@ -1042,6 +1068,44 @@ test('native action and import menus work without JavaScript', async ({ browser,
   } finally { await context.close(); }
 });
 
+test('generated directory actions remain usable after the client module fails to load', async ({ page, applicationUrl }) => {
+  const documents: { title: string; uri: string }[] = [];
+  for (const title of ['Client fallback', '模块失败 中文😀', '</noscript> &lt; &#34; "quoted" \'single\'']) {
+    const response = await page.request.post(applicationUrl + '/new', {
+      form: { vault: 'default', title, content: '# Retained body\n' },
+      headers: { Accept: 'application/json' },
+    });
+    expect(response.ok()).toBeTruthy();
+    documents.push({ title, uri: (await response.json()).uri });
+  }
+  let failedClients = 0;
+  await page.route('**/static/client.js', async route => {
+    failedClients++;
+    await route.fulfill({ status: 503, contentType: 'text/javascript', body: '' });
+  });
+  await page.goto(applicationUrl + '/?vault=default');
+  for (const document of documents) {
+    await openActions(page, `文档操作：${document.title}`);
+    const rename = page.getByRole('link', { name: `重命名文档：${document.title}`, exact: true });
+    const move = page.getByRole('link', { name: `移动文档：${document.title}`, exact: true });
+    const remove = page.getByRole('button', { name: `删除文档：${document.title}`, exact: true });
+    for (const action of [rename, move, remove]) await expect(action).toBeVisible();
+    for (const [action, pathname] of [[rename, '/rename'], [move, '/move']] as const) {
+      const url = new URL((await action.getAttribute('href'))!, applicationUrl);
+      expect(url.pathname).toBe(pathname);
+      expect(url.searchParams.get('uri')).toBe(document.uri);
+    }
+    const before = await (await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri: document.uri }))).body();
+    await remove.click();
+    await expect(page.getByRole('heading', { name: '移入回收站', exact: true })).toBeVisible();
+    await page.getByRole('link', { name: '取消', exact: true }).click();
+    const after = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri: document.uri }));
+    expect(after.ok()).toBeTruthy();
+    expect(await after.body()).toEqual(before);
+  }
+  expect(failedClients).toBeGreaterThan(0);
+});
+
 test('destructive native forms require confirmation and retain recovery without JavaScript', async ({ browser, page, applicationUrl }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   try {
@@ -1699,6 +1763,122 @@ test('raw HTML stays inert and saves its exact source after a live text edit', a
   expect(probes).toEqual([]);
 });
 
+for (const sample of [
+  { kind: 'script', html: '<script>window.coralRawPropertyExecutions += 1</script>' },
+  { kind: 'event', html: '<div><button onclick="window.coralRawPropertyExecutions += 1">Raw 中文😀é</button></div>' },
+  { kind: 'image', html: '<div><img src="/raw-html-property-probe" onerror="window.coralRawPropertyExecutions += 1"></div>' },
+  { kind: 'frame', html: '<iframe srcdoc="<script>parent.coralRawPropertyExecutions += 1</script>"></iframe>' },
+]) for (const ending of [
+  { name: 'LF note', newline: '\n', bom: '' },
+  { name: 'BOM CRLF draft', newline: '\r\n', bom: '\uFEFF' },
+]) for (const schedule of ['immediate', 'delayed']) {
+  test(`generated raw HTML ${sample.kind} keeps filtered previews and exact source with ${ending.name} and ${schedule} responses`, async ({ page, applicationUrl, applicationDirectory }) => {
+    await page.addInitScript(() => Object.assign(window, { coralRawPropertyExecutions: 0 }));
+    const tail = 'Tail marker 中文😀';
+    const replacement = 'Edited tail 中文🙂';
+    const source = sample.html + '\n\n' + tail + '\n';
+    const created = await page.request.post(applicationUrl + '/new', {
+      form: { vault: 'default', title: 'Raw HTML property', content: source }, headers: { Accept: 'application/json' },
+    });
+    expect(created.ok()).toBeTruthy();
+    const document = await created.json();
+    const downloadUrl = applicationUrl + '/download?' + new URLSearchParams({ uri: document.uri });
+    const canonical = await (await page.request.get(downloadUrl)).text();
+    expect(canonical.endsWith(source)).toBe(true);
+    const prefix = canonical.slice(0, -source.length);
+    const original = ending.bom + canonical.replace(/\n/g, ending.newline);
+    const metadata = await (await page.request.get(applicationUrl + '/api/document?'
+      + new URLSearchParams({ uri: document.uri }))).json();
+    expect(metadata.path).toBeTruthy();
+    const filename = join(applicationDirectory, 'obsdian/default', metadata.path);
+    const probes: string[] = [];
+    page.on('request', request => { if (new URL(request.url()).pathname === '/raw-html-property-probe') probes.push(request.url()); });
+    if (ending.bom) {
+      await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: document.uri }));
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+      await selectLiveText(liveEditor(page), tail);
+      await page.keyboard.insertText(tail + ' prepared');
+      await waitForDraft(page, document.uri, canonical.replace(tail, tail + ' prepared'));
+      await page.addInitScript(({ uri, content }) => {
+        for (const key of Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))) {
+          const record = JSON.parse(localStorage.getItem(key)!);
+          if (record.resource === uri && record.state === 'active') localStorage.setItem(key, JSON.stringify({ ...record, content }));
+        }
+      }, { uri: document.uri, content: original });
+    }
+    const previews: string[] = [];
+    let release!: () => void;
+    let delivered = 0;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/preview', async route => {
+      const request = route.request().postDataJSON() as { markdown: string };
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      previews.push(request.markdown);
+      if (schedule === 'delayed') await held;
+      await route.fulfill({ response });
+      delivered++;
+    });
+    try {
+      if (ending.bom) {
+        page.once('dialog', dialog => dialog.accept());
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
+        await waitForDraft(page, document.uri, original);
+      } else await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: document.uri }), { waitUntil: 'domcontentloaded' });
+      const editor = liveEditor(page);
+      const preview = editor.locator('[data-type="html-block"] > .vditor-ir__preview');
+      await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true');
+      await expect(preview).toHaveCount(1);
+      await expect.poll(() => previews.length).toBeGreaterThan(0);
+      expect(previews[0].replace(/\r\n/g, '\n').trimEnd()).toBe(sample.html);
+      const expectInert = async () => {
+        await expect(editor.locator('script,iframe,img,svg,object,embed')).toHaveCount(0);
+        expect(await editor.evaluate(root => Array.from(root.querySelectorAll('*'))
+          .flatMap(element => Array.from(element.attributes).filter(attribute => /^on/i.test(attribute.name))
+            .map(attribute => attribute.name)))).toEqual([]);
+        expect(await page.evaluate(() => (window as unknown as { coralRawPropertyExecutions: number }).coralRawPropertyExecutions)).toBe(0);
+        expect(probes).toEqual([]);
+      };
+      if (schedule === 'immediate') await expect(preview).toHaveText(sample.html);
+      else {
+        expect(delivered).toBe(0);
+        await expect(preview).toBeEmpty();
+      }
+      await expect.poll(() => editorContent(page)).toBe(original);
+      const originalStatus = ending.bom ? '草稿已存于本机' : '未修改';
+      await expect(page.locator('#save-status')).toHaveText(originalStatus);
+      await expectInert();
+      await selectLiveText(editor, tail);
+      await page.keyboard.insertText(replacement);
+      const expected = original.replace(tail, replacement);
+      await expect.poll(() => editorContent(page)).toBe(expected);
+      await waitForDraft(page, document.uri, expected);
+      expect(readFileSync(filename)).toEqual(Buffer.from(canonical, 'utf8'));
+      release();
+      await expect.poll(() => delivered).toBeGreaterThan(0);
+      await expect(preview).toHaveText(sample.html);
+      await expectInert();
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(original);
+      await expect(page.locator('#save-status')).toHaveText(originalStatus);
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect.poll(() => editorContent(page)).toBe(expected);
+      await waitForDraft(page, document.uri, expected);
+      await expectInert();
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      const saved = prefix + source.replace(tail, replacement).replace(/\n/g, ending.newline);
+      expect(await (await page.request.get(downloadUrl)).body()).toEqual(Buffer.from(saved, 'utf8'));
+      expect(readFileSync(filename)).toEqual(Buffer.from(saved, 'utf8'));
+      await expectInert();
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
+}
+
 test('LaTeX math renders locally with CSP in documents and previews', async ({ page, applicationUrl }, testInfo) => {
   const width = 1280;
   await page.setViewportSize({ width, height: 900 });
@@ -1951,6 +2131,7 @@ test('live writing tools, local drafts and conflict protection', async ({ page, 
   await expect(liveEditor(page).locator('strong')).toHaveText('写作体验验证');
   await expect(editor).toBeVisible();
   await expect(page.locator('button[data-mode]')).toHaveCount(0);
+  await expect(page.locator('[data-focus-editor] svg.lucide-maximize-2')).toBeVisible();
   await page.getByRole('button', { name: '专注模式', exact: true }).click();
   await expect(page.locator('.sidebar')).toBeHidden();
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeVisible();

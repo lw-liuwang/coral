@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { resourceUri } from './src/content.js';
 import { VaultRegistry } from './src/vault.js';
 import { startNativeMcp } from '../native-mcp.js';
@@ -18,7 +18,7 @@ function fixture() {
   const root = join(directory, 'notes');
   mkdirSync(join(root, 'docs/assets'), { recursive: true });
   mkdirSync(join(root, 'archive'));
-  const registry = new VaultRegistry(createConfig({ data_dir: join(directory, 'data'), vaults: { notes: { path: root } } }));
+  const registry = new VaultRegistry(fixtureConfig({ data_dir: join(directory, 'data'), vaults: { notes: { path: root } } }));
   let server: ReturnType<typeof startNativeMcp> | undefined;
   const native = () => server ??= startNativeMcp(registry.config);
   const relocate: Awaited<ReturnType<typeof startNativeMcp>>['relocate'] = async (name, args) => (await native()).relocate(name, args);

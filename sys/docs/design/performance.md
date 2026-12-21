@@ -1,5 +1,51 @@
 # Note and directory performance
 
+## Current Linux benchmark, 2026-12-21
+
+The current release build was measured with the existing `scripts/benchmark.mjs`
+against isolated loopback data. The fixture had 2,000 Markdown notes, 200
+English versions, ten 1 MiB attachments, and ten directories. The process used
+the workspace `tmp` directory for temporary data.
+
+| Request | First response, ms | Warm median, ms | Response bytes |
+| --- | ---: | ---: | ---: |
+| Open document | 217.5 | 6.7 | 105,284 |
+| Change directory | 18.0 | 11.1 | 421,394 |
+| Open vault root | 23.2 | 2.1 | 25,614 |
+| Search | 163.6 | 27.4 | 19,787 |
+
+The browser mode used 500 notes and the same ten 1 MiB attachments. Plain
+reading reached `DOMContentLoaded` in 114 ms and recorded one 70 ms long task.
+Math reading reached `DOMContentLoaded` in 42 ms, rendered formulas by 350 ms,
+and recorded two long tasks of 53 ms and 51 ms. Both readings had a maximum
+frame interval of 17 ms and no frame over 33 ms. These results are one Linux
+run. They do not establish a 100x gain, Windows behavior, cold-disk latency,
+or the complete browser interaction cost. Raw results are in
+`tmp/benchmark-current-20261221.json` and
+`tmp/benchmark-browser-current-20261221.json`.
+
+## Parallel vault scan, 2026-12-21
+
+The vault scan now loads root entries in ordered worker chunks. A subdirectory
+uses workers only when it has at least 64 entries. Small directories keep the
+single-thread path. The final document order and directory order still use the
+existing sort rules.
+
+The standard 2,000-note fixture reduced the first catalog response from
+270.9 ms to 95.6 ms and the first document response from 217.5 ms to
+134.0 ms. Warm response medians stayed within the same range: catalog 4.0 ms
+to 3.0 ms, document 6.7 ms to 5.4 ms. A one-directory fixture measured the
+large-subdirectory path. Its first catalog response fell from 214.3 ms to
+117.2 ms and its first document response fell from 220.4 ms to 164.0 ms.
+Complete response bytes matched in each comparison. Raw results are in
+`tmp/benchmark-parallel-final-20261221.json`,
+`tmp/benchmark-one-group-baseline-20261221.json`, and
+`tmp/benchmark-one-group-20261221.json`.
+
+These are two Linux loopback runs. They do not establish Windows behavior,
+cold-disk latency, tail latency, or a 100x gain. The implementation passed the
+full Rust target suite, Windows-feature Clippy, formatting, and diff checks.
+
 Directory reading markers now change their hidden attribute only when visibility changes. A full-client Windows A1/B1/B2/A2 check over 200 rows records 400/0/0/400 marker mutations with no saved reading position and 399/1/1/399 with a saved position. Complete body bytes, accessibility snapshots, and viewport screenshots match within each state. These are work counts, not navigation times. The first fixture run failed because it omitted the generated highlight stylesheet. One separate run with that resource restored passed. Records remain in workspace `tmp/directory-marker-20261211/`. This unit adds no measured navigation speed ratio and adds 104 net source lines for property coverage after test retirement. The four broad targets remain incomplete.
 
 The backlink-index screen was rejected. Both runtime files were restored byte for byte. This unit removes a duplicate TypeScript language writer and adds Rust contract tests. Fresh discovery counts 145 authored files and 41,851 physical source lines, including 1,282 blanks. This unit adds 434 net source lines and no retained speed gain. The final section records its measurements and validation. Evidence remains in workspace `tmp/navigation-index-20261210/`.

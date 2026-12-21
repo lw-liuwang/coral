@@ -10,9 +10,6 @@ export class Options {
             enable: false,
         },
         cdn: Constants.CDN,
-        classes: {
-            preview: "",
-        },
         counter: {
             enable: false,
             type: "markdown",
@@ -49,8 +46,6 @@ export class Options {
         },
         placeholder: "",
         preview: {
-            actions: ["desktop", "tablet", "mobile", "mp-wechat", "zhihu"],
-            delay: 1000,
             hljs: Constants.HLJS_OPTIONS,
             markdown: Constants.MARKDOWN_OPTIONS,
             math: Constants.MATH_OPTIONS,
@@ -143,20 +138,8 @@ export class Options {
     private mergeToolbar(toolbar: Array<string | IMenuItem>) {
         const toolbarItem = [
             {
-                icon: '<svg><use xlink:href="#vditor-icon-export"></use></svg>',
-                name: "export",
-                tipPosition: "ne",
-            },
-            {
-                hotkey: "⌘E",
-                icon: '<svg><use xlink:href="#vditor-icon-emoji"></use></svg>',
-                name: "emoji",
-                tipPosition: "ne",
-            },
-            {
                 hotkey: "⌘H",
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-headings"></use></svg>',
+                icon: '<svg><use xlink:href="#vditor-icon-headings"></use></svg>',
                 name: "headings",
                 tipPosition: "ne",
             },
@@ -177,14 +160,6 @@ export class Options {
                 tipPosition: "ne",
             },
             {
-                hotkey: "⌘D",
-                icon: '<svg><use xlink:href="#vditor-icon-strike"></use></svg>',
-                name: "strike",
-                prefix: "~~",
-                suffix: "~~",
-                tipPosition: "ne",
-            },
-            {
                 hotkey: "⌘K",
                 icon: '<svg><use xlink:href="#vditor-icon-link"></use></svg>',
                 name: "link",
@@ -193,21 +168,10 @@ export class Options {
                 tipPosition: "n",
             },
             {
-                name: "|",
-            },
-            {
                 hotkey: "⌘L",
                 icon: '<svg><use xlink:href="#vditor-icon-list"></use></svg>',
                 name: "list",
                 prefix: "* ",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⌘O",
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-ordered-list"></use></svg>',
-                name: "ordered-list",
-                prefix: "1. ",
                 tipPosition: "n",
             },
             {
@@ -218,33 +182,10 @@ export class Options {
                 tipPosition: "n",
             },
             {
-                hotkey: "⇧⌘I",
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-outdent"></use></svg>',
-                name: "outdent",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⇧⌘O",
-                icon: '<svg><use xlink:href="#vditor-icon-indent"></use></svg>',
-                name: "indent",
-                tipPosition: "n",
-            },
-            {
-                name: "|",
-            },
-            {
                 hotkey: "⌘;",
                 icon: '<svg><use xlink:href="#vditor-icon-quote"></use></svg>',
                 name: "quote",
                 prefix: "> ",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⇧⌘H",
-                icon: '<svg><use xlink:href="#vditor-icon-line"></use></svg>',
-                name: "line",
-                prefix: "***",
                 tipPosition: "n",
             },
             {
@@ -255,123 +196,13 @@ export class Options {
                 suffix: "\n```",
                 tipPosition: "n",
             },
-            {
-                hotkey: "⌘G",
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-inline-code"></use></svg>',
-                name: "inline-code",
-                prefix: "`",
-                suffix: "`",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⇧⌘B",
-                icon: '<svg><use xlink:href="#vditor-icon-before"></use></svg>',
-                name: "insert-before",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⇧⌘E",
-                icon: '<svg><use xlink:href="#vditor-icon-after"></use></svg>',
-                name: "insert-after",
-                tipPosition: "n",
-            },
-            {
-                name: "|",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-upload"></use></svg>',
-                name: "upload",
-                tipPosition: "n",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-record"></use></svg>',
-                name: "record",
-                tipPosition: "n",
-            },
-            {
-                hotkey: "⌘M",
-                icon: '<svg><use xlink:href="#vditor-icon-table"></use></svg>',
-                name: "table",
-                prefix: "| col1",
-                suffix:
-                    " | col2 | col3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |",
-                tipPosition: "n",
-            },
-            {
-                name: "|",
-            },
-            {
-                hotkey: "⌘Z",
-                icon: '<svg><use xlink:href="#vditor-icon-undo"></use></svg>',
-                name: "undo",
-                tipPosition: "nw",
-            },
-            {
-                hotkey: "⌘Y",
-                icon: '<svg><use xlink:href="#vditor-icon-redo"></use></svg>',
-                name: "redo",
-                tipPosition: "nw",
-            },
-            {
-                name: "|",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-more"></use></svg>',
-                name: "more",
-                tipPosition: "e",
-            },
-            {
-                hotkey: "⌘'",
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-fullscreen"></use></svg>',
-                name: "fullscreen",
-                tipPosition: "nw",
-            },
-            {
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-preview"></use></svg>',
-                name: "preview",
-                tipPosition: "nw",
-            },
-            {
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-align-center"></use></svg>',
-                name: "outline",
-                tipPosition: "nw",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-theme"></use></svg>',
-                name: "content-theme",
-                tipPosition: "nw",
-            },
-            {
-                icon:
-                    '<svg><use xlink:href="#vditor-icon-code-theme"></use></svg>',
-                name: "code-theme",
-                tipPosition: "nw",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-bug"></use></svg>',
-                name: "devtools",
-                tipPosition: "nw",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-info"></use></svg>',
-                name: "info",
-                tipPosition: "nw",
-            },
-            {
-                icon: '<svg><use xlink:href="#vditor-icon-help"></use></svg>',
-                name: "help",
-                tipPosition: "nw",
-            },
-            {
-                name: "br",
-            },
         ];
         const toolbarResult: IMenuItem[] = [];
         toolbar.forEach((menuItem: IMenuItem) => {
+            const name = typeof menuItem === "string" ? menuItem : menuItem.name;
+            if (name === "preview") {
+                throw new Error("Coral does not support a preview toolbar");
+            }
             let currentMenuItem = menuItem;
             toolbarItem.forEach((defaultMenuItem: IMenuItem) => {
                 if (

@@ -4,14 +4,14 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSyn
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { resourceUri } from './src/content.js';
 import { VaultRegistry, type DocumentLanguage } from './src/vault.js';
 import { startNativeMcp } from '../native-mcp.js';
 
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'coral-languages-'));
-  const registry = new VaultRegistry(createConfig({ data_dir: directory }));
+  const registry = new VaultRegistry(fixtureConfig({ data_dir: directory }));
   let server: Awaited<ReturnType<typeof startNativeMcp>> | undefined;
   t.after(async () => {
     try { await server?.close(); }

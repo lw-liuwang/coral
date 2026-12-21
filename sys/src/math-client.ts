@@ -56,7 +56,7 @@ function renderBatch(job: MathJob) {
   if (job.cancelled) return;
   // Keep the visible paragraph in place as formulas above it acquire their height.
   const article = job.root instanceof Document ? job.root.querySelector('article[data-reading-document]') : null;
-  const top = Math.max(0, document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0) + 24;
+  const top = article ? Math.max(0, document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0) + 24 : 0;
   const bounds = article?.getBoundingClientRect();
   const anchor = bounds ? document.elementFromPoint(Math.min(innerWidth - 1, bounds.left + bounds.width / 2), top)
     ?.closest<HTMLElement>('p,h1,h2,h3,h4,h5,h6,li,pre,table') : null;
@@ -95,12 +95,14 @@ export function renderMath(root: ParentNode = document) {
     // Reading restoration runs first. Then render its viewport before distant formulas.
     requestAnimationFrame(() => {
       if (job.cancelled) return;
-      const positions = new Map(pending.map(block => [block, block.getBoundingClientRect().top]));
-      const priority = (block: HTMLElement) => {
-        const y = positions.get(block)!;
-        return y >= 0 && y <= innerHeight ? -1 : Math.min(Math.abs(y), Math.abs(y - innerHeight));
-      };
-      pending.sort((a, b) => priority(a) - priority(b));
+      if (pending.length > 1) {
+        const positions = new Map(pending.map(block => [block, block.getBoundingClientRect().top]));
+        const priority = (block: HTMLElement) => {
+          const y = positions.get(block)!;
+          return y >= 0 && y <= innerHeight ? -1 : Math.min(Math.abs(y), Math.abs(y - innerHeight));
+        };
+        pending.sort((a, b) => priority(a) - priority(b));
+      }
       renderBatch(job);
     });
   }).catch(() => {

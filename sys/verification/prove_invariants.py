@@ -14,7 +14,7 @@ SOURCES = {
     "src/drafts.ts": "769838aaf0152e1977880f3eec992f8aa44e555ab5a8c11a066760a07019dd5d",
 }
 
-RUST_LINK_KEYS_SHA256 = "009683f0abd007d860a69aa3ab58949a19420265058e24b5d9caf9f0e1550572"
+RUST_LINK_KEYS_SHA256 = "1457f8c06c24f01c8867a27f638947210c12bd9cd8854643dc4c0bc2b4d3547a"
 
 RUST_PAGE_BOUNDS = """pub fn page_bounds(total: usize, cursor: usize, limit: usize) -> (usize, usize, Option<usize>) {
     let start = cursor.min(total);
@@ -85,6 +85,7 @@ struct ReadCache {
     browses: HashMap<(String, PathBuf, String), Browse>,
     documents: HashMap<(String, PathBuf), Document>,
     renderings: HashMap<String, CachedRendering>,
+    link_indexes: HashMap<String, CachedLinks>,
 }""",
     "rust/vault.rs::Registry::scoped": """    pub fn scoped(&self, read_only: bool) -> Self {
         Self {
@@ -126,6 +127,34 @@ BACKLINK_ADJACENT_FORMULAS = {
             }
         }
 """,
+}
+
+
+LINK_INDEX_FORMULAS = {
+    "rust/vault.rs::CachedLinks": """struct CachedLinks {
+    scan: Arc<Scan>,
+    index: Arc<OwnedLinkIndex>,
+}""",
+    "rust/vault.rs::Registry::links": """    pub(crate) fn links<'a>(&self, id: &str, scan: &'a Arc<Scan>) -> Links<'a> {
+        let Some(reads) = &self.reads else {
+            return Links::new(&scan.documents);
+        };
+        let mut reads = reads.lock().unwrap();
+        if let Some(cached) = reads.link_indexes.get(id)
+            && Arc::ptr_eq(&cached.scan, scan)
+        {
+            return Links::from_cached(&scan.documents, cached.index.clone());
+        }
+        let index = Arc::new(OwnedLinkIndex::new(&scan.documents));
+        reads.link_indexes.insert(
+            id.to_owned(),
+            CachedLinks {
+                scan: scan.clone(),
+                index: index.clone(),
+            },
+        );
+        Links::from_cached(&scan.documents, index)
+    }""",
 }
 
 
@@ -466,6 +495,93 @@ def rust_link_key_models():
     ]
 
 
+def rust_link_index_models():
+    maximum_documents = 4
+    length = z3.Function("link_scan_length", z3.IntSort(), z3.IntSort())
+    path_match = z3.Function("link_scan_path_match", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    name_match = z3.Function("link_scan_name_match", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    owner, requested, slot = z3.Ints("link_index_owner link_index_requested link_index_slot")
+
+    def build(scan):
+        path = z3.IntVal(-1)
+        names = z3.K(z3.IntSort(), z3.IntVal(-1))
+        count = z3.IntVal(0)
+        for position in range(maximum_documents):
+            present = position < length(scan)
+            path = z3.If(z3.And(present, path_match(scan, position), path == -1), position, path)
+            append = z3.And(present, name_match(scan, position))
+            names = z3.If(append, z3.Store(names, count, position), names)
+            count = z3.If(append, count + 1, count)
+        return path, names, count
+
+    def valid(scan):
+        return z3.And(length(scan) >= 0, length(scan) <= maximum_documents)
+
+    def bad_bounds(index, scan):
+        path, names, count = index
+        return z3.Or(
+            path < -1, z3.And(path != -1, path >= length(scan)),
+            count < 0, count > length(scan),
+            z3.And(slot >= 0, slot < count,
+                   z3.Or(names[slot] < 0, names[slot] >= length(scan))),
+        )
+
+    cached = build(owner)
+    fresh = build(requested)
+    solver = z3.Solver()
+    solver.add(valid(owner), bad_bounds(cached, owner))
+    yield "rust_link_index_build_bounds_finite", solver, z3.unsat
+
+    present = z3.Bool("link_index_cache_present")
+    hit = z3.And(present, owner == requested)
+    selected_owner = z3.If(hit, owner, requested)
+    solver = z3.Solver()
+    solver.add(valid(owner), valid(requested), present, selected_owner != requested)
+    yield "rust_link_index_selected_owner_finite", solver, z3.unsat
+
+    selected = tuple(z3.If(hit, old, new) for old, new in zip(cached, fresh))
+    selected_path, selected_names, selected_count = selected
+    fresh_path, fresh_names, fresh_count = fresh
+    solver = z3.Solver()
+    solver.add(
+        valid(owner), valid(requested),
+        z3.Or(
+            bad_bounds(selected, requested), selected_path != fresh_path,
+            selected_count != fresh_count,
+            z3.And(slot >= 0, slot < selected_count, selected_names[slot] != fresh_names[slot]),
+        ),
+    )
+    yield "rust_link_index_selected_positions_finite", solver, z3.unsat
+
+    old_scan, new_scan = z3.Ints("link_reorder_old_scan link_reorder_new_scan")
+    old_vault, new_vault = z3.Ints("link_reorder_old_vault link_reorder_new_vault")
+    target, other = z3.Ints("link_reorder_target_document link_reorder_other_document")
+    old_documents = z3.Store(z3.Store(z3.K(z3.IntSort(), -1), 0, target), 1, other)
+    new_documents = z3.Store(z3.Store(z3.K(z3.IntSort(), -1), 0, other), 1, target)
+    old_path, old_names, old_count = build(old_scan)
+    new_path, new_names, new_count = build(new_scan)
+    old_position, new_position, reused_path_result, reused_name_result = z3.Ints(
+        "link_reorder_cached_position link_reorder_fresh_position "
+        "link_reorder_reused_path_document link_reorder_reused_name_document")
+    solver = z3.Solver()
+    solver.add(old_scan == 0, new_scan == 1, old_vault == new_vault,
+               target == 0, other == 1,
+               length(old_scan) == 2, length(new_scan) == 2)
+    for position in range(maximum_documents):
+        for scan, documents in [(old_scan, old_documents), (new_scan, new_documents)]:
+            solver.add(path_match(scan, position) == (documents[position] == target),
+                       name_match(scan, position) == (documents[position] == target))
+    solver.add(
+        old_position == old_path, new_position == new_path,
+        reused_path_result == new_documents[old_path],
+        reused_name_result == new_documents[old_names[0]],
+        old_count == 1, new_count == 1,
+        new_documents[new_path] == target, new_documents[new_names[0]] == target,
+        reused_path_result != target, reused_name_result != target,
+    )
+    yield "rust_link_index_missing_scan_identity_counterexample", solver, z3.sat
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Save queries and results to this directory")
@@ -483,12 +599,13 @@ def main():
     for name, formula in rust_formulas.items():
         if formula not in rust_source:
             raise SystemExit(f"Rust {name} changed. Review the unsigned model before updating its source formula.")
-    for name, formula in {**READ_EPOCH_FORMULAS, **BACKLINK_ADJACENT_FORMULAS}.items():
+    source_formulas = {**READ_EPOCH_FORMULAS, **BACKLINK_ADJACENT_FORMULAS, **LINK_INDEX_FORMULAS}
+    for name, formula in source_formulas.items():
         relative = name.split("::", 1)[0]
         if formula not in (root / relative).read_text(encoding="utf-8"):
             raise SystemExit(f"Rust {name} changed. Review the model before updating its source formula.")
     markdown_source = (root / "rust/markdown.rs").read_text(encoding="utf-8")
-    start = markdown_source.index("pub struct Links")
+    start = markdown_source.index("pub(crate) struct LinkIndex")
     end = markdown_source.index("    pub fn resolve", start)
     if hashlib.sha256(markdown_source[start:end].encode("utf-8")).hexdigest() != RUST_LINK_KEYS_SHA256:
         raise SystemExit("Rust link keys changed. Review the identity model before updating its source digest.")
@@ -499,7 +616,7 @@ def main():
               *rust_page_models(32), *rust_page_models(64),
               *rust_read_models(32), *rust_read_models(64), *ownership_models(),
               *rust_chunk_models(), *rust_read_epoch_models(), *rust_adjacent_backlink_models(),
-              *rust_link_key_models()]
+              *rust_link_key_models(), *rust_link_index_models()]
     for name, solver, expected in models:
         solver.set(timeout=60000)
         if args.output:
@@ -528,13 +645,13 @@ def main():
             "solver_queries": len(results) + sum(result["preconditions_actual"] is not None for result in session["results"]),
         },
         "source_functions": {
-            "rust/markdown.rs::Links::new": RUST_LINK_KEYS_SHA256,
+            "rust/markdown.rs::LinkIndex_and_Links": RUST_LINK_KEYS_SHA256,
             **{f"rust/vault.rs::{name}": hashlib.sha256(formula.encode("utf-8")).hexdigest()
                for name, formula in rust_formulas.items()},
             **{name: hashlib.sha256(formula.encode("utf-8")).hexdigest()
-               for name, formula in {**READ_EPOCH_FORMULAS, **BACKLINK_ADJACENT_FORMULAS}.items()},
+               for name, formula in source_formulas.items()},
         },
-        "scope": "Link-key models fix one arbitrary key and assume exact byte equality, independent map entries, increasing unique document identities, and last=-1 for an empty entry. The initial, per-occurrence and next-document checks support induction for every finite document/key sequence. Append decisions match the old per-document set under that invariant. Reused identities give a SAT boundary. Rust Document slice positions are distinct nonzero objects; the mapping from pointer equality to model identities and string-library behavior remains manually reviewed. These queries do not prove Rust, hash maps, UTF-8 slicing, URI resolution, allocation or filesystem behavior. Arithmetic, ownership, atomic read-epoch transitions, and adjacent-backlink induction models only. Backlink models assume a fixed source and target family with a stable predicate and full target equality. They prove prefix any equivalence and preserve the first match by induction. They do not mechanically prove resolver purity, library string equality, or outer output behavior. Chunk models use mathematical integers up to the 64-bit usize maximum, positive available parallelism, and Rust div_ceil semantics. Read epochs use distinct logical cache identities and unbounded integer read counts and times. The initial and inductive queries retain identity for every finite sequence of normal reads, independent of time. Explicit refresh and normally returned writes install a distinct empty cache. The original write-result query assumes an acquired file lock and a normally returned Ok or Err, followed by the unconditional source reset. The additional branch query assumes an acquired write gate and models either a file-lock error or a normally returned operation result. The old-lock-error SAT query models the reproduced early return without cache replacement. Retained-scope isolation covers ReadCache maps, not shared parsed-document or digest caches. Models do not prove real clocks, thread lifetime, scheduling, deadlock freedom, filesystem conditions that cause lock failure, panic behavior, path or permission checks, recovery, or filesystem freshness. Source correspondence is manually reviewed and guarded by text fragments, not mechanically translated or verified.",
+        "scope": "Link-key models fix one arbitrary key and assume exact byte equality, independent map entries, increasing unique document identities, and last=-1 for an empty entry. Current index_links uses enumerate positions as those identities. Empty entries use None in Rust and -1 in the model. The initial, per-occurrence and next-document checks support induction for every finite document/key sequence. Append decisions match the old per-document set under that invariant. Reused identities give a SAT boundary. For the same immutable Document slice, the old pointer equality and the current position equality identify the same distinct objects. Borrowed and owned keys use the same byte equality and hashing. The separate LinkIndex cache model covers zero through four documents and one arbitrary key. Path and name membership are independent abstract predicates. It builds the first path position and a compact name-position vector from enumeration. A Scan identity determines immutable length and membership predicates. The three UNSAT queries establish stored-position bounds, selected owner identity, and equality with a freshly built requested index in this finite model. The SAT query reuses the old [A,B] index against [B,A] for the same cache entry without the identity guard, and resolves A to B. Text and digest guards bind the selected builder, storage, and cache paths; correspondence remains manual. These queries do not prove Rust, Arc pointer semantics, hash maps, UTF-8 slicing, URI resolution, allocation, arbitrary scan lengths, cache-fill schedules or filesystem behavior. Arithmetic, ownership, atomic read-epoch transitions, and adjacent-backlink induction models only. Backlink models assume a fixed source and target family with a stable predicate and full target equality. They prove prefix any equivalence and preserve the first match by induction. They do not mechanically prove resolver purity, library string equality, or outer output behavior. Chunk models use mathematical integers up to the 64-bit usize maximum, positive available parallelism, and Rust div_ceil semantics. Read epochs use distinct logical cache identities and unbounded integer read counts and times. The initial and inductive queries retain identity for every finite sequence of normal reads, independent of time. Explicit refresh and normally returned writes install a distinct empty cache. The original write-result query assumes an acquired file lock and a normally returned Ok or Err, followed by the unconditional source reset. The additional branch query assumes an acquired write gate and models either a file-lock error or a normally returned operation result. The old-lock-error SAT query models the reproduced early return without cache replacement. Retained-scope isolation covers ReadCache maps, not shared parsed-document or digest caches. Models do not prove real clocks, thread lifetime, scheduling, deadlock freedom, filesystem conditions that cause lock failure, panic behavior, path or permission checks, recovery, or filesystem freshness. Source correspondence is manually reviewed and guarded by text fragments, not mechanically translated or verified.",
     }
     if args.output:
         (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

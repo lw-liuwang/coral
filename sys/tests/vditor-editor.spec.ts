@@ -51,6 +51,7 @@ interface NativeIRResult {
   expected: string;
   actual: string;
   fullExports: number;
+  fullExportHTML?: string;
   unchanged: boolean;
 }
 
@@ -122,6 +123,11 @@ interface ProbeEngine {
   };
 }
 
+interface MathFixture {
+  render(root: ParentNode): void;
+  stop(root: ParentNode): void;
+}
+
 interface ParagraphInputCase {
   label: string;
   text: string;
@@ -145,6 +151,7 @@ declare global {
     vditorProbeEngine: ProbeEngine;
     dispatchVendorInput(): string | undefined;
     scheduleVendorInput(): void;
+    scheduleVendorMaintenance(): void;
     transactionCacheFixture: { snapshot(): { calls: number; values: string[]; cached: string | null }; restore(): void };
     transactionOnlyFixture: {
       snapshot(): { calls: { text: string | null; offset: number; focused: boolean }[]; exports: number; rootReads: number; ordinary: number };
@@ -161,21 +168,21 @@ declare global {
     vditorHtmlExecutions: number;
     vditorCopiedText: string[];
     vditorLuteFixture(source: string, caret?: { selector: string; offset: number }, initialHTML?: string): Promise<LuteSnapshot[]>;
+    mathFixture: MathFixture;
     vditorBreakEvents: { type: string; inputType: string; html: string; anchorPath: number[]; anchorOffset: number; focusPath: number[]; focusOffset: number }[];
     vditorNativeInputs: number;
-    nativeIRFixture(cases: NativeIRCase[]): NativeIRResult[];
+    nativeIRFixture(cases: NativeIRCase[], compatibility?: boolean): NativeIRResult[];
     structureCaptureFixture: { start(): void; read(): DocumentCheck; destroy(): void };
     outlineFixture: {
-      mount(options: { markdown: string; toc?: boolean; externalToc?: boolean; stripPreviewToc?: boolean }): Promise<void>;
+      mount(options: { markdown: string; toc?: boolean }): Promise<void>;
       snapshot(): OutlineSnapshot;
       resetCalls(): void;
       setMarkdown(markdown: string): void;
-      insertAtBodyEnd(text: string): void;
       render(): string;
       renderObserved(): OutlineRenderCheck;
       toggle(show: boolean): void;
-      showPreview(): void;
       renderStatic(): { html: string; targets: string[]; ids: string[] };
+      renderStaticPreview(): Promise<{ heading: string | null; body: string | null; classes: string }>;
     };
   }
 }
@@ -202,9 +209,11 @@ test.beforeAll(async () => {
         import { projectIRMarkdown, projectIRTextBlock } from './src/vditor-export.ts';
         import { IRStructureCapture } from './src/vditor-capture.ts';
         import { EditorSession } from './src/editor-session.ts';
+        import { renderMath, stopMath } from './src/math-client.ts';
         import { dispatchIRInput } from './vendor/vditor/src/ts/markdown/getMarkdown.ts';
         import { processAfterRender } from './vendor/vditor/src/ts/ir/process.ts';
         import { Text } from '@codemirror/state';
+        window.mathFixture = { render: renderMath, stop: stopMath };
         let structureReader;
         let retainedStructures = [];
         window.structureCaptureFixture = {
@@ -295,7 +304,7 @@ test.beforeAll(async () => {
           return sourceVersions.get(version);
         };
 
-        window.nativeIRFixture = cases => {
+        window.nativeIRFixture = (cases, compatibility = true) => {
           const lute = Lute.New();
           lute.SetAutoSpace(false);
           lute.SetFixTermTypo(false);
@@ -304,8 +313,9 @@ test.beforeAll(async () => {
           lute.SetVditorHTMLBlockPreview(false);
           const complete = lute.VditorIRDOM2Md.bind(lute);
           let fullExports = 0;
-          lute.VditorIRDOM2Md = html => { fullExports++; return complete(html); };
-          installVditorCompatibility(lute);
+          let fullExportHTML: string | undefined;
+          lute.VditorIRDOM2Md = html => { fullExports++; fullExportHTML = html; return complete(html); };
+          if (compatibility) installVditorCompatibility(lute);
           return cases.map(example => {
             const html = example.html ?? lute.Md2VditorIRDOM(example.source);
             const template = document.createElement('template');
@@ -330,8 +340,9 @@ test.beforeAll(async () => {
               : undefined;
             const unchanged = template.innerHTML === before && template.content.isEqualNode(beforeTree);
             fullExports = 0;
+            fullExportHTML = undefined;
             const actual = lute.VditorIRDOM2Md(html);
-            return { html, projected, textBlocks, composed, expected, actual, fullExports, unchanged };
+            return { html, projected, textBlocks, composed, expected, actual, fullExports, fullExportHTML, unchanged };
           });
         };
         let stopDispatchProbe;
@@ -386,6 +397,8 @@ test.beforeAll(async () => {
         window.dispatchVendorInput = () => dispatchIRInput(window.vditorProbeEngine.vditor);
         window.scheduleVendorInput = () => processAfterRender(window.vditorProbeEngine.vditor,
           { enableInput: true, enableAddUndoStack: false, enableHint: false });
+        window.scheduleVendorMaintenance = () => processAfterRender(window.vditorProbeEngine.vditor,
+          { enableInput: false, enableAddUndoStack: false, enableHint: false });
         window.mountVditorFixture = async (markdown, renderContext, inputTransactions = false, sharedHistory = true) => {
           stopDispatchProbe?.();
           structureReader?.destroy();
@@ -511,7 +524,7 @@ test.beforeAll(async () => {
         let OutlineVditor;
         let outlineCalls = [];
         window.outlineFixture = {
-          async mount({ markdown, toc = false, externalToc = false, stripPreviewToc = false }) {
+          async mount({ markdown, toc = false }) {
             outlineEngine?.destroy();
             const moduleUrl = '/static/vditor/index.js';
             const { default: Vditor } = await import(moduleUrl);
@@ -519,20 +532,9 @@ test.beforeAll(async () => {
             outlineEngine = new Vditor(document.querySelector('#fixture-editor'), {
               cdn: '/static/vditor', mode: 'ir', value: markdown, height: 300,
               cache: { enable: false }, toolbar: [], toolbarConfig: { hide: true }, icon: '',
-              preview: { delay: 0, actions: [], hljs: { enable: false },
+              preview: { hljs: { enable: false },
                 markdown: { toc, autoSpace: false, fixTermTypo: false },
-                render: { media: { enable: false } },
-                parse(root) {
-                  if (stripPreviewToc) root.querySelectorAll('[data-type="toc-block"]').forEach(block => block.remove());
-                  if (!externalToc) return;
-                  let block = root.querySelector('.fixture-external-toc');
-                  if (!block) {
-                    block = document.createElement('div');
-                    block.className = 'fixture-external-toc';
-                    block.setAttribute('data-type', 'toc-block');
-                    root.append(block);
-                  }
-                } }
+                render: { media: { enable: false } } }
             });
             await outlineEngine.ready;
             outlineCalls = [];
@@ -546,31 +548,19 @@ test.beforeAll(async () => {
           },
           snapshot() {
             const vditor = outlineEngine.vditor;
-            const preview = vditor.preview.element.style.display === 'block';
-            const content = preview ? vditor.preview.previewElement : vditor.ir.element;
+            const content = vditor.ir.element;
             return { value: outlineEngine.getValue(),
               headingIds: Array.from(content.children).filter(item => /^H[1-6]$/.test(item.tagName)).map(item => item.id),
               outlineHtml: vditor.outline.element.lastElementChild.innerHTML,
               display: vditor.outline.element.style.display, calls: [...outlineCalls],
-              scrollTop: preview ? vditor.preview.element.scrollTop : content.scrollTop };
+              scrollTop: content.scrollTop };
           },
           resetCalls() { outlineCalls = []; },
           setMarkdown(markdown) { outlineEngine.setValue(markdown, true); },
-          insertAtBodyEnd(text) {
-            const paragraph = outlineEngine.vditor.ir.element.querySelector('p');
-            const range = document.createRange();
-            range.selectNodeContents(paragraph);
-            range.collapse(false);
-            const selection = getSelection();
-            selection.removeAllRanges();
-            selection.addRange(range);
-            outlineEngine.insertValue(text);
-          },
           render() { return outlineEngine.vditor.outline.render(outlineEngine.vditor); },
           renderObserved() {
             const vditor = outlineEngine.vditor;
-            const content = vditor.preview.element.style.display === 'block'
-              ? vditor.preview.previewElement : vditor.ir.element;
+            const content = vditor.ir.element;
             const selection = getSelection();
             const before = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
             const observer = new MutationObserver(() => {});
@@ -588,10 +578,6 @@ test.beforeAll(async () => {
             }
           },
           toggle(show) { outlineEngine.vditor.outline.toggle(outlineEngine.vditor, show, false); },
-          showPreview() {
-            outlineEngine.vditor.preview.element.style.display = 'block';
-            outlineEngine.vditor.preview.render(outlineEngine.vditor);
-          },
           renderStatic() {
             const content = document.createElement('div');
             content.innerHTML = '<h1 id="static-alpha">Alpha</h1><h2 id="static-beta">Beta</h2>';
@@ -599,6 +585,15 @@ test.beforeAll(async () => {
             const html = OutlineVditor.outlineRender(content, target);
             return { html, targets: Array.from(target.querySelectorAll('[data-target-id]'), item => item.getAttribute('data-target-id')),
               ids: Array.from(content.children, item => item.id) };
+          },
+          async renderStaticPreview() {
+            const target = document.createElement('div');
+            await OutlineVditor.preview(target, '# Static heading\\n\\nStatic body\\n', {
+              cdn: '/static/vditor', lang: 'zh_CN', markdown: { autoSpace: false, fixTermTypo: false },
+              hljs: { enable: false }, math: { engine: 'KaTeX', inlineDigit: false, macros: {} },
+            });
+            return { heading: target.querySelector('h1')?.textContent ?? null,
+              body: target.querySelector('p')?.textContent ?? null, classes: target.className };
           }
         };
         window.vditorLuteFixture = async (source, caret, initialHTML) => {
@@ -620,22 +615,41 @@ test.beforeAll(async () => {
               template.innerHTML = html;
               if (transition === 0 && caret) {
                 const field = template.content.querySelector(caret.selector);
-                const text = field.textContent;
-                const offset = caret.offset + (text.startsWith(String.fromCharCode(0x200b)) ? 1 : 0);
-                field.replaceChildren(document.createTextNode(text.slice(0, offset)), document.createElement('wbr'), document.createTextNode(text.slice(offset)));
+                if (field.matches('[data-coral-bracket-math]')) {
+                  let remaining = caret.offset;
+                  const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+                  let node;
+                  while ((node = walker.nextNode())) {
+                    if (node.parentElement?.closest('.vditor-ir__preview')) continue;
+                    if (remaining <= node.data.length) {
+                      const tail = node.splitText(remaining);
+                      node.parentNode.insertBefore(document.createElement('wbr'), tail);
+                      remaining = -1;
+                      break;
+                    }
+                    remaining -= node.data.length;
+                  }
+                  if (remaining >= 0) throw new Error('Bracket caret offset is outside the source field');
+                } else {
+                  const text = field.textContent;
+                  const offset = caret.offset + (text.startsWith(String.fromCharCode(0x200b)) ? 1 : 0);
+                  field.replaceChildren(document.createTextNode(text.slice(0, offset)), document.createElement('wbr'), document.createTextNode(text.slice(offset)));
+                }
                 html = template.innerHTML;
               }
-              const fields = Array.from(template.content.querySelectorAll('[data-type="code-block-info"], [data-type="link-ref-defs-block"]'), element => {
+              const fields = Array.from(template.content.querySelectorAll('[data-type="code-block-info"], [data-type="link-ref-defs-block"], [data-coral-bracket-math]'), element => {
                 let text = '';
                 const carets = [];
                 const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
                 let node;
                 while ((node = walker.nextNode())) {
+                  if (node.parentElement?.closest('.vditor-ir__preview')) continue;
                   if (node.nodeType === Node.TEXT_NODE) text += node.textContent;
                   else if (node.nodeName === 'WBR') carets.push(text.length);
                 }
                 const prefix = text.startsWith(String.fromCharCode(0x200b)) ? 1 : 0;
-                return { kind: element.dataset.type, text: text.slice(prefix), carets: carets.map(offset => offset - prefix) };
+                return { kind: element.hasAttribute('data-coral-bracket-math') ? 'bracket-math' : element.dataset.type,
+                  text: text.slice(prefix), carets: carets.map(offset => offset - prefix) };
               });
               records.push({ markdown: lute.VditorIRDOM2Md(html), fields,
                 images: Array.from(template.content.querySelectorAll('img'), image => ({ source: image.getAttribute('src'), title: image.getAttribute('title') })),
@@ -1234,6 +1248,209 @@ test('opening and replacing Markdown retain exact source without a user edit', a
   await expect(page.locator('#fixture-editor')).not.toContainText('custom: keep');
 });
 
+for (const kind of ['plain', 'code', 'math', 'html']) for (const [label, text] of [
+  ['ASCII', 'Alpha'], ['Unicode', '中文😀e\u0301'],
+]) {
+  test(`blank-root caret preserves ${kind} ${label} history through undo flush and redo`, async ({ page }) => {
+    const tail = kind === 'code' ? '```js\nconst value = "' + text + '";\n```'
+      : kind === 'math' ? '$$\nx + y\n$$'
+      : kind === 'html' ? '<div>Tail ' + text + '</div>' : 'Tail ' + text;
+    const original = 'Opening ' + text + '\n\n' + tail;
+    const replacement = 'Replacement ' + text;
+    const editor = await openEditor(page, original);
+    const captured = await editor.evaluateHandle(root => {
+      const before = window.vditorEditorFixture.captureStructure();
+      const click: { targetRoot?: boolean; trusted?: boolean } = {};
+      root.addEventListener('click', event => Object.assign(click, { targetRoot: event.target === root, trusted: event.isTrusted }), { once: true, capture: true });
+      return { before, click };
+    });
+    const point = await editor.evaluate(root => {
+      const rect = root.getBoundingClientRect();
+      const last = root.lastElementChild!.getBoundingClientRect();
+      return { x: rect.width / 2, y: last.bottom - rect.top + 16, height: rect.height };
+    });
+    expect(point.y).toBeLessThan(point.height);
+    await editor.click({ position: { x: point.x, y: point.y } });
+    const clicked = await page.evaluate(({ captured }) => {
+      const adapter = window.vditorEditorFixture;
+      const root = adapter.element;
+      const selection = getSelection()!;
+      const anchor = selection.anchorNode, focus = selection.focusNode;
+      const anchorOffset = selection.anchorOffset, focusOffset = selection.focusOffset;
+      const snapshot = adapter.captureStructure();
+      return { click: captured.click, focused: document.activeElement === root, collapsed: selection.isCollapsed,
+        trailingParagraph: root.lastElementChild?.tagName === 'P' && root.lastElementChild.textContent === '\u200b',
+        caretInTrailingParagraph: root.lastElementChild?.contains(anchor) && root.lastElementChild.contains(focus),
+        captureKeptCaret: selection.anchorNode === anchor && selection.focusNode === focus
+          && selection.anchorOffset === anchorOffset && selection.focusOffset === focusOffset,
+        contentUnchanged: captured.before.content.eq(snapshot.content), displayChanged: !captured.before.display.eq(snapshot.display),
+        source: adapter.exportStructure(snapshot) };
+    }, { captured });
+    expect.soft(clicked).toEqual({ click: { targetRoot: true, trusted: true }, focused: true, collapsed: true,
+      trailingParagraph: true, caretInTrailingParagraph: true, captureKeptCaret: true,
+      contentUnchanged: true, displayChanged: true, source: original });
+    await page.keyboard.press('ControlOrMeta+A');
+    expect(await page.evaluate(() => getSelection()!.toString())).toContain('Opening ' + text);
+    await page.keyboard.insertText(replacement);
+    expect(await value(page)).toBe(replacement);
+    const history = await page.evaluate(({ captured }) => {
+      const adapter = window.vditorEditorFixture;
+      adapter.undo();
+      const restored = adapter.captureStructure();
+      const html = adapter.element.innerHTML;
+      const selection = getSelection()!;
+      const anchor = selection.anchorNode, focus = selection.focusNode;
+      const anchorOffset = selection.anchorOffset, focusOffset = selection.focusOffset;
+      const undone = adapter.materialize();
+      const flushed = adapter.captureStructure();
+      const flushKeptDOMAndSelection = adapter.element.innerHTML === html && selection.anchorNode === anchor
+        && selection.focusNode === focus && selection.anchorOffset === anchorOffset && selection.focusOffset === focusOffset;
+      adapter.redo();
+      return { undone, redone: adapter.materialize(), restoredContent: captured.before.content.eq(restored.content),
+        flushContentStable: restored.content.eq(flushed.content), flushKeptDOMAndSelection };
+    }, { captured });
+    expect(history).toEqual({ undone: original, redone: replacement, restoredContent: true,
+      flushContentStable: true, flushKeptDOMAndSelection: true });
+    await captured.dispose();
+  });
+}
+
+for (const prefix of ['', '\ufeff---\r\ntitle: \"Metadata\"\r\n---\r\n']) for (const initialSelection of ['tail', 'forward cross-block', 'backward cross-block'] as const) {
+  test(`whole-document selection after ${initialSelection} replaces a code-first root with history ${prefix ? 'with metadata' : 'without metadata'}`, async ({ page }) => {
+    const original = prefix + '```js\nABCDE\n```\n\nTail';
+    const editor = await openEditor(page, original);
+    await editor.locator('p').filter({ hasText: 'Tail' }).click();
+    if (initialSelection !== 'tail') {
+      const selected = await editor.evaluate((root, backward) => {
+        const code = root.querySelector('.vditor-ir__marker--pre > code')!.firstChild!;
+        const tail = root.querySelector('p')!.firstChild!;
+        const selection = getSelection()!;
+        selection.setBaseAndExtent(backward ? tail : code, 2, backward ? code : tail, 2);
+        const range = selection.getRangeAt(0);
+        return { startsInCode: range.startContainer === code, start: range.startOffset,
+          endsInTail: range.endContainer === tail, end: range.endOffset, backward: selection.anchorNode === tail };
+      }, initialSelection === 'backward cross-block');
+      expect(selected).toEqual({ startsInCode: true, start: 2, endsInTail: true, end: 2,
+        backward: initialSelection === 'backward cross-block' });
+    }
+    await page.keyboard.press('ControlOrMeta+A');
+    const whole = await page.evaluate(() => {
+      const root = window.vditorEditorFixture.element;
+      const selection = getSelection()!;
+      const range = selection.getRangeAt(0);
+      const code = root.querySelector('.vditor-ir__marker--pre > code')!.firstChild!;
+      const info = root.querySelector('[data-type="code-block-info"]')!.firstChild!;
+      const tail = root.querySelector('p')!.firstChild!;
+      const languageStart = info.textContent!.indexOf('js');
+      return { startsInRoot: root.contains(range.startContainer), endsInRoot: root.contains(range.endContainer),
+        code: [range.comparePoint(code, 0), range.comparePoint(code, code.textContent!.length)],
+        language: languageStart >= 0 ? [range.comparePoint(info, languageStart), range.comparePoint(info, languageStart + 2)] : [],
+        tail: [range.comparePoint(tail, 0), range.comparePoint(tail, tail.textContent!.length)] };
+    });
+    expect.soft(whole).toEqual({ startsInRoot: true, endsInRoot: true, code: [0, 0], language: [0, 0], tail: [0, 0] });
+    const replacement = prefix + 'Replacement 中文😀';
+    await page.keyboard.insertText('Replacement 中文😀');
+    await expect.poll(() => value(page)).toBe(replacement);
+    await page.evaluate(() => window.vditorEditorFixture.undo());
+    await expect.poll(() => value(page)).toBe(original);
+    await page.evaluate(() => window.vditorEditorFixture.redo());
+    await expect.poll(() => value(page)).toBe(replacement);
+  });
+}
+
+test('code-local select all preserves language, other blocks and history', async ({ page }) => {
+  const original = '```js\nABCDE\n```\n\nTail';
+  const editor = await openEditor(page, original);
+  await editor.locator('pre.vditor-ir__preview').first().click();
+  await page.keyboard.press('ControlOrMeta+A');
+  const local = await page.evaluate(() => {
+    const code = window.vditorEditorFixture.element.querySelector('.vditor-ir__marker--pre > code')!;
+    const selection = getSelection()!;
+    const range = selection.getRangeAt(0);
+    return { text: selection.toString(), startsInCode: code.contains(range.startContainer), endsInCode: code.contains(range.endContainer) };
+  });
+  expect(local).toEqual({ text: 'ABCDE', startsInCode: true, endsInCode: true });
+  await page.keyboard.insertText('B');
+  const replacement = '```js\nB\n```\n\nTail';
+  await expect.poll(() => value(page)).toBe(replacement);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  await expect.poll(() => value(page)).toBe(original);
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  await expect.poll(() => value(page)).toBe(replacement);
+});
+
+test('blank-root filler retires on real input and a canceled composition preserves redo', async ({ page }) => {
+  const original = 'Opening\n\nTail';
+  const editor = await openEditor(page, original);
+  const baseline = await editor.evaluateHandle(() => window.vditorEditorFixture.captureStructure());
+  const position = await editor.evaluate(root => {
+    const rect = root.getBoundingClientRect();
+    return { x: rect.width / 2, y: root.lastElementChild!.getBoundingClientRect().bottom - rect.top + 16 };
+  });
+  await editor.click({ position });
+  await expect(editor.locator(':scope > [data-coral-trailing-filler]')).toHaveCount(1);
+  await page.keyboard.insertText('Typed中文');
+  const edited = original + '\n\nTyped中文';
+  expect(await value(page)).toBe(edited);
+  await expect(editor.locator('[data-coral-trailing-filler]')).toHaveCount(0);
+  expect(await page.evaluate(({ baseline }) => baseline.content.eq(window.vditorEditorFixture.captureStructure().content), { baseline })).toBe(false);
+  await page.evaluate(() => window.vditorEditorFixture.undo());
+  const canceled = await page.evaluate(async ({ baseline }) => {
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    root.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+    const canceledInput = !root.dispatchEvent(new InputEvent('beforeinput', {
+      bubbles: true, cancelable: true, inputType: 'insertText', data: 'Canceled',
+    }));
+    root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    root.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: new DataTransfer() }));
+    root.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    root.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+    await Promise.resolve();
+    const snapshot = adapter.captureStructure();
+    return { canceledInput, marked: root.querySelector(':scope > [data-coral-trailing-filler]') !== null,
+      contentUnchanged: baseline.content.eq(snapshot.content), source: adapter.materialize() };
+  }, { baseline });
+  expect(canceled).toEqual({ canceledInput: true, marked: true, contentUnchanged: true, source: original });
+  await page.evaluate(() => window.vditorEditorFixture.redo());
+  expect(await value(page)).toBe(edited);
+  await baseline.dispose();
+});
+
+for (const action of ['zero-width text', 'quote']) {
+  test(`blank-root filler becomes content after ${action}`, async ({ page }) => {
+    const original = 'Opening\n\nTail';
+    const editor = await openEditor(page, original);
+    const before = await editor.evaluateHandle(() => window.vditorEditorFixture.captureStructure());
+    const position = await editor.evaluate(root => {
+      const rect = root.getBoundingClientRect();
+      return { x: rect.width / 2, y: root.lastElementChild!.getBoundingClientRect().bottom - rect.top + 16 };
+    });
+    await editor.click({ position });
+    await expect(editor.locator(':scope > [data-coral-trailing-filler]')).toHaveCount(1);
+    if (action === 'zero-width text') {
+      await editor.evaluate(root => {
+        const text = root.lastElementChild!.firstChild!;
+        getSelection()!.setBaseAndExtent(text, 0, text, 1);
+      });
+      await page.keyboard.insertText('\u200b');
+    } else await page.evaluate(() => window.vditorEditorFixture.command('quote'));
+    await expect(editor.locator('[data-coral-trailing-filler]')).toHaveCount(0);
+    const result = await page.evaluate(({ before }) => {
+      const adapter = window.vditorEditorFixture;
+      const edited = adapter.captureStructure();
+      adapter.undo();
+      const undone = adapter.materialize();
+      const originalContent = before.content.eq(adapter.captureStructure().content);
+      adapter.redo();
+      return { changed: !before.content.eq(edited.content), undone, originalContent,
+        redoContent: edited.content.eq(adapter.captureStructure().content) };
+    }, { before });
+    expect(result).toEqual({ changed: true, undone: original, originalContent: true, redoContent: true });
+    await before.dispose();
+  });
+}
+
 test('body edits preserve frontmatter bytes and replacement clears the previous note history', async ({ page }) => {
   const prefix = '\ufeff---\r\ntitle: "Metadata only"\r\nflag: false\r\nid: "001"\r\n---\r\n';
   const original = prefix + '# Body title\r\n\r\nTail marker';
@@ -1359,6 +1576,131 @@ test('math source remains complete through edits without loading a renderer', as
   expect(await value(page)).toBe(expected);
   await settleChanges(page, expected);
 });
+
+for (const rootKind of ['element', 'document'] as const) for (const count of [1, 4]) {
+  for (const action of ['normal', 'cancel before frame', 'print before frame'] as const) {
+    test(`math geometry preserves ${rootKind} ${count} formulas after ${action}`, async ({ page }) => {
+      await page.goto(origin);
+      await page.waitForFunction(() => Boolean(window.mathFixture));
+      await page.evaluate(async () => {
+        const root = document.createElement('section');
+        const formula = document.createElement('span');
+        formula.dataset.tex = 'x';
+        formula.textContent = 'x';
+        root.append(formula);
+        document.body.append(root);
+        await new Promise<void>(resolve => {
+          const ready = (event: Event) => {
+            if ((event as CustomEvent<{ root: ParentNode }>).detail.root !== root) return;
+            document.removeEventListener('coral:math-ready', ready);
+            resolve();
+          };
+          document.addEventListener('coral:math-ready', ready);
+          window.mathFixture.render(root);
+        });
+        window.mathFixture.stop(root);
+        root.remove();
+      });
+      const result = await page.evaluate(async ({ rootKind, count, action }) => {
+        const article = document.createElement('article');
+        article.dataset.readingDocument = 'math-geometry';
+        const paragraph = document.createElement('p');
+        paragraph.textContent = 'Reading anchor before the formulas.';
+        article.append(paragraph);
+        const topbar = document.createElement('div');
+        topbar.className = 'topbar';
+        topbar.textContent = 'Math toolbar';
+        const sheet = document.createElement('style');
+        sheet.nonce = document.querySelector<HTMLMetaElement>('meta[name="editor-style-nonce"]')!.content;
+        sheet.textContent = '[data-math-probe="0"]{position:fixed;top:2100px}'
+          + '[data-math-probe="1"]{position:fixed;top:120px}'
+          + '[data-math-probe="2"]{position:fixed;top:-1200px}'
+          + '[data-math-probe="3"]{position:fixed;top:240px}';
+        const formulas = Array.from({ length: count }, (_, index) => {
+          const wrapper = document.createElement('p');
+          const formula = document.createElement('span');
+          formula.dataset.mathProbe = String(index);
+          formula.dataset.tex = ` \\frac{${index + 1}}{x_${index}} `;
+          formula.textContent = formula.dataset.tex;
+          if ((index + Number(rootKind === 'document')) % 2) formula.dataset.mathDisplay = '';
+          wrapper.append(formula);
+          article.append(wrapper);
+          return formula;
+        });
+        document.body.append(topbar, article, sheet);
+        const root = rootKind === 'document' ? document : article;
+        const original = formulas.map(formula => formula.dataset.tex!);
+        const displayModes = formulas.map(formula => formula.hasAttribute('data-math-display'));
+        const formulaReads: number[] = [];
+        let topbarReads = 0;
+        const rectangles = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+          const index = formulas.indexOf(this as HTMLSpanElement);
+          if (index !== -1) formulaReads.push(index);
+          if (this === topbar) topbarReads++;
+          return rectangles.call(this);
+        };
+        const order: number[] = [];
+        const observer = new MutationObserver(records => {
+          for (const record of records) order.push(formulas.indexOf(record.target as HTMLSpanElement));
+        });
+        observer.observe(article, { attributes: true, attributeFilter: ['data-math-rendered'], subtree: true });
+        const roots: boolean[] = [];
+        let complete!: () => void;
+        const completed = new Promise<void>(resolve => { complete = resolve; });
+        const ready = (event: Event) => {
+          const eventRoot = (event as CustomEvent<{ root: ParentNode }>).detail.root;
+          roots.push(eventRoot === root);
+          if (eventRoot === root) complete();
+        };
+        document.addEventListener('coral:math-ready', ready);
+        try {
+          window.mathFixture.render(root);
+          if (action === 'cancel before frame') window.mathFixture.stop(root);
+          else {
+            if (action === 'print before frame') {
+              await Promise.resolve();
+              window.dispatchEvent(new Event('beforeprint'));
+            }
+            await completed;
+          }
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          return { original, source: formulas.map(formula => formula.dataset.tex),
+            unchangedText: formulas.map((formula, index) => formula.textContent === original[index]),
+            rendered: formulas.map(formula => formula.dataset.mathRendered === 'true'),
+            katex: formulas.map(formula => formula.querySelectorAll('.katex').length),
+            displayModes, displayed: formulas.map(formula => Boolean(formula.querySelector('.katex-display'))),
+            roots, formulaReads, topbarReads, order };
+        } finally {
+          Element.prototype.getBoundingClientRect = rectangles;
+          document.removeEventListener('coral:math-ready', ready);
+          observer.disconnect();
+          window.mathFixture.stop(root);
+          article.remove();
+          topbar.remove();
+          sheet.remove();
+        }
+      }, { rootKind, count, action });
+      expect(result.source).toEqual(result.original);
+      const cancelled = action === 'cancel before frame';
+      expect(result.rendered).toEqual(Array(count).fill(!cancelled));
+      expect(result.katex).toEqual(Array(count).fill(Number(!cancelled)));
+      expect(result.roots).toEqual(cancelled ? [] : [true]);
+      if (cancelled) expect(result.unchangedText).toEqual(Array(count).fill(true));
+      else expect(result.displayed).toEqual(result.displayModes);
+      if (action === 'normal') {
+        expect.soft(result.formulaReads).toEqual(count > 1 ? [0, 1, 2, 3] : []);
+        if (rootKind === 'element') expect.soft(result.topbarReads).toBe(0);
+        else expect(result.topbarReads).toBeGreaterThan(0);
+        expect(result.order).toEqual(count > 1 ? [1, 3, 0, 2] : [0]);
+      } else {
+        expect(result.formulaReads).toEqual([]);
+        expect(result.topbarReads).toBe(0);
+        expect(result.order).toEqual(cancelled ? [] : Array.from({ length: count }, (_, index) => index));
+      }
+    });
+  }
+}
 
 test('image references retain the destination, title and usage through edits', async ({ page }) => {
   const original = '![x][id]\n\nTail marker\n\n[id]: </fixture-image.svg?x=1&amp;y=2> "Image title"\n';
@@ -2039,6 +2381,107 @@ test('direct Lute conversion keeps complete fields and caret offsets through thr
   }
 });
 
+test('ordinary imports keep Unicode and entity content through three spins', async ({ page }) => {
+  test.setTimeout(90_000);
+  await openEditor(page, 'Probe host\n');
+  const sources = ['中文😀', 'e\u0301 👩‍💻', '&amp; &lt; &quot;', '\u00a0 text'].flatMap(text => [
+    `## Heading ${text}\n\nA **strong** paragraph with *emphasis*, ~~strike~~ and [a link](https://example.org). ${text}\n`,
+    `> Quoted ${text}\n>\n> - First\n> - Second\n`,
+    `| Name | Value |\n| --- | --- |\n| ${text} | plain |\n`,
+  ]);
+  const expected = await page.evaluate(sources => window.nativeIRFixture(sources.map(source => ({ source })), false)
+    .map(result => result.expected), sources);
+  for (const [index, source] of sources.entries()) {
+    const snapshots = await page.evaluate(source => window.vditorLuteFixture(source), source);
+    expect(snapshots).toHaveLength(4);
+    for (const snapshot of snapshots) {
+      expect(snapshot.markdown, source).toBe(expected[index]);
+      expect(snapshot.images, source).toEqual([]);
+      expect(snapshot.fields, source).toEqual([]);
+      expect(snapshot.leakedTokens, source).toBe(false);
+    }
+  }
+});
+
+test('bracket math properties preserve generated fields and Unicode caret boundaries through three spins', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const payloads = ['x_i', '\\frac{a}{b}', 'a_{\\text{中文😀}} + e\u0301 <>&'];
+  const formulas = payloads.map(payload => '\\(' + payload + '\\)');
+  const source = 'Before ' + formulas[0] + ' and ' + formulas[1] + '.\n\n> Quoted ' + formulas[2] + '.\n';
+  const unicode = formulas[2];
+  const emoji = unicode.indexOf('😀');
+  const accent = unicode.indexOf('e\u0301');
+  const offsets = [undefined, 0, 1, 2, emoji, emoji + 2, accent + 1, unicode.length - 2, unicode.length - 1, unicode.length];
+  for (const offset of offsets) {
+    await test.step(offset === undefined ? 'No caret' : 'UTF-16 caret ' + offset, async () => {
+      const snapshots = await page.evaluate(({ source, offset }) => window.vditorLuteFixture(source,
+        offset === undefined ? undefined : { selector: 'blockquote [data-coral-bracket-math]', offset }), { source, offset });
+      expect(snapshots).toHaveLength(4);
+      for (const snapshot of snapshots) {
+        expect(snapshot.markdown).toBe(source);
+        expect(snapshot.fields).toEqual(formulas.map((text, index) => ({
+          kind: 'bracket-math', text, carets: index === 2 && offset !== undefined ? [offset] : [],
+        })));
+        expect(snapshot.leakedTokens).toBe(false);
+      }
+    });
+  }
+});
+
+test('bracket math properties respect protected and incomplete source boundaries', async ({ page }) => {
+  await openEditor(page, 'Probe host\n');
+  const cases = [
+    { source: '`code \\(inline_i\\)`\n', literal: 'code \\(inline_i\\)', exact: true },
+    { source: '```text\n\\(fenced_i\\)\n```\n', literal: '\\(fenced_i\\)', exact: true },
+    { source: '[link \\(linked_i\\)](https://example.test)\n', literal: 'linked_i' },
+    { source: '<span>\\(html_i\\)</span>\n', literal: 'html_i' },
+    { source: '\\\\(escaped_i\\\\)\n', literal: 'escaped_i' },
+    { source: '$\\(dollar_i\\)$\n', literal: 'dollar_i' },
+    { source: '\\(\\)\n', literal: '' },
+    { source: '\\(unterminated_i\n', literal: 'unterminated_i' },
+    { source: '\\(first_i\nsecond_i\\)\n', literal: 'second_i' },
+  ];
+  for (const scenario of cases) {
+    await test.step(scenario.source, async () => {
+      const snapshots = await page.evaluate(source => window.vditorLuteFixture(source), scenario.source);
+      expect(snapshots).toHaveLength(4);
+      for (const snapshot of snapshots) {
+        expect(snapshot.fields.filter(field => field.kind === 'bracket-math')).toEqual([]);
+        if (scenario.literal) expect(snapshot.markdown).toContain(scenario.literal);
+        if (scenario.exact) expect(snapshot.markdown).toBe(scenario.source);
+        expect(snapshot.leakedTokens).toBe(false);
+      }
+    });
+  }
+  const formula = '\\(left\\\\)right\\)';
+  const source = 'Before ' + formula + ' after.\n';
+  const snapshots = await page.evaluate(source => window.vditorLuteFixture(source), source);
+  expect(snapshots).toHaveLength(4);
+  for (const snapshot of snapshots) {
+    expect(snapshot.markdown).toBe(source);
+    expect(snapshot.fields).toEqual([{ kind: 'bracket-math', text: formula, carets: [] }]);
+    expect(snapshot.leakedTokens).toBe(false);
+  }
+});
+
+test('bracket math properties keep generated Unicode edits through host history and source endings', async ({ page }) => {
+  for (const format of [{ prefix: '', newline: '\n' }, { prefix: '\uFEFF', newline: '\r\n' }]) {
+    await test.step(format.prefix ? 'BOM and CRLF' : 'LF', async () => {
+      const body = 'First \\(keep_i\\), second \\(old😀e\u0301\\).\n\nTail marker\n';
+      const original = format.prefix + body.replace(/\n/g, format.newline);
+      const editor = await openEditor(page, original);
+      await expect(editor.locator('[data-coral-bracket-math]')).toHaveCount(2);
+      await replaceText(page, editor.locator('[data-coral-bracket-math] code').nth(1), 'old😀e\u0301', 'next中文😀');
+      const updated = original.replace('old😀e\u0301', 'next中文😀');
+      await expect.poll(() => value(page)).toBe(updated);
+      await expect(editor.locator('[data-coral-bracket-math]')).toHaveCount(2);
+      await verifyUndoRedo(page, original, updated);
+      await expect(editor.locator('[data-coral-bracket-math]')).toHaveCount(2);
+      expect(await value(page)).not.toMatch(/coralcompat[0-9a-f]{32}/);
+    });
+  }
+});
+
 test('dense protected fields retain Wiki labels, pipes, breaks, code info and references', async ({ page }) => {
   await openEditor(page, 'Probe host\n');
   const indexes = Array.from({ length: 24 }, (_, index) => index);
@@ -2206,17 +2649,52 @@ test('unsupported raw editor modes reject before mounting and preserve active ad
   await expect(editor.locator('p').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文😀 continued');
 });
 
+test('the removed full preview toolbar rejects before mounting and preserves the host', async ({ page }) => {
+  const original = 'Opening paragraph\n\nTail marker 中文😀\n';
+  const editor = await openEditor(page, original);
+  await editor.press('ControlOrMeta+End');
+  const checks = await page.evaluate(async () => {
+    const moduleUrl = '/static/vditor/index.js';
+    const { default: Vditor } = await import(moduleUrl);
+    const cases = [];
+    for (const toolbar of [['preview'], [{ name: 'preview' }], [{ name: 'more', toolbar: ['preview'] }],
+      [{ name: 'more', toolbar: [{ name: 'preview' }] }]]) {
+      const host = document.createElement('div');
+      const retained = document.createElement('strong'); retained.textContent = 'Keep';
+      host.append('External host ', retained);
+      document.body.append(host);
+      const originalHTML = host.outerHTML;
+      const engine = new Vditor(host, { cdn: '/static/vditor', mode: 'ir', cache: { enable: false }, toolbar, icon: '' });
+      try {
+        let error: string | undefined;
+        try { await engine.ready; }
+        catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
+        cases.push({ error, unchanged: host.outerHTML === originalHTML && host.lastElementChild === retained,
+          connected: host.isConnected, editable: host.querySelectorAll('[contenteditable], textarea').length });
+      } finally { engine.destroy(); host.remove(); }
+    }
+    return cases;
+  });
+  expect(checks).toHaveLength(4);
+  for (const check of checks) expect(check).toEqual({ error: 'Coral does not support a preview toolbar', unchanged: true, connected: true, editable: 0 });
+  await expect(editor).toBeVisible();
+  await page.keyboard.insertText(' continued');
+  await expect.poll(() => value(page)).toBe(original.replace('Tail marker 中文😀', 'Tail marker 中文😀 continued'));
+  await expect(editor.locator('p').filter({ hasText: 'Tail marker' })).toHaveText('Tail marker 中文😀 continued');
+});
+
 test('IR lifecycle mounts one surface clears empty setValue and cancels pending input on destroy', async ({ page }) => {
   await enableDispatchProbe(page);
   const editor = await openEditor(page, 'Tail marker\n');
   const host = page.locator('#fixture-editor');
   await expect(host.locator('[contenteditable="true"]')).toHaveCount(1);
   await expect(host.locator('.vditor-ir [contenteditable="true"]')).toHaveCount(1);
-  await expect(host.locator('.vditor-sv, .vditor-wysiwyg, textarea')).toHaveCount(0);
+  await expect(host.locator('.vditor-sv, .vditor-wysiwyg, .vditor-preview, textarea')).toHaveCount(0);
   expect(await page.evaluate(() => {
     const engine = window.vditorProbeEngine.vditor;
-    return { mode: engine.currentMode, source: Object.hasOwn(engine, 'sv'), rich: Object.hasOwn(engine, 'wysiwyg') };
-  })).toEqual({ mode: 'ir', source: false, rich: false });
+    return { mode: engine.currentMode, source: Object.hasOwn(engine, 'sv'), rich: Object.hasOwn(engine, 'wysiwyg'),
+      preview: Object.hasOwn(engine, 'preview'), instancePreview: 'renderPreview' in window.vditorProbeEngine };
+  })).toEqual({ mode: 'ir', source: false, rich: false, preview: false, instancePreview: false });
   for (let repeat = 0; repeat < 2; repeat++) {
     await page.evaluate(() => window.vditorEditorFixture.setMarkdown(''));
     expect(await value(page)).toBe('');
@@ -2371,14 +2849,6 @@ test.describe('outline consumers', () => {
       expect(restored.changes.every(change => change.before !== change.after)).toBe(true);
       expect(restored.selectionUnchanged).toBe(true);
       expect((await page.evaluate(() => window.outlineFixture.renderObserved())).changes).toEqual([]);
-
-      await page.evaluate(() => window.outlineFixture.showPreview());
-      await expect(page.locator('.vditor-preview h1').first()).toHaveText(`${heading} edited`);
-      const preview = await page.evaluate(() => window.outlineFixture.renderObserved());
-      expect(preview.headingIds).toHaveLength(12);
-      expect(new Set(preview.headingIds).size).toBe(12);
-      expect(preview.changes).toEqual([]);
-      expect(preview.selectionUnchanged).toBe(true);
     });
   }
 
@@ -2426,38 +2896,6 @@ test.describe('outline consumers', () => {
     expect((await page.evaluate(() => window.outlineFixture.snapshot())).calls).toEqual([]);
   });
 
-  for (const externalToc of [false, true]) {
-    test(`preview ToC stays current ${externalToc ? 'outside' : 'inside'} the preview content root`, async ({ page }) => {
-      const markdown = (externalToc ? '' : '[ToC]\n\n') + '# Preview first\n\nBody\n\n## Preview second\n';
-      await page.evaluate(options => window.outlineFixture.mount(options), { markdown, toc: true, externalToc });
-      await page.evaluate(() => window.outlineFixture.showPreview());
-      const toc = page.locator('.vditor-preview [data-type="toc-block"]');
-      await expect(toc.locator('[data-target-id]')).toHaveCount(2);
-      await expect(toc).toContainText('Preview second');
-      const snapshot = await page.evaluate(() => window.outlineFixture.snapshot());
-      expect(snapshot.display).toBe('none');
-      expect(snapshot.calls.some(call => call.method === 'HTML2VditorDOM')).toBe(true);
-      expect(await toc.locator('[data-target-id]').evaluateAll(items => items.map(item => Boolean(document.querySelector('.vditor-preview .vditor-reset')?.querySelector('[id="' + item.getAttribute('data-target-id') + '"]'))))).toEqual([true, true]);
-      if (externalToc) {
-        await expect(page.locator('.vditor-preview .vditor-reset [data-type="toc-block"]')).toHaveCount(0);
-        await expect(page.locator('.fixture-external-toc')).toHaveCount(1);
-      }
-    });
-  }
-
-  test('live ToC remains a consumer when the preview hook removes its ToC', async ({ page }) => {
-    await page.evaluate(() => window.outlineFixture.mount({ markdown: '[ToC]\n\n# Heading\n\nBody\n', toc: true, stripPreviewToc: true }));
-    const liveToc = page.locator('.vditor-ir [data-type="toc-block"]');
-    await expect(liveToc.locator('[data-target-id]')).toHaveCount(1);
-    await page.evaluate(() => window.outlineFixture.showPreview());
-    await expect(page.locator('.vditor-preview h1')).toHaveText('Heading');
-    await expect(page.locator('.vditor-preview [data-type="toc-block"]')).toHaveCount(0);
-    await page.evaluate(() => window.outlineFixture.insertAtBodyEnd('!'));
-    await expect.poll(async () => (await page.evaluate(() => window.outlineFixture.snapshot())).value).toContain('Body!');
-    await expect(liveToc.locator('[data-target-id]')).toHaveCount(1);
-    await expect(liveToc).toContainText('Heading');
-  });
-
   test('the standalone outline API still renders without an editor outline consumer', async ({ page }) => {
     await page.evaluate(() => window.outlineFixture.mount({ markdown: 'Body\n' }));
     const result = await page.evaluate(() => window.outlineFixture.renderStatic());
@@ -2465,6 +2903,13 @@ test.describe('outline consumers', () => {
     expect(result.targets).toEqual(['static-alpha', 'static-beta']);
     expect(result.html).toContain('Alpha');
     expect(result.html).toContain('Beta');
+  });
+
+  test('the static Markdown preview API remains independent of the removed editor panel', async ({ page }) => {
+    await page.evaluate(() => window.outlineFixture.mount({ markdown: 'Body\n' }));
+    const result = await page.evaluate(() => window.outlineFixture.renderStaticPreview());
+    expect(result).toEqual({ heading: 'Static heading', body: 'Static body', classes: 'vditor-reset' });
+    await expect(page.locator('.vditor-preview')).toHaveCount(0);
   });
 
 });
@@ -3990,6 +4435,35 @@ test('generated local paragraph refusals retain the real legacy conversion with 
   }
 });
 
+test('export drops rendered code preview bodies before full Lute conversion', async ({ page }) => {
+  await openEditor(page, 'Projection host\n');
+  const checks = await page.evaluate(() => {
+    let checks = 0;
+    const previews = ['Rendered text 中文😀', '<code><span class="token keyword">const</span> x = 1;</code>', '<iframe srcdoc="&lt;p&gt;Preview&lt;/p&gt;"></iframe>'];
+    for (const language of ['', 'js', 'html', 'mermaid']) for (const code of ['', 'const value = 1;', '<b>literal</b> 中文😀']) {
+      const source = 'Before\n\n```' + language + '\n' + code + '\n```\n\nAfter\n';
+      const imported = window.nativeIRFixture([{ source }])[0].html;
+      for (const state of ['1', '2', '0', '']) for (const body of previews) {
+        const template = document.createElement('template');
+        template.innerHTML = imported;
+        const preview = template.content.querySelector('.vditor-ir__preview')!;
+        preview.innerHTML = body;
+        if (state) preview.setAttribute('data-render', state);
+        else preview.removeAttribute('data-render');
+        const result = window.nativeIRFixture([{ html: template.innerHTML }])[0];
+        if (result.fullExports !== 1 || result.actual !== result.expected || !result.unchanged) throw new Error(JSON.stringify({ source, state, body, result }));
+        const exported = document.createElement('template');
+        exported.innerHTML = result.fullExportHTML!;
+        const forwarded = exported.content.querySelector('.vditor-ir__preview')!;
+        if (['1', '2'].includes(state) ? forwarded.childNodes.length !== 0 : forwarded.innerHTML !== body) throw new Error(JSON.stringify({ source, state, body, forwarded: forwarded.outerHTML }));
+        checks++;
+      }
+    }
+    return checks;
+  });
+  expect(checks).toBe(144);
+});
+
 test('local paragraph input keeps expansion cleanup preview ToC captions and hints', async ({ page }) => {
   await enableDispatchProbe(page);
   await openEditor(page, 'Host\n');
@@ -4171,6 +4645,44 @@ test('vendor transaction dispatch needs no Markdown result and checks all consum
   expect(checks.hookCalls).toBe(3);
   expect(checks.ordinary).toEqual(Array(16).fill('A\n'));
   expect(checks.gates.map(gate => gate.mask)).toEqual(Array.from({ length: 15 }, (_, index) => index + 1));
+});
+
+test('idle vendor maintenance reads Markdown only when the cache consumes it', async ({ page }) => {
+  await enableDispatchProbe(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await openEditor(page, 'A\n');
+  await page.evaluate(() => window.mountVditorFixture('A\n', false, true, true));
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await page.evaluate(() => {
+    const options = window.vditorProbeEngine.vditor.options;
+    const cache = options.cache;
+    const key = 'coral-idle-maintenance-cache-test';
+    const values: string[] = [];
+    localStorage.removeItem(key);
+    options.cache = { enable: false, id: key, after: value => { values.push(value); } };
+    window.transactionCacheFixture = {
+      snapshot: () => ({ calls: 0, values: [...values], cached: localStorage.getItem(key) }),
+      restore: () => { options.cache = cache; localStorage.removeItem(key); },
+    };
+    window.vendorDispatchProbe.start();
+    window.scheduleVendorMaintenance();
+  });
+  try {
+    await page.clock.runFor(1000);
+    const idle = await page.evaluate(() => ({ ...window.transactionCacheFixture.snapshot(), work: window.vendorDispatchProbe.stop() }));
+    expect(idle).toMatchObject({ values: [], cached: null });
+    expect(idle.work).toEqual({ reads: 0, publications: 0, ordinary: 0, rootReads: 0, exports: 0, calls: [] });
+    await page.evaluate(() => {
+      window.vditorProbeEngine.enableCache();
+      window.vendorDispatchProbe.start();
+      window.scheduleVendorMaintenance();
+    });
+    await page.clock.runFor(1000);
+    const consumed = await page.evaluate(() => ({ ...window.transactionCacheFixture.snapshot(), work: window.vendorDispatchProbe.stop() }));
+    expect(consumed).toMatchObject({ values: ['A\n'], cached: 'A\n' });
+    expect(consumed.work).toEqual({ reads: 0, publications: 0, ordinary: 0, rootReads: 1, exports: 1, calls: [] });
+    expect(await value(page)).toBe('A\n');
+  } finally { await page.evaluate(() => window.transactionCacheFixture.restore()); }
 });
 
 test('delayed transaction exports current Markdown when its callback enables the cache', async ({ page }) => {
@@ -4417,7 +4929,7 @@ test('source replacement exports its baseline without input and destruction clea
   await page.evaluate(() => window.vendorDispatchProbe.start());
   await page.clock.runFor(1000);
   const delayed = await page.evaluate(() => window.vendorDispatchProbe.stop());
-  expect(delayed).toMatchObject({ reads: 0, publications: 0, ordinary: 0, rootReads: 1, exports: 1, calls: [] });
+  expect(delayed).toMatchObject({ reads: 0, publications: 0, ordinary: 0, rootReads: 0, exports: 0, calls: [] });
   expect(await value(page)).toBe('Reset\n');
   await page.evaluate(() => window.vendorDispatchProbe.start());
   await editor.focus();
@@ -4535,6 +5047,96 @@ test('wiki preview activation preserves canonical content across generated Unico
       rendered: [original, original, original, original], updated: expected, undone: original, redone: expected, retained: original });
     await imported.dispose();
   }
+});
+
+test('generated filler shapes and positions preserve canonical content and independent snapshots', async ({ page }) => {
+  await openEditor(page, 'Host\n');
+  const checks = await page.evaluate(async () => {
+    await window.mountVditorStructureFixture('Host\n');
+    const adapter = window.vditorEditorFixture;
+    const root = adapter.element;
+    const selection = getSelection()!;
+    const body = ['<p data-block="0">First中文😀é</p>', '<p data-block="0">\u200b</p>', '<p data-block="0">Last</p>'];
+    const exact = '<p data-block="0" data-coral-trailing-filler="">\u200b</p>';
+    const examples = [
+      { label: 'exact', html: exact, content: '' },
+      { label: 'user ZWSP', html: body[1], content: body[1] },
+      { label: 'multiple characters', html: '<p data-block="0" data-coral-trailing-filler="">\u200bx</p>' },
+      { label: 'nested text', html: '<p data-block="0" data-coral-trailing-filler=""><span>\u200b</span></p>' },
+      { label: 'extra attribute', html: '<p data-block="0" data-coral-trailing-filler="" data-user="keep">\u200b</p>' },
+      { label: 'nested paragraph', html: '<div>' + exact + '</div>' },
+      { label: 'expanded paragraph', html: '<p data-block="0" data-coral-trailing-filler="" class="vditor-ir__node--expand">\u200b</p>', content: exact },
+      { label: 'hidden paragraph', html: '<p data-block="0" data-coral-trailing-filler="" class="vditor-ir__node--hidden">\u200b</p>', content: exact },
+      { label: 'image caption paragraph', html: '<p data-block="0" data-coral-trailing-filler="" class="vditor-image" data-image-caption="Caption">\u200b</p>', content: exact },
+    ];
+    let checks = 0;
+    for (const fallback of [false, true]) for (const example of examples) {
+      root.innerHTML = body.join('');
+      if (fallback) root.prepend(document.createTextNode(''));
+      const baseline = adapter.captureStructure();
+      const baselineExport = adapter.exportStructure(baseline);
+      const nodes = Array.from(root.children);
+      const template = document.createElement('template');
+      template.innerHTML = example.html;
+      const candidate = template.content.firstElementChild!;
+      const retained: { snapshot: LiveSnapshot; display: string; content: string; selection: string }[] = [];
+      const assertRetained = () => {
+        for (const saved of retained) {
+          if (saved.snapshot.display.toString() !== saved.display || saved.snapshot.content.toString() !== saved.content
+            || JSON.stringify(saved.snapshot.selection) !== saved.selection) throw new Error(`${example.label}: retained snapshot changed`);
+        }
+      };
+      for (const position of [3, 1, 0]) {
+        root.insertBefore(candidate, nodes[position] ?? null);
+        const text = document.createTreeWalker(candidate, NodeFilter.SHOW_TEXT).nextNode()!;
+        root.focus();
+        selection.setBaseAndExtent(text, 1, text, 0);
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+        const liveNodes: Node[] = [];
+        while (walker.nextNode()) liveNodes.push(walker.currentNode);
+        const html = root.innerHTML;
+        const range = selection.getRangeAt(0);
+        const clone = root.cloneNode;
+        let rootClones = 0;
+        root.cloneNode = function(deep) { rootClones++; return clone.call(this, deep); };
+        let snapshot: LiveSnapshot;
+        try { snapshot = adapter.captureStructure(); adapter.exportStructure(snapshot); }
+        finally { root.cloneNode = clone; }
+        const expectedDisplay = body.slice();
+        expectedDisplay.splice(position, 0, example.html);
+        const expectedContent = body.slice();
+        expectedContent.splice(position, 0, example.content ?? example.html);
+        const after = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+        if (root.innerHTML !== html || liveNodes.some(node => after.nextNode() !== node) || after.nextNode()
+          || selection.rangeCount !== 1 || selection.getRangeAt(0) !== range
+          || selection.anchorNode !== text || selection.anchorOffset !== 1 || selection.focusNode !== text || selection.focusOffset !== 0) {
+          throw new Error(`${example.label}/${position}/${fallback}: read changed live DOM or selection`);
+        }
+        if (snapshot.display.toString() !== expectedDisplay.join('') || snapshot.content.toString() !== expectedContent.join('')
+          || fallback && rootClones === 0) throw new Error(`${example.label}/${position}/${fallback}: snapshot mismatch`);
+        if (example.content === '' && (!snapshot.content.eq(baseline.content) || adapter.exportStructure(snapshot) !== baselineExport)) {
+          throw new Error(`${position}/${fallback}: filler changed canonical content or export`);
+        }
+        assertRetained();
+        retained.push({ snapshot, display: snapshot.display.toString(), content: snapshot.content.toString(), selection: JSON.stringify(snapshot.selection) });
+        checks++;
+      }
+      for (const saved of retained) {
+        const previousNodes = Array.from(root.childNodes);
+        adapter.restoreStructure(saved.snapshot, true);
+        const restored = adapter.captureStructure();
+        if (!restored.display.eq(saved.snapshot.display) || !restored.content.eq(saved.snapshot.content)
+          || JSON.stringify(restored.selection) !== saved.selection || previousNodes.some(node => root.contains(node))) {
+          throw new Error(`${example.label}/${fallback}: restore did not create an independent snapshot`);
+        }
+        root.lastElementChild!.append(document.createTextNode('Mutated live content'));
+        adapter.captureStructure();
+        assertRetained();
+      }
+    }
+    return checks;
+  });
+  expect(checks).toBe(54);
 });
 
 test('structure content stays stable across display selection and discarded capture boundaries', async ({ page }) => {

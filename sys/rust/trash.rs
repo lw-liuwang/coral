@@ -55,11 +55,21 @@ pub fn save_json(root: &Path, relative: &str, value: &Value) -> Result<()> {
     if !directory.is_empty() {
         cap.create_dir_all(directory)?;
     }
+    let permissions = match cap.metadata(relative) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
     let temporary = join(directory, &format!("{}.tmp", new_id()));
     let mut bytes = serde_json::to_vec(value).unwrap();
     bytes.push(b'\n');
     write_exclusive(root, &temporary, &bytes)?;
-    let result = cap.rename(&temporary, &cap, relative);
+    let result = (|| {
+        if let Some(permissions) = permissions {
+            cap.set_permissions(&temporary, permissions)?;
+        }
+        cap.rename(&temporary, &cap, relative)
+    })();
     let _ = cap.remove_file(&temporary);
     result?;
     Ok(())

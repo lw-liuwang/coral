@@ -803,6 +803,70 @@ async function selectRichLink(block: Locator, text: string, selection: LinkSelec
   }, { text, selection });
 }
 
+test('generated collapsed inline boundaries keep native caret input after Save focus, history and reopening', async ({ page, applicationUrl }) => {
+  const text = 'AB中文😀e\u0301CD';
+  const samples = [
+    { kind: 'bold with italic', source: '**Bold *' + text + '* end**', selector: 'strong em' },
+    { kind: 'italic with bold', source: '*Italic **' + text + '** end*', selector: 'em strong' },
+    { kind: 'link with bold', source: '[Label **' + text + '** end](https://example.org/path "Keep title")', selector: '[data-type="a"] strong' },
+    { kind: 'inline code', source: 'Before `' + text + '` after', selector: '[data-type="code"] code' },
+  ];
+  for (const sample of samples) await test.step(sample.kind, async () => {
+    const { uri, original } = await openEditor(page, applicationUrl, 'Opening paragraph\n\n' + sample.source + '\n\nTail marker');
+    const editor = liveEditor(page);
+    const target = editor.locator(sample.selector);
+    await expect(target).toHaveText(text);
+    await target.click();
+    await expect(editor).toBeFocused();
+    expect(await target.evaluate(element => {
+      const selection = getSelection()!;
+      return selection.isCollapsed && element.contains(selection.anchorNode) && element.contains(selection.focusNode);
+    })).toBeTruthy();
+    await selectRichText(target, text);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Shift+ArrowRight');
+    expect(await page.evaluate(() => getSelection()!.toString())).toBe('A');
+    await page.keyboard.insertText('甲');
+    const first = original.replace(text, '甲B中文😀e\u0301CD');
+    await expect.poll(() => editorContent(page)).toBe(first);
+    const save = page.getByRole('button', { name: '保存', exact: true });
+    await save.focus();
+    await expect(save).toBeFocused();
+    await editor.focus();
+    expect(await target.evaluate(element => {
+      const selection = getSelection()!;
+      if (!element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return null;
+      const prefix = document.createRange();
+      prefix.selectNodeContents(element);
+      prefix.setEnd(selection.anchorNode!, selection.anchorOffset);
+      return { collapsed: selection.isCollapsed, prefix: prefix.toString() };
+    })).toEqual({ collapsed: true, prefix: '甲' });
+    await page.keyboard.press('Shift+ArrowRight');
+    expect(await page.evaluate(() => getSelection()!.toString())).toBe('B');
+    await page.keyboard.insertText('乙');
+    const final = original.replace(text, '甲乙中文😀e\u0301CD');
+    await expect.poll(() => editorContent(page)).toBe(final);
+    const undo = page.getByRole('button', { name: '撤销', exact: true });
+    const redo = page.getByRole('button', { name: '重做', exact: true });
+    await undo.click();
+    await expect.poll(() => editorContent(page)).toBe(first);
+    await undo.click();
+    await expect.poll(() => editorContent(page)).toBe(original);
+    await redo.click();
+    await expect.poll(() => editorContent(page)).toBe(first);
+    await redo.click();
+    await expect.poll(() => editorContent(page)).toBe(final);
+    expect(await saveAndRead(page, applicationUrl, uri)).toBe(final);
+    const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+    expect(download.ok()).toBeTruthy();
+    expect(await download.body()).toEqual(Buffer.from(final, 'utf8'));
+    await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+    await expectEditorReady(page);
+    await expect(liveEditor(page).locator(sample.selector)).toHaveText('甲乙中文😀e\u0301CD');
+    await expect.poll(() => editorContent(page)).toBe(final);
+  });
+});
+
 const inlineSource = '# Live heading\n\n**Bold 中文🙂** and *emphasis* with [link](https://example.com).\n\n- First item\n- Second item\n\n- [ ] Pending task\n- [x] Finished task\n\n> Quoted text\n\nEnd marker';
 
 for (const sample of [
@@ -927,6 +991,51 @@ for (const sample of richLinkLabels) for (const selection of ['start', 'middle',
       .toEqual(Buffer.from(expected, 'utf8'));
   });
 }
+
+test('whole-body replacement from a code-first note keeps normalized metadata, history and saved bytes', async ({ page, applicationUrl }) => {
+  const body = '```js\nABCDE\n```\n\nTail';
+  const { uri, original } = await openEditor(page, applicationUrl, '\uFEFF---\r\ncustom: keep\r\n---\r\n' + body);
+  expect(original.endsWith(body)).toBeTruthy();
+  const prefix = original.slice(0, -body.length);
+  expect(prefix).toMatch(/^---\n/);
+  expect(prefix).toContain('\ncustom: keep\n');
+  expect(prefix).not.toMatch(/\uFEFF|\r/);
+  const editor = liveEditor(page);
+  await expect(editor).toHaveCount(1);
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
+  await expect(page.locator('.cm-editor, textarea#editor, button[data-mode], .writing-modes, #preview')).toHaveCount(0);
+  await expect.poll(() => editorContent(page)).toBe(original);
+  const tail = editor.locator('p').filter({ hasText: /^Tail$/ });
+  await tail.click();
+  await expect(editor).toBeFocused();
+  expect(await tail.evaluate(paragraph => paragraph.contains(getSelection()!.anchorNode))).toBeTruthy();
+  await page.keyboard.press('ControlOrMeta+A');
+  const selected = await editor.evaluate(root => {
+    const range = getSelection()!.getRangeAt(0);
+    const code = root.querySelector('.vditor-ir__marker--pre > code')!.firstChild!;
+    const info = root.querySelector('[data-type="code-block-info"]')!.firstChild!;
+    const tail = root.querySelector('p')!.firstChild!;
+    const languageStart = info.textContent!.indexOf('js');
+    return { startsInRoot: root.contains(range.startContainer), endsInRoot: root.contains(range.endContainer),
+      code: [range.comparePoint(code, 0), range.comparePoint(code, code.textContent!.length)],
+      language: languageStart >= 0 ? [range.comparePoint(info, languageStart), range.comparePoint(info, languageStart + 2)] : [],
+      tail: [range.comparePoint(tail, 0), range.comparePoint(tail, tail.textContent!.length)] };
+  });
+  expect.soft(selected).toEqual({ startsInRoot: true, endsInRoot: true, code: [0, 0], language: [0, 0], tail: [0, 0] });
+  await page.keyboard.insertText('Replacement 中文😀');
+  const expected = prefix + 'Replacement 中文😀';
+  await expect.poll(() => editorContent(page)).toBe(expected);
+  await expect(editor.locator('[data-type="code-block"]')).toHaveCount(0);
+  await expect(editor.locator('p')).toHaveText('Replacement 中文😀');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(original);
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect.poll(() => editorContent(page)).toBe(expected);
+  expect(await saveAndRead(page, applicationUrl, uri)).toBe(expected);
+  const download = await page.request.get(applicationUrl + '/download?' + new URLSearchParams({ uri }));
+  expect(download.ok()).toBeTruthy();
+  expect(await download.body()).toEqual(Buffer.from(expected, 'utf8'));
+});
 
 for (const width of [1280, 390]) {
   test(`document properties stay compact and can be edited without changing the body at ${width}px`, async ({ page, applicationUrl }, testInfo) => {

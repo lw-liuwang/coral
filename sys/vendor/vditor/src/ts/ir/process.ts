@@ -52,7 +52,7 @@ export const processAfterRender = (vditor: IVditor, options = {
         if (vditor.ir.composingLock) {
             return;
         }
-        let text = options.enableInput ? dispatchIRInput(vditor) : getMarkdown(vditor);
+        let text = options.enableInput ? dispatchIRInput(vditor) : undefined;
         const readMarkdown = () => text ??= getMarkdown(vditor);
 
         if (vditor.options.counter.enable) {

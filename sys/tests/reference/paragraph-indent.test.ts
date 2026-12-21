@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { VaultRegistry } from './src/vault.js';
 import { hasFrontmatter } from './src/content.js';
 import { startNativeHttp } from '../native-http.js';
 
 test('preview frontmatter matches saving semantics for existing and new documents', async () => {
   const root = mkdtempSync(join(tmpdir(), 'coral-indent-'));
-  const config = createConfig({ data_dir: root });
+  const config = fixtureConfig({ data_dir: root });
   const registry = new VaultRegistry(config);
   let server: Awaited<ReturnType<typeof startNativeHttp>> | undefined;
   try {

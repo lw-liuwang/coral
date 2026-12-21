@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createConfig } from './src/config.js';
+import { fixtureConfig } from '../native-http.js';
 import { resourceUri } from './src/content.js';
 import { publicDocument, VaultRegistry } from './src/vault.js';
 import { startNativeHttp, type NativeSearchResults } from '../native-http.js';
@@ -14,7 +14,7 @@ async function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'coral-search-'));
   const project = join(root, 'project');
   mkdirSync(project);
-  const config = createConfig({ data_dir: join(root, 'data'), vaults: { project: { path: project } }, search: { results_per_page: 2 } });
+  const config = fixtureConfig({ data_dir: join(root, 'data'), vaults: { project: { path: project } }, search: { results_per_page: 2 } });
   const registry = new VaultRegistry(config);
   const client = new Client({ name: 'coral-search-integration', version: '1.0.0' });
   let server: Awaited<ReturnType<typeof startNativeHttp>> | undefined;

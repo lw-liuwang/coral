@@ -4,13 +4,11 @@ import {Constants, VDITOR_VERSION} from "./ts/constants";
 import {DevTools} from "./ts/devtools/index";
 import {Hint} from "./ts/hint/index";
 import {IR} from "./ts/ir/index";
-import {input as irInput} from "./ts/ir/input";
 import {processAfterRender} from "./ts/ir/process";
 import {getHTML} from "./ts/markdown/getHTML";
 import {getMarkdown} from "./ts/markdown/getMarkdown";
 import {setLute} from "./ts/markdown/setLute";
 import {Outline} from "./ts/outline/index";
-import {Preview} from "./ts/preview/index";
 import {Resize} from "./ts/resize/index";
 import {Tip} from "./ts/tip/index";
 import {Toolbar} from "./ts/toolbar/index";
@@ -26,8 +24,8 @@ import {addScript} from "./ts/util/addScript";
 import {getSelectText} from "./ts/util/getSelectText";
 import {Options} from "./ts/util/Options";
 import {processCodeRender} from "./ts/util/processCode";
-import {getCursorPosition, getEditorRange, insertHTML} from "./ts/util/selection";
-import {execAfterRender, insertEmptyBlock} from "./ts/util/fixBrowserBehavior";
+import {getCursorPosition} from "./ts/util/selection";
+import {insertEmptyBlock} from "./ts/util/fixBrowserBehavior";
 import {accessLocalStorage} from "./ts/util/compatibility";
 
 class Vditor extends VditorMethod {
@@ -90,10 +88,6 @@ class Vditor extends VditorMethod {
         await this.init(id as HTMLElement, mergedOptions);
     }
 
-    public updateToolbarConfig(options: IToolbarConfig) {
-        this.vditor.toolbar.updateConfig(this.vditor, options);
-    }
-
     /** 设置主题 */
     public setTheme(
         theme: "dark" | "classic",
@@ -124,11 +118,6 @@ class Vditor extends VditorMethod {
 
     public restoreIRSnapshot(snapshot: IIRSnapshot, options: {focus?: boolean} = {}) {
         this.vditor.undo.restoreIRSnapshot(this.vditor, snapshot, options);
-    }
-
-    /** 获取编辑器当前编辑模式 */
-    public getCurrentMode() {
-        return this.vditor.currentMode;
     }
 
     /** 聚焦到编辑器 */
@@ -166,11 +155,6 @@ class Vditor extends VditorMethod {
         return getSelectText(this.vditor.ir.element);
     }
 
-    /** 设置预览区域内容 */
-    public renderPreview(value?: string) {
-        this.vditor.preview.render(this.vditor, value);
-    }
-
     /** 获取焦点位置 */
     public getCursorPosition() {
         return getCursorPosition(this.vditor.ir.element);
@@ -188,11 +172,6 @@ class Vditor extends VditorMethod {
         }
     }
 
-    /** 禁用缓存 */
-    public disabledCache() {
-        this.vditor.options.cache.enable = false;
-    }
-
     /** 启用缓存 */
     public enableCache() {
         if (!this.vditor.options.cache.id) {
@@ -203,16 +182,6 @@ class Vditor extends VditorMethod {
         this.vditor.options.cache.enable = true;
     }
 
-    /** HTML 转 md */
-    public html2md(value: string) {
-        return this.vditor.lute.HTML2Md(value);
-    }
-
-    /** markdown 转 JSON 输出 */
-    public exportJSON(value: string) {
-        return this.vditor.lute.RenderJSON(value);
-    }
-
     /** 获取 HTML */
     public getHTML() {
         return getHTML(this.vditor);
@@ -221,42 +190,6 @@ class Vditor extends VditorMethod {
     /** 消息提示。time 为 0 将一直显示 */
     public tip(text: string, time?: number) {
         this.vditor.tip.show(text, time);
-    }
-
-    /** 删除选中内容 */
-    public deleteValue() {
-        if (window.getSelection().isCollapsed) {
-            return;
-        }
-        document.execCommand("delete", false);
-    }
-
-    /** 更新选中内容 */
-    public updateValue(value: string) {
-        document.execCommand("insertHTML", false, value);
-    }
-
-    /** 在焦点处插入内容，并默认进行 Markdown 渲染 */
-    public insertValue(value: string, render = true) {
-        const range = getEditorRange(this.vditor);
-        range.collapse(true);
-        // https://github.com/Vanessa219/vditor/issues/716
-        // https://github.com/Vanessa219/vditor/issues/917
-        const tmpElement = document.createElement("template");
-        tmpElement.innerHTML = value;
-        range.insertNode(tmpElement.content.cloneNode(true));
-        range.collapse(false);
-        this.vditor.ir.preventInput = true;
-        if (render) {
-            irInput(this.vditor, getSelection().getRangeAt(0), true);
-        }
-    }
-
-    /** 在焦点处插入 Markdown */
-    public insertMD(md: string) {
-        insertHTML(this.vditor.lute.Md2VditorIRDOM(md), this.vditor);
-        this.vditor.outline.render(this.vditor);
-        execAfterRender(this.vditor);
     }
 
     /** 设置编辑器内容 */
@@ -312,7 +245,6 @@ class Vditor extends VditorMethod {
         clearTimeout(this.vditor.ir.processTimeoutId);
         clearTimeout(this.vditor.ir.hlToolbarTimeoutId);
         clearTimeout(this.vditor.hint.timeId);
-        this.vditor.preview?.destroy();
         this.vditor.element.innerHTML = this.vditor.originalInnerHTML;
         this.vditor.element.classList.remove("vditor");
         this.vditor.element.removeAttribute("style");
@@ -386,8 +318,6 @@ class Vditor extends VditorMethod {
             sup: this.vditor.options.preview.markdown.sup,
             toc: this.vditor.options.preview.markdown.toc,
         });
-
-        this.vditor.preview = new Preview(this.vditor);
 
         initUI(this.vditor);
 

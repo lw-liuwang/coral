@@ -254,8 +254,6 @@ declare class Lute {
     // 粘贴是 md 转换为 sv
     public Md2VditorSVDOM(text: string): string;
 
-    // 将markdown转化为JSON结构输出 https://github.com/88250/lute/issues/120
-    public RenderJSON(markdown: string): string;
 }
 
 declare const webkitAudioContext: {
@@ -358,10 +356,6 @@ interface II18n {
     vi_VN: ITips;
     zh_CN: ITips;
     zh_TW: ITips;
-}
-
-interface IClasses {
-    preview?: string;
 }
 
 interface IPreviewTheme {
@@ -535,12 +529,8 @@ interface IMarkdownConfig {
 
 /** @link https://ld246.com/article/1549638745630#options-preview */
 interface IPreview {
-    /** 预览 debounce 毫秒间隔。默认值: 1000 */
-    delay?: number;
-    /** 预览区域最大宽度。默认值: 768 */
+    /** 编辑区域最大宽度。默认值: 800 */
     maxWidth?: number;
-    /** md 解析请求 */
-    url?: string;
     /** @link https://ld246.com/article/1549638745630#options-preview-hljs */
     hljs?: IHljs;
     /** @link https://ld246.com/article/1549638745630#options-preview-math */
@@ -549,36 +539,13 @@ interface IPreview {
     markdown?: IMarkdownConfig;
     /** @link https://ld246.com/article/1549638745630#options-preview-theme */
     theme?: IPreviewTheme;
-    /** @link https://ld246.com/article/1549638745630#options-preview-actions  */
-    actions?: Array<IPreviewAction | IPreviewActionCustom>;
     render?: IPreviewRender;
-
-    /** 预览回调 */
-    parse?(element: HTMLElement): void;
-
-    /** 渲染之前回调 */
-    transform?(html: string): string;
 }
 
 interface IPreviewRender {
     media?: {
         enable?: boolean;
     };
-}
-
-type IPreviewAction = "desktop" | "tablet" | "mobile" | "mp-wechat" | "zhihu";
-
-interface IPreviewActionCustom {
-    /** 键名 */
-    key: string;
-    /** 按钮文本 */
-    text: string;
-    /** 按钮 className 值 */
-    className?: string;
-    /** 按钮提示信息 */
-    tooltip?: string;
-    /** 点击回调 */
-    click: (key: string) => void;
 }
 
 interface IPreviewOptions {
@@ -747,8 +714,6 @@ interface IOptions {
     icon?: "ant" | "material" | "";
     /** @link https://ld246.com/article/1549638745630#options-upload */
     upload?: IUpload;
-    /** @link https://ld246.com/article/1549638745630#options-classes */
-    classes?: IClasses;
     /** 配置自建 CDN 地址。默认值: '/static/vditor' */
     cdn?: string;
     /** tab 键操作字符串，支持 \t 及任意字符串 */
@@ -814,13 +779,6 @@ interface IVditor {
     toolbar?: {
         elements?: {[key: string]: HTMLElement},
         element?: HTMLElement,
-        updateConfig(vditor: IVditor, options: IToolbarConfig): void,
-    };
-    preview?: {
-        destroy(): void;
-        element: HTMLElement,
-        previewElement: HTMLElement,
-        render(vditor: IVditor, value?: string): void,
     };
     counter?: {
         element: HTMLElement
@@ -868,17 +826,6 @@ interface IVditor {
         hlToolbarTimeoutId: number,
     };
 
-}
-
-interface VditorEditor {
-    readonly ready: Promise<void>;
-    readonly version: string;
-    vditor: IVditor;
-    getValue(): string;
-    captureIRSnapshot(): IIRSnapshot;
-    restoreIRSnapshot(snapshot: IIRSnapshot, options?: {focus?: boolean}): void;
-    setValue(markdown: string, clearStack?: boolean): string;
-    destroy(): void;
 }
 
 interface IIRSnapshot {

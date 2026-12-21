@@ -2,7 +2,13 @@ use crate::{content::*, vault::Document};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
 use serde::Serialize;
-use std::{cell::Cell, collections::HashMap, ops::Range, sync::LazyLock};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    hash::Hash,
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 pub fn escape(value: &str) -> String {
     value
@@ -74,36 +80,79 @@ pub fn decode_candidates(target: &str) -> Vec<String> {
         vec![target.into(), decoded]
     }
 }
-pub struct Links<'a> {
-    paths: HashMap<&'a str, &'a Document>,
-    names: HashMap<&'a str, Vec<&'a Document>>,
+pub(crate) struct LinkIndex<K> {
+    paths: HashMap<K, usize>,
+    names: HashMap<K, Vec<usize>>,
 }
-impl<'a> Links<'a> {
-    pub fn new(documents: &'a [Document]) -> Self {
-        let mut paths = HashMap::new();
-        let mut names: HashMap<&str, Vec<&Document>> = HashMap::new();
-        for d in documents {
-            let base = strip_extension(&d.relative);
-            paths.entry(base).or_insert(d);
-            let mut add_name = |key: &'a str| {
-                let matches = names.entry(key).or_default();
-                if matches.last().is_none_or(|last| !std::ptr::eq(*last, d)) {
-                    matches.push(d);
-                }
-            };
-            add_name(base);
-            for (index, _) in base.match_indices('/') {
-                add_name(&base[index + 1..]);
+pub(crate) type OwnedLinkIndex = LinkIndex<String>;
+fn index_links<'a, K>(documents: &'a [Document]) -> LinkIndex<K>
+where
+    K: From<&'a str> + Eq + Hash,
+{
+    let mut paths = HashMap::new();
+    let mut names: HashMap<K, Vec<usize>> = HashMap::new();
+    for (document_index, d) in documents.iter().enumerate() {
+        let base = strip_extension(&d.relative);
+        paths.entry(K::from(base)).or_insert(document_index);
+        let mut add_name = |key: &'a str| {
+            let matches = names.entry(K::from(key)).or_default();
+            if matches.last().is_none_or(|last| *last != document_index) {
+                matches.push(document_index);
             }
-            if let Some(aliases) = d.metadata.get("aliases").and_then(|v| v.as_array()) {
-                for alias in aliases {
-                    if let Some(value) = alias.as_str() {
-                        add_name(value);
-                    }
+        };
+        add_name(base);
+        for (index, _) in base.match_indices('/') {
+            add_name(&base[index + 1..]);
+        }
+        if let Some(aliases) = d.metadata.get("aliases").and_then(|v| v.as_array()) {
+            for alias in aliases {
+                if let Some(value) = alias.as_str() {
+                    add_name(value);
                 }
             }
         }
-        Self { paths, names }
+    }
+    LinkIndex { paths, names }
+}
+impl LinkIndex<String> {
+    pub(crate) fn new(documents: &[Document]) -> Self {
+        index_links(documents)
+    }
+}
+enum LinkStorage<'a> {
+    Borrowed(LinkIndex<&'a str>),
+    Cached(Arc<OwnedLinkIndex>),
+}
+pub struct Links<'a> {
+    documents: &'a [Document],
+    storage: LinkStorage<'a>,
+}
+impl<'a> Links<'a> {
+    pub fn new(documents: &'a [Document]) -> Self {
+        Self {
+            documents,
+            storage: LinkStorage::Borrowed(index_links(documents)),
+        }
+    }
+    pub(crate) fn from_cached(documents: &'a [Document], index: Arc<OwnedLinkIndex>) -> Self {
+        Self {
+            documents,
+            storage: LinkStorage::Cached(index),
+        }
+    }
+    fn path(&self, key: &str) -> Option<&Document> {
+        let index = match &self.storage {
+            LinkStorage::Borrowed(index) => index.paths.get(key),
+            LinkStorage::Cached(index) => index.paths.get(key),
+        }?;
+        Some(&self.documents[*index])
+    }
+    fn names(&self, key: &str) -> Option<&[usize]> {
+        match &self.storage {
+            LinkStorage::Borrowed(index) => index.names.get(key),
+            LinkStorage::Cached(index) => index.names.get(key),
+        }
+        .map(Vec::as_slice)
     }
     pub fn resolve<'b>(
         &'b self,
@@ -126,20 +175,20 @@ impl<'a> Links<'a> {
                 .map(|d| clean_path(&join(parent(&d.relative), base)))
                 .unwrap_or_default();
             if relative {
-                if let Some(d) = self.paths.get(strip_extension(&local)) {
+                if let Some(d) = self.path(strip_extension(&local)) {
                     return Some(d);
                 }
                 continue;
             }
-            if let Some(d) = self.paths.get(base) {
+            if let Some(d) = self.path(base) {
                 return Some(d);
             }
-            if let Some(d) = self.paths.get(strip_extension(&local)) {
+            if let Some(d) = self.path(strip_extension(&local)) {
                 return Some(d);
             }
-            if let Some(matches) = self.names.get(base) {
+            if let Some(matches) = self.names(base) {
                 return if matches.len() == 1 {
-                    Some(matches[0])
+                    Some(&self.documents[matches[0]])
                 } else {
                     None
                 };

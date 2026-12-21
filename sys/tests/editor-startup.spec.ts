@@ -6,9 +6,13 @@ import { editorContent } from './editor-content.js';
 
 declare global {
   interface Window {
-    startupEngine: { ready: boolean; imports: string[]; conversions: string[]; returnedHTML: boolean[] };
+    startupEngine: { ready: boolean; imports: string[]; conversions: string[]; exports: string[]; returnedHTML: boolean[]; restores: number };
     startupAfterImport?: () => void;
+    startupPartition?: { unchangedHTML: boolean; sourceParts: string[]; emptyTextRetained: boolean };
     startupCopied?: string[];
+    startupUnfocused?: { pressed: (string | null)[]; focused: boolean; source: string };
+    startupFailure?: { failures: number; destroyCalls: number; lateCallbacks: number;
+      disposed?: { input: boolean; dispatch: boolean; html: string; className: string } };
     startupHandoff?: {
       mode: string | undefined; pressed: (string | null)[]; text: string;
       anchor: number | null; focus: number | null; focused: boolean; source: string;
@@ -61,6 +65,43 @@ async function createNote(page: Page, applicationUrl: string, title: string, con
   return { uri, downloadUrl, original: await downloaded.text() };
 }
 
+async function openVditorInitializationFailure(page: Page, applicationUrl: string, stage: string) {
+  const note = await createNote(page, applicationUrl, 'Startup initialization failure', 'Before 中文😀\n\nTail');
+  await page.route('**/static/vditor/index.js', route => route.fulfill({ contentType: 'text/javascript', body: `
+    import Vditor from '/static/vditor/index.js?startup-initialization-failure';
+    export default class extends Vditor {
+      constructor(...args) {
+        super(...args);
+        const probe = window.startupFailure = { failures: 0, destroyCalls: 0, lateCallbacks: 0 };
+        const destroy = this.destroy;
+        this.destroy = () => {
+          probe.destroyCalls++;
+          destroy.call(this);
+          probe.disposed = { input: typeof this.vditor.options.input === 'function',
+            dispatch: typeof this.vditor.options.dispatchIRTransaction === 'function',
+            html: this.vditor.element.innerHTML, className: this.vditor.element.className };
+        };
+        this.ready = this.ready.then(() => {
+          const fail = () => {
+            probe.failures++;
+            this.vditor.ir.processTimeoutId = setTimeout(() => probe.lateCallbacks++, 60000);
+            throw new Error('synthetic initial ${stage} failure');
+          };
+          if ('${stage}' === 'compatibility') Object.defineProperty(this.vditor.lute, 'Md2VditorIRDOM', { get: fail });
+          else if ('${stage}' === 'import') {
+            const setValue = this.setValue;
+            this.setValue = (...values) => { setValue.call(this, ...values); return fail(); };
+          } else {
+            const getValue = this.getValue;
+            this.getValue = () => { getValue.call(this); return fail(); };
+          }
+        });
+      }
+    }` }));
+  await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri: note.uri }));
+  return note;
+}
+
 async function openVditorPending(page: Page, applicationUrl: string, title: string, content: string,
   resource = '**/static/vditor/index.js') {
   const note = await createNote(page, applicationUrl, title, content);
@@ -69,8 +110,13 @@ async function openVditorPending(page: Page, applicationUrl: string, title: stri
     export default class extends Vditor {
       constructor(...args) {
         super(...args);
-        const probe = window.startupEngine = { ready: false, imports: [], conversions: [], returnedHTML: [] };
+        const probe = window.startupEngine = { ready: false, imports: [], conversions: [], exports: [], returnedHTML: [], restores: 0 };
         this.ready = this.ready.then(() => {
+          const exportMarkdown = this.vditor.lute.VditorIRDOM2Md;
+          this.vditor.lute.VditorIRDOM2Md = html => {
+            probe.exports.push(html);
+            return exportMarkdown.call(this.vditor.lute, html);
+          };
           const convert = this.vditor.lute.Md2VditorIRDOM;
           this.vditor.lute.Md2VditorIRDOM = markdown => {
             probe.conversions.push(markdown);
@@ -85,6 +131,11 @@ async function openVditorPending(page: Page, applicationUrl: string, title: stri
             window.startupAfterImport = undefined;
             afterImport?.();
             return result;
+          };
+          const restoreIRSnapshot = this.restoreIRSnapshot;
+          this.restoreIRSnapshot = (...values) => {
+            probe.restores++;
+            return restoreIRSnapshot.apply(this, values);
           };
           probe.ready = true;
         });
@@ -120,6 +171,10 @@ async function releaseLive(page: Page, release: () => void) {
   await expect(page.locator('.writing-surface')).toHaveAttribute('data-mode', 'live');
   await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
   await expect(page.locator('.cm-editor, button[data-mode], .writing-modes')).toHaveCount(0);
+  expect(await page.locator('.writing-surface button').evaluateAll(buttons => buttons.filter(button => {
+    const labels = [button.textContent?.trim(), button.getAttribute('aria-label'), button.getAttribute('title')];
+    return labels.some(label => ['书写', '源码', '分栏', '预览'].includes(label ?? ''));
+  }))).toEqual([]);
 }
 
 async function activeDraft(page: Page, uri: string) {
@@ -132,6 +187,81 @@ async function activeDraft(page: Page, uri: string) {
       .sort((left, right) => right.updated - left.updated)
       .map(record => ({ content: record.content as string, version: record.version as string }))[0] ?? null;
   }, uri);
+}
+
+test('startup handoff stays idle and first input exports only at the draft boundary', async ({ page, applicationUrl }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  const content = '```js\nconst value = 1;\n```\n\nTail';
+  const pending = await openVditorPending(page, applicationUrl, 'Startup draft boundary', content);
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  try {
+    await save.focus();
+    await releaseLive(page, pending.release);
+    const startupExports = await page.evaluate(() => window.startupEngine.exports.length);
+    expect(await page.evaluate(() => window.startupEngine.restores)).toBe(0);
+    expect(startupExports).toBeGreaterThan(0);
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    expect(await page.evaluate(() => window.startupEngine.exports)).toHaveLength(startupExports);
+    await page.clock.runFor(801);
+    expect(await page.evaluate(() => window.startupEngine.exports)).toHaveLength(startupExports);
+    expect(await activeDraft(page, pending.uri)).toBeNull();
+    await expect(page.locator('#save-status')).toHaveText('未修改');
+    const live = page.locator('#live-markdown-editor [contenteditable="true"]');
+    await live.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' changed');
+    await expect(live.locator(':scope > p').last()).toHaveText('Tail changed');
+    await expect(page.locator('#save-status')).toHaveText('未保存');
+    expect(await page.evaluate(() => window.startupEngine.exports)).toHaveLength(startupExports);
+    expect(await activeDraft(page, pending.uri)).toBeNull();
+    await page.clock.runFor(399);
+    expect(await page.evaluate(() => window.startupEngine.exports)).toHaveLength(startupExports);
+    expect(await activeDraft(page, pending.uri)).toBeNull();
+    await page.clock.runFor(1);
+    expect((await activeDraft(page, pending.uri))?.content).toBe(pending.original + ' changed');
+    expect(await page.evaluate(() => window.startupEngine.exports)).toHaveLength(startupExports + 1);
+    await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+    await save.click();
+    await expect(page.locator('#save-status')).toHaveText('已保存');
+    expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(pending.original + ' changed', 'utf8'));
+  } finally {
+    pending.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+for (const [command, marker] of [['bold', '**'], ['italic', '*']]) {
+  test(`early ${command} stays ordered before later typing and history`, async ({ page, applicationUrl }) => {
+    const pending = await openVditorPending(page, applicationUrl, 'Ordered early ' + command, 'Before\n\nTail');
+    const formatted = pending.original.replace(/Tail$/, marker + 'Tail' + marker);
+    const typed = pending.original.replace(/Tail$/, marker + '中文 X😀' + marker);
+    try {
+      await page.locator('textarea#editor').evaluate(field => {
+        field.focus();
+        field.setSelectionRange(field.value.indexOf('Tail'), field.value.length);
+      });
+      await page.locator(`[data-editor-command="${command}"]`).click();
+      await expect(page.locator('.cm-content')).toBeVisible();
+      await expect.poll(() => editorContent(page)).toBe(formatted);
+      await page.keyboard.insertText('中文 X😀');
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(formatted);
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await page.keyboard.press('ControlOrMeta+Shift+Z');
+      await expect.poll(() => editorContent(page)).toBe(formatted);
+      await page.keyboard.press('ControlOrMeta+Shift+Z');
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await releaseLive(page, pending.release);
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(typed, 'utf8'));
+    } finally {
+      pending.release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
 }
 
 for (const [command, content, selector] of [
@@ -160,6 +290,25 @@ for (const [command, content, selector] of [
       }))).toEqual({ anchor: pending.original.indexOf(payload) + anchor, focus: pending.original.indexOf(payload) + focus });
       await page.evaluate(({ payload, selector }) => {
         const surface = document.querySelector<HTMLElement>('.writing-surface')!;
+        window.startupAfterImport = () => {
+          const live = surface.querySelector<HTMLElement>('#live-markdown-editor [contenteditable="true"]')!;
+          const beforeHTML = live.innerHTML;
+          const walker = document.createTreeWalker(live.querySelector(selector)!, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (node.parentElement?.closest('.vditor-ir__preview')) continue;
+            const text = node as Text;
+            const start = text.data.indexOf(payload);
+            if (start < 0) continue;
+            const second = text.splitText(start + 2);
+            const third = second.splitText(3);
+            const empty = document.createTextNode('');
+            text.before(empty);
+            window.startupPartition = { unchangedHTML: live.innerHTML === beforeHTML,
+              sourceParts: [text.data, second.data, third.data], emptyTextRetained: empty.parentNode === text.parentNode };
+            return;
+          }
+          throw new Error('Missing startup partition payload');
+        };
         const observer = new MutationObserver(() => {
           if (surface.dataset.editorReady !== 'true') return;
           observer.disconnect();
@@ -184,10 +333,22 @@ for (const [command, content, selector] of [
         observer.observe(surface, { attributes: true, attributeFilter: ['data-editor-ready'] });
       }, { payload, selector });
       await releaseLive(page, pending.release);
+      const partition = await page.evaluate(() => window.startupPartition);
+      expect(partition).toMatchObject({ unchangedHTML: true, emptyTextRetained: true });
+      expect(partition!.sourceParts).toHaveLength(3);
+      expect(partition!.sourceParts.join('')).toContain(payload);
       expect(await page.evaluate(() => window.startupHandoff)).toEqual({
         mode: 'live', pressed: ['bold', 'italic', 'link', 'code'].map(value => String(value === command)),
         text: direction === 'caret' ? '' : '中文😀', anchor, focus, focused: true, source: pending.original,
       });
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await expect(page.locator('#save-status')).toHaveText('未修改');
+      await page.keyboard.insertText('Changed 中');
+      const start = pending.original.indexOf(payload);
+      const typed = pending.original.slice(0, start + (direction === 'caret' ? to : from)) + 'Changed 中'
+        + pending.original.slice(start + to);
+      await expect.poll(() => editorContent(page)).toBe(typed);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
       await expect.poll(() => editorContent(page)).toBe(pending.original);
       await expect(page.locator('#save-status')).toHaveText('未修改');
     } finally {
@@ -196,6 +357,61 @@ for (const [command, content, selector] of [
     }
   });
 }
+
+test('first ready clears early formats after focus leaves source and later retains an unfocused live selection', async ({ page, applicationUrl }) => {
+  const payload = 'Alpha 中文😀 Omega';
+  const pending = await openVditorPending(page, applicationUrl, 'Unfocused formats', 'Before **' + payload + '** after\n\nTail');
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  try {
+    await page.locator('textarea#editor').evaluate((field, payload) => {
+      const from = field.value.indexOf(payload);
+      field.focus();
+      field.setSelectionRange(from, from + payload.length);
+    }, payload);
+    await save.focus();
+    await page.evaluate(() => {
+      const surface = document.querySelector<HTMLElement>('.writing-surface')!;
+      const savedFocus = document.activeElement;
+      const observer = new MutationObserver(() => {
+        if (surface.dataset.editorReady !== 'true') return;
+        observer.disconnect();
+        window.startupUnfocused = {
+          pressed: ['bold', 'italic', 'link', 'code'].map(command => surface.querySelector(`[data-editor-command="${command}"]`)!.getAttribute('aria-pressed')),
+          focused: document.activeElement === savedFocus,
+          source: new FormData(surface.closest('form')!).get('content') as string,
+        };
+      });
+      observer.observe(surface, { attributes: true, attributeFilter: ['data-editor-ready'] });
+    });
+    await releaseLive(page, pending.release);
+    expect(await page.evaluate(() => window.startupUnfocused)).toEqual({
+      pressed: ['false', 'false', 'false', 'false'], focused: true, source: pending.original,
+    });
+    await expect(save).toBeFocused();
+    const live = page.locator('#live-markdown-editor [contenteditable="true"]');
+    await live.evaluate((element, payload) => {
+      const walker = document.createTreeWalker(element.querySelector('[data-type="strong"]')!, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const offset = node.textContent!.indexOf(payload);
+        if (offset < 0) continue;
+        (element as HTMLElement).focus();
+        getSelection()!.setBaseAndExtent(node, offset, node, offset + payload.length);
+        return;
+      }
+      throw new Error('Missing bold payload');
+    }, payload);
+    const bold = page.locator('[data-editor-command="bold"]');
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await save.focus();
+    expect(await live.evaluate(element => element.contains(getSelection()?.anchorNode ?? null))).toBe(true);
+    await expect(save).toBeFocused();
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => editorContent(page)).toBe(pending.original);
+  } finally {
+    pending.release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
 
 for (const [kind, content] of Object.entries({
   plain: 'Plain 中文😀\n\nTail',
@@ -214,6 +430,9 @@ for (const [kind, content] of Object.entries({
       await save.focus();
       await releaseLive(page, pending.release);
       await expect(save).toBeFocused();
+      expect(await page.locator('[data-editor-command]').evaluateAll(buttons => buttons
+        .filter(button => ['bold', 'italic', 'link', 'code'].includes((button as HTMLElement).dataset.editorCommand ?? ''))
+        .map(button => button.getAttribute('aria-pressed')))).toEqual(['false', 'false', 'false', 'false']);
       await expect(page.locator('#save-status')).toHaveText('未修改');
       await expect.poll(() => editorContent(page)).toBe(pending.original);
       await expect(page.locator('#save-status')).toHaveText('未修改');
@@ -542,3 +761,31 @@ test('editor module failure leaves native textarea submit path usable', async ({
   expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(pending.original + 'A', 'utf8'));
   await page.unrouteAll({ behavior: 'wait' });
 });
+
+for (const stage of ['compatibility', 'import', 'export']) {
+  test(`initial live setup destroys the engine when ${stage} fails after readiness`, async ({ page, applicationUrl }) => {
+    await page.clock.install();
+    const pending = await openVditorInitializationFailure(page, applicationUrl, stage);
+    try {
+      const editor = page.locator('.cm-content');
+      await expect(editor).toBeVisible();
+      await expect(page.locator('#save-status')).toHaveText('实时编辑暂不可用，仍可书写和保存');
+      expect(await page.evaluate(() => window.startupFailure)).toEqual({ failures: 1, destroyCalls: 1, lateCallbacks: 0,
+        disposed: { input: false, dispatch: false, html: '', className: '' } });
+      await page.clock.runFor(60001);
+      expect(await page.evaluate(() => window.startupFailure?.lateCallbacks)).toBe(0);
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await editor.press('ControlOrMeta+End');
+      await page.keyboard.insertText(' changed 中😀');
+      const changed = pending.original + ' changed 中😀';
+      await expect.poll(() => editorContent(page)).toBe(changed);
+      await editor.press('ControlOrMeta+z');
+      await expect.poll(() => editorContent(page)).toBe(pending.original);
+      await editor.press('ControlOrMeta+Shift+Z');
+      await expect.poll(() => editorContent(page)).toBe(changed);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(page.locator('#save-status')).toHaveText('已保存');
+      expect(await (await page.request.get(pending.downloadUrl)).body()).toEqual(Buffer.from(changed, 'utf8'));
+    } finally { await page.unrouteAll({ behavior: 'wait' }); }
+  });
+}

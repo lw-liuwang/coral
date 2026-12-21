@@ -89,9 +89,10 @@ impl TodoFile {
         }
         for item in &self.items {
             if let Some(date) = &item.due_date {
-                let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                    .map_err(|_| Error::new(400, "截止日期须为有效的 YYYY-MM-DD 日期"))?;
-                if parsed.format("%Y-%m-%d").to_string() != *date {
+                let valid = date.len() == 10
+                    && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                        .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == *date);
+                if !valid {
                     return Err(Error::new(400, "截止日期须为有效的 YYYY-MM-DD 日期"));
                 }
             }

@@ -7,9 +7,8 @@ import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { createConfig } from './reference/src/config.js';
 import { reviewedWrite } from './mcp-ci.js';
-import { startNativeHttp } from './native-http.js';
+import { fixtureConfig, startNativeHttp } from './native-http.js';
 
 test('native Rust preserves MCP schemas, resource bytes, search entries and versioned Web edits', async () => {
   const oracle = JSON.parse(readFileSync(new URL('./oracles/native-parity.json', import.meta.url), 'utf8'));
@@ -27,7 +26,7 @@ test('native Rust preserves MCP schemas, resource bytes, search entries and vers
     for (const [name, content] of Object.entries({ 'index.md': '# Start\n\n[[docs/note]]', 'docs/note.md': '\uFEFF---\r\ntitle: KV Cache 容量与带宽\r\n---\r\n# Note\r\n\r\nKV 带宽\r\n![pixel](assets/pixel.png)\r\n', 'docs/11.md': '# Eleven', 'docs/100.md': '# Hundred' })) writeFileSync(join(root, 'obsdian/default', name), content);
     writeFileSync(join(root, 'obsdian/default/docs/assets/pixel.png'), Buffer.from([1, 2, 3]));
     for (const [name, expected] of Object.entries(oracle.fixture_sha256)) assert.equal(digest(readFileSync(join(root, 'obsdian/default', name))), expected, name);
-    rust = await startNativeHttp(createConfig({ data_dir: root }));
+    rust = await startNativeHttp(fixtureConfig({ data_dir: root }));
     await client.connect(new StreamableHTTPClientTransport(new URL(rust.base + '/mcp')));
     const tools = await client.listTools();
     const refreshVaults = tools.tools.find(tool => tool.name === 'refresh_vaults');
@@ -95,7 +94,7 @@ test('native Rust preserves MCP schemas, resource bytes, search entries and vers
 
 test('native HTTP rejects duplicate and overflowing pagination parameters', async () => {
   const root = mkdtempSync(join(tmpdir(), 'coral-numeric-query-'));
-  const server = await startNativeHttp(createConfig({ data_dir: root }));
+  const server = await startNativeHttp(fixtureConfig({ data_dir: root }));
   try {
     for (const path of [
       '/api/documents?cursor=0&cursor=1',

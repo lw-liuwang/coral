@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Config } from './reference/src/config.js';
-import { startNativeHttp } from './native-http.js';
+import { startNativeHttp, type Config } from './native-http.js';
 import { reviewedWrite } from './mcp-ci.js';
 
 export interface NativeRelocation {

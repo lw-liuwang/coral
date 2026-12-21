@@ -209,3 +209,70 @@ test('maps source payload and direction without changing the engine and marks sy
   }
   expect(errors).toEqual([]);
 });
+
+test('generated Unicode endpoints preserve payload, reversal and imported-IR equivalence', async ({ page }) => {
+  await page.goto(origin);
+  await page.evaluate(() => window.sourceSelectionReady);
+  const failures = await page.evaluate(() => {
+    const failures: string[] = [];
+    const engine = window.sourceSelectionEngine;
+    const lute = engine.vditor.lute;
+    const engineHTML = engine.vditor.ir.element.innerHTML;
+    const engineValue = engine.getValue();
+    const chunks = ['Latin', '中文', '😀', 'e\u0301', '‸', '\ue000'];
+    for (let seed = 0; seed < chunks.length; seed++) {
+      const body = 'Before ' + Array.from({ length: 4 }, (_, index) => chunks[(seed + index) % chunks.length]).join(' ') + ' after';
+      const root = document.createElement('div');
+      const html = lute.Md2VditorIRDOM(body);
+      root.innerHTML = html;
+      root.normalize();
+      document.body.append(root);
+      const baselineHTML = root.innerHTML;
+      const baselineExport = lute.VditorIRDOM2Md(baselineHTML);
+      const atPoint = (point: { path: number[]; offset: number }) => {
+        const node = point.path.reduce<Node | undefined>((current, index) => current?.childNodes[index], root);
+        const length = node?.nodeType === Node.TEXT_NODE ? node.textContent?.length ?? 0 : node?.childNodes.length ?? -1;
+        if (!node || !Number.isInteger(point.offset) || point.offset < 0 || point.offset > length) return;
+        if (node.nodeType === Node.TEXT_NODE && point.offset > 0 && point.offset < length) {
+          const text = node.textContent!;
+          const before = text.charCodeAt(point.offset - 1), after = text.charCodeAt(point.offset);
+          if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) return;
+        }
+        const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+        if (element?.closest('.vditor-ir__preview')) return;
+        return node;
+      };
+      for (let offset = 0; offset <= body.length; offset++) {
+        const selection = { anchor: offset, head: body.length - offset };
+        const forward = window.mapFixtureSourceSelection(body, selection);
+        const backward = window.mapFixtureSourceSelection(body, { anchor: selection.head, head: selection.anchor });
+        const cached = window.mapFixtureSourceSelection(body, selection, { markdown: body, html });
+        const context = `seed=${seed}, offset=${offset}`;
+        if (JSON.stringify(cached) !== JSON.stringify(forward)) failures.push(context + ': imported IR');
+        if (backward.exact !== forward.exact || JSON.stringify(backward.selection) !== JSON.stringify({
+          anchor: forward.selection.focus, focus: forward.selection.anchor,
+        })) failures.push(context + ': reversed endpoints');
+        const anchor = atPoint(forward.selection.anchor), focus = atPoint(forward.selection.focus);
+        if (!anchor || !focus) { failures.push(context + ': invalid Unicode endpoint'); continue; }
+        const splitsEmoji = [selection.anchor, selection.head].some(position => position > 0 && position < body.length
+          && body.charCodeAt(position - 1) >= 0xd800 && body.charCodeAt(position - 1) <= 0xdbff
+          && body.charCodeAt(position) >= 0xdc00 && body.charCodeAt(position) <= 0xdfff);
+        if (forward.exact !== !splitsEmoji) failures.push(context + ': exact boundary');
+        if (forward.exact) {
+          const range = document.createRange();
+          const ordered = selection.anchor <= selection.head;
+          range.setStart(ordered ? anchor : focus, ordered ? forward.selection.anchor.offset : forward.selection.focus.offset);
+          range.setEnd(ordered ? focus : anchor, ordered ? forward.selection.focus.offset : forward.selection.anchor.offset);
+          if (range.toString() !== body.slice(Math.min(selection.anchor, selection.head), Math.max(selection.anchor, selection.head))) {
+            failures.push(context + ': selected payload');
+          }
+        }
+        if (root.innerHTML !== baselineHTML || lute.VditorIRDOM2Md(root.innerHTML) !== baselineExport) failures.push(context + ': source mutation');
+      }
+      root.remove();
+    }
+    if (engine.vditor.ir.element.innerHTML !== engineHTML || engine.getValue() !== engineValue) failures.push('engine mutation');
+    return failures;
+  });
+  expect(failures).toEqual([]);
+});

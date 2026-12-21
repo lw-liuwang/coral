@@ -75,6 +75,18 @@ export const processKeydown = (vditor: IVditor, event: KeyboardEvent) => {
     if (fixMarkdown(event, vditor, pElement, range)) {
         return true;
     }
+
+    if (matchHotKey("⌘A", event)) {
+        const codePreview = hasClosestByClassName(startContainer, "vditor-ir__marker--pre");
+        const codeSource = codePreview && codePreview.tagName === "PRE" ? codePreview.firstElementChild : undefined;
+        if (!codeSource || !codeSource.contains(range.startContainer) || !codeSource.contains(range.endContainer)) {
+            range.selectNodeContents(vditor.ir.element);
+            setSelectionFocus(range);
+            event.preventDefault();
+            return true;
+        }
+    }
+
     // li
     if (fixList(range, vditor, pElement, event)) {
         return true;

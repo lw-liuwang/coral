@@ -251,11 +251,19 @@ struct CachedDigest {
 #[derive(Default)]
 struct ReadCache {
     vaults: Option<Vec<Vault>>,
-    scans: HashMap<(String, PathBuf), Arc<Scan>>,
+    scans: HashMap<(String, PathBuf), Arc<CachedScan>>,
     browses: HashMap<(String, PathBuf, String), Browse>,
     documents: HashMap<(String, PathBuf), Document>,
     renderings: HashMap<String, CachedRendering>,
     link_indexes: HashMap<String, CachedLinks>,
+}
+#[derive(Default)]
+struct CachedScan {
+    scan: Mutex<Option<Arc<Scan>>>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    entered: std::sync::atomic::AtomicBool,
 }
 struct CachedLinks {
     scan: Arc<Scan>,
@@ -581,40 +589,53 @@ impl Registry {
     pub fn scan(&self, id: &str) -> Result<Arc<Scan>> {
         let vault = self.vault(id)?;
         let key = (id.to_string(), secure_path(&vault.root, "", true)?);
-        if let Some(reads) = &self.reads
-            && let Some(scan) = reads.lock().unwrap().scans.get(&key)
-        {
-            return Ok(scan.clone());
+        if let Some(reads) = &self.reads {
+            let cached = reads
+                .lock()
+                .unwrap()
+                .scans
+                .entry(key)
+                .or_insert_with(|| Arc::new(CachedScan::default()))
+                .clone();
+            #[cfg(test)]
+            cached
+                .entered
+                .store(true, std::sync::atomic::Ordering::Release);
+            let mut scan = cached.scan.lock().unwrap();
+            if let Some(scan) = &*scan {
+                return Ok(scan.clone());
+            }
+            #[cfg(test)]
+            cached
+                .builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let loaded = self.scan_vault(&vault)?;
+            *scan = Some(loaded.clone());
+            return Ok(loaded);
         }
         if let Some(scans) = &self.scans
             && let Some(scan) = scans.lock().unwrap().get(id)
         {
             return Ok(scan.clone());
         }
+        let scan = self.scan_vault(&vault)?;
+        if let Some(scans) = &self.scans {
+            scans.lock().unwrap().insert(id.into(), scan.clone());
+        }
+        Ok(scan)
+    }
+    fn scan_vault(&self, vault: &Vault) -> Result<Arc<Scan>> {
         let mut scan = Scan {
             documents: vec![],
             directories: vec![String::new()],
             skipped: 0,
             groups: HashMap::new(),
         };
-        self.scan_dir(&vault, "", &mut scan)?;
+        self.scan_dir(vault, "", &mut scan)?;
         scan.documents
             .sort_by(|a, b| document_cmp(&a.relative, &b.relative));
         scan.groups = group_notes(&scan.documents);
-        let scan = Arc::new(scan);
-        if let Some(reads) = &self.reads {
-            return Ok(reads
-                .lock()
-                .unwrap()
-                .scans
-                .entry(key)
-                .or_insert(scan)
-                .clone());
-        }
-        if let Some(scans) = &self.scans {
-            scans.lock().unwrap().insert(id.into(), scan.clone());
-        }
-        Ok(scan)
+        Ok(Arc::new(scan))
     }
     fn scan_dir(&self, vault: &Vault, relative: &str, scan: &mut Scan) -> Result<()> {
         let base = secure_path(&vault.root, relative, true)?;

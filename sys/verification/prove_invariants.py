@@ -81,11 +81,19 @@ READ_EPOCH_FORMULAS = {
     "rust/vault.rs::ReadCache": """#[derive(Default)]
 struct ReadCache {
     vaults: Option<Vec<Vault>>,
-    scans: HashMap<(String, PathBuf), Arc<Scan>>,
+    scans: HashMap<(String, PathBuf), Arc<CachedScan>>,
     browses: HashMap<(String, PathBuf, String), Browse>,
     documents: HashMap<(String, PathBuf), Document>,
     renderings: HashMap<String, CachedRendering>,
     link_indexes: HashMap<String, CachedLinks>,
+}
+#[derive(Default)]
+struct CachedScan {
+    scan: Mutex<Option<Arc<Scan>>>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    entered: std::sync::atomic::AtomicBool,
 }""",
     "rust/vault.rs::Registry::scoped": """    pub fn scoped(&self, read_only: bool) -> Self {
         Self {

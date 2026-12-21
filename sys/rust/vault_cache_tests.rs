@@ -423,3 +423,162 @@ fn generated_root_round_trips_do_not_cache_other_roots_document_text() {
         }
     }
 }
+
+#[test]
+fn generated_concurrent_first_scans_share_one_cached_build() {
+    for workers in [2, 8, 24] {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::new(Config {
+            data_dir: directory.path().join("data"),
+            ..Config::default()
+        })
+        .unwrap()
+        .cached_reads();
+        let vault = registry.vault("default").unwrap();
+        for i in 0..96 {
+            fs::write(
+                vault.root.join(format!("note-{i}.md")),
+                format!("Body {i}.\n"),
+            )
+            .unwrap();
+        }
+        let concurrent_scan = |registry: &Registry| {
+            let barrier = std::sync::Barrier::new(workers);
+            let scans = std::thread::scope(|scope| {
+                (0..workers)
+                    .map(|_| {
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            registry.scoped(true).scan("default").unwrap()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert!(scans.iter().all(|scan| Arc::ptr_eq(&scans[0], scan)));
+            let reads = registry.reads.as_ref().unwrap().lock().unwrap();
+            assert_eq!(reads.scans.len(), 1);
+            let cached = reads.scans.values().next().unwrap();
+            assert_eq!(cached.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+            scans[0].clone()
+        };
+        let first = concurrent_scan(&registry);
+        assert_eq!(first.documents.len(), 96);
+        for document in &first.documents {
+            assert_eq!(
+                document.raw.as_bytes(),
+                fs::read(vault.root.join(&document.relative)).unwrap()
+            );
+        }
+        fs::write(vault.root.join("added 中文😀.md"), "After refresh.\n").unwrap();
+        assert!(Arc::ptr_eq(&concurrent_scan(&registry), &first));
+        let refreshed = registry.cached_reads();
+        let next = concurrent_scan(&refreshed);
+        assert_eq!(next.documents.len(), 97);
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(Arc::ptr_eq(&concurrent_scan(&registry), &first));
+    }
+}
+
+#[test]
+fn a_waiting_scan_does_not_lock_other_vaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let other = directory.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("other.md"), "Other vault.\n").unwrap();
+    let registry = Registry::new(Config {
+        data_dir: data,
+        vaults: BTreeMap::from([(
+            "other".into(),
+            crate::config::VaultConfig {
+                path: other,
+                ..Default::default()
+            },
+        )]),
+        ..Config::default()
+    })
+    .unwrap()
+    .cached_reads();
+    let vault = registry.vault("default").unwrap();
+    let key = (vault.id, secure_path(&vault.root, "", true).unwrap());
+    let cached = Arc::new(CachedScan::default());
+    registry
+        .reads
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .scans
+        .insert(key, cached.clone());
+    let guard = cached.scan.lock().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let result = std::thread::scope(|scope| {
+        let default = scope.spawn(|| registry.scoped(true).scan("default"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !cached.entered.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        if !cached.entered.load(std::sync::atomic::Ordering::Acquire) {
+            drop(guard);
+            let _ = default.join();
+            panic!("default scan did not reach its cached slot");
+        }
+        let other = scope.spawn(|| {
+            sender.send(registry.scoped(true).scan("other")).unwrap();
+        });
+        let result = receiver.recv_timeout(std::time::Duration::from_secs(10));
+        let other_completed = result.is_ok();
+        drop(guard);
+        default.join().unwrap().unwrap();
+        let other_result = match result {
+            Ok(result) => result,
+            Err(_) => {
+                other.join().unwrap();
+                receiver.recv().unwrap()
+            }
+        };
+        assert!(
+            other_completed,
+            "other vault scan waited for the default slot"
+        );
+        other_result
+    })
+    .unwrap();
+    assert_eq!(result.documents.len(), 1);
+    assert_eq!(result.documents[0].raw.as_ref(), "Other vault.\n");
+    assert_eq!(result.documents[0].vault_id, "other");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_scans_can_retry_in_the_same_read_epoch() {
+    for name in ["bad:path", "bad\\path", "bad\u{7f}path"] {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::new(Config {
+            data_dir: directory.path().join("data"),
+            ..Config::default()
+        })
+        .unwrap()
+        .cached_reads();
+        let vault = registry.vault("default").unwrap();
+        fs::create_dir(vault.root.join(name)).unwrap();
+        fs::write(vault.root.join("note.md"), "Retried scan.\n").unwrap();
+        for _ in 0..2 {
+            assert_eq!(registry.scan("default").err().unwrap().status, 400);
+        }
+        fs::remove_dir(vault.root.join(name)).unwrap();
+        let scan = registry.scan("default").unwrap();
+        assert_eq!(scan.documents.len(), 1);
+        assert_eq!(scan.documents[0].raw.as_ref(), "Retried scan.\n");
+        assert!(Arc::ptr_eq(&scan, &registry.scan("default").unwrap()));
+        let reads = registry.reads.as_ref().unwrap().lock().unwrap();
+        let cached = reads.scans.values().next().unwrap();
+        assert_eq!(cached.builds.load(std::sync::atomic::Ordering::Relaxed), 3);
+    }
+}

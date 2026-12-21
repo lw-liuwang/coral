@@ -4,7 +4,7 @@ Coral is a self-hosted knowledge base that reads and writes Markdown files direc
 
 The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Click formatted content to edit it. Undo/redo and local browser drafts use the same document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
-The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.1 release notes](sys/docs/releases/3.4.1.md) for writing changes, package names, and verification limits.
+The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.2 release notes](sys/docs/releases/3.4.2.md) for writing changes, package names, and verification limits.
 
 ## Install and start
 
@@ -12,18 +12,18 @@ Coral has a native Rust backend. The executable includes the editor, formula and
 
 ### Downloads
 
-Download 3.4.1 packages from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.4.1). You can download on a connected computer and copy the files to an offline computer. Source and tags are also mirrored on [Gitee](https://gitee.com/lw-liuwang/coral).
+Download 3.4.2 packages from [GitHub Releases](https://github.com/lw-liuwang/coral/releases/tag/coral-v3.4.2). You can download on a connected computer and copy the files to an offline computer. Source and tags are also mirrored on [Gitee](https://gitee.com/lw-liuwang/coral).
 
 | Deployment | Package |
 | --- | --- |
-| Windows x64 desktop | `coral-3.4.1-windows-amd64-setup.exe` |
-| Ubuntu / Debian x86_64 server | `coral_3.4.1_amd64.deb` |
-| Linux x86_64 portable program | `coral-3.4.1-linux-amd64.tar.gz` |
+| Windows x64 desktop | `coral-3.4.2-windows-amd64-setup.exe` |
+| Ubuntu / Debian x86_64 server | `coral_3.4.2_amd64.deb` |
+| Linux x86_64 portable program | `coral-3.4.2-linux-amd64.tar.gz` |
 
 The DEB targets systemd-based Ubuntu 22.04 / 24.04 / 26.04 LTS and Debian 12 / 13 on amd64. On the server, run:
 
 ```bash
-sudo dpkg -i coral_3.4.1_amd64.deb
+sudo dpkg -i coral_3.4.2_amd64.deb
 systemctl status coral
 sudo coral --print-urls
 ```
@@ -419,9 +419,9 @@ npm run release:build -- --dry-run
 npm run release:build -- --commit HEAD
 ```
 
-The script checks versions and types, rebuilds web assets, and compiles for `x86_64-unknown-linux-musl`. The build machine needs Rust, that Rust target, Node.js, npm, and prepared dependencies. The release workflow uses Rust 1.100.1. The script creates archives and DEBs without system packaging tools. Outputs go to `output/coral-3.4.1/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
+The script checks versions and types, rebuilds web assets, and compiles for `x86_64-unknown-linux-musl`. The build machine needs Rust, that Rust target, Node.js, npm, and prepared dependencies. The release workflow uses Rust 1.100.1. The script creates archives and DEBs without system packaging tools. Outputs go to `output/coral-3.4.2/release/`: the Linux x86_64 portable archive, DEB, `manifest.json`, and `SHA256SUMS`.
 
-`--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.4.1 release notes](sys/docs/releases/3.4.1.md) for changes and upgrade details.
+`--commit` must resolve to the current `HEAD`. Archive timestamps use that commit's timestamp; identical source, toolchain, dependencies, and build environment can reproduce the portable archive. A preview build from uncommitted changes is marked `dirty`. Build official packages again from the final clean commit. The script builds local artifacts; it does not create tags or upload files. See the [3.4.2 release notes](sys/docs/releases/3.4.2.md) for changes and upgrade details.
 
 The [installation verification guide](sys/docs/design/installation.md#installation-verification) provides reproducible installation, upgrade, removal, and retention checks. Images fetch dependencies during preparation; installation checks run in systemd containers with networking disabled. A container restart does not exercise a physical or virtual machine's kernel reboot.
 

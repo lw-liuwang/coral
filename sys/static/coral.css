@@ -150,6 +150,7 @@ a:hover { text-decoration: underline; }
 .app-shell { --folder-width: 208px; --note-width: clamp(176px, 16vw, 256px); --chapter-width: 224px; display: grid; grid-template-columns: var(--folder-width) minmax(0, 1fr); }
 .app-shell.has-article-outline { grid-template-columns: var(--folder-width) var(--chapter-width) minmax(0, 1fr); }
 .app-shell.has-note-list { --folder-width: clamp(144px, 12vw, 192px); --chapter-width: clamp(144px, 12vw, 208px); grid-template-columns: var(--folder-width) var(--note-width) var(--chapter-width) minmax(0, 1fr); }
+.inline-writing.has-note-list { grid-template-columns: var(--folder-width) var(--note-width) minmax(0, 1fr); }
 .workspace-header { display: flex; align-items: flex-start; gap: 0.65rem; }
 .header-content { flex: 1; min-width: 0; }
 .drawer-controls { display: inline-flex; flex-shrink: 0; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
@@ -267,6 +268,17 @@ form.inline { display: inline; }
   font-size: 20px; line-height: 1.9; letter-spacing: 0;
 }
 .page-content > article.md-body { margin: 0 auto; }
+.page-content > article[data-inline-edit-trigger] { min-height: 5rem; }
+html:not([data-coral-client]) .inline-writing-form[hidden],
+html[data-coral-client="failed"] .inline-writing-form[hidden] { display: block !important; }
+html:not([data-coral-client]) .page-content > article[data-inline-edit-trigger],
+html[data-coral-client="failed"] .page-content > article[data-inline-edit-trigger] { display: none !important; }
+html:not([data-coral-client]) [data-inline-edit-toggle],
+html[data-coral-client="failed"] [data-inline-edit-toggle] { display: none !important; }
+html:not([data-coral-client]) [data-inline-save][hidden],
+html:not([data-coral-client]) [data-inline-return][hidden],
+html[data-coral-client="failed"] [data-inline-save][hidden],
+html[data-coral-client="failed"] [data-inline-return][hidden] { display: inline-flex !important; }
 .page-head h1 { scroll-margin-top: 7rem; }
 .md-body > :first-child { margin-top: 0; }
 .md-body > :last-child { margin-bottom: 0; }
@@ -607,7 +619,7 @@ button[aria-busy="true"]::before { content: ''; position: absolute; inset-block-
 /* Authored diagrams retain their own palette on a deliberate light canvas. */
 .html-frame, .mermaid-frame { color-scheme: light; background: #ffffff; }
 .btn:disabled { opacity: 0.6; cursor: wait; }
-.editor-focused .sidebar, .editor-focused .breadcrumbs { display: none; }
+.editor-focused :is(.sidebar, .reading-notes, .reading-outline, .breadcrumbs, .drawer-controls) { display: none; }
 .editor-focused.app-shell { grid-template-columns: minmax(0, 1fr); }
 .editor-focused .page-content { padding: 1rem 1.6rem; }
 .editor-focused .writing-surface .editor-grid { height: calc(100dvh - 190px); }

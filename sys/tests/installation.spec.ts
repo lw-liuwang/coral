@@ -39,6 +39,12 @@ const test = base.extend<{ intranetServer: Server }>({
 
 const documentPath = '/document?' + new URLSearchParams({ uri: 'coral://vault/default/offline.md' });
 
+async function openInlineEditor(page: import('@playwright/test').Page) {
+  const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+  if (!(await editor.isVisible().catch(() => false))) await page.locator('[data-inline-edit-toggle]').click();
+  await expect(editor).toBeVisible({ timeout: 15000 });
+}
+
 test('plain intranet HTTP copies synchronously and preserves selection and focus', async ({ page, intranetServer }) => {
   await page.goto(intranetServer.url + documentPath);
   expect(await page.evaluate(() => isSecureContext)).toBe(false);
@@ -269,7 +275,7 @@ test('cold browser loads editor, formulas, diagrams, attachments and HTML with o
   await example.getByRole('slider').press('ArrowRight'); await expect(example.locator('output')).toHaveText('4');
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.fonts.check('16px KaTeX_Main'))).toBe(true);
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
   await expect(editor).toBeVisible();
   await editor.fill('# 离线编辑成功\n\n无需公网依赖。');

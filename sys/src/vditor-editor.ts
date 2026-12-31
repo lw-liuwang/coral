@@ -3,7 +3,7 @@ import { createVditorRenderer } from './vditor-render.js';
 import { IRStructureCapture } from './vditor-capture.js';
 import { isIRTrailingFiller, trailingFillerAttribute } from './vditor-filler.js';
 import { mapSourceSelection } from './editor-source-selection.js';
-import type { SourceSelection, ImportContext, LiveSnapshot } from './editor-session.js';
+import { splitEditorMarkdown, type SourceSelection, type ImportContext, type LiveSnapshot } from './editor-session.js';
 
 interface VditorState {
   lute: Parameters<typeof installVditorCompatibility>[0];
@@ -23,13 +23,6 @@ interface VditorInstance {
 
 interface VditorModule {
   default: new (host: HTMLElement, options: Record<string, unknown>) => VditorInstance;
-}
-
-export function splitEditorMarkdown(markdown: string) {
-  const frontmatter = markdown.match(/^\uFEFF?---[\t ]*(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)---[\t ]*(?:(?:\r\n|\n|\r)|$)/);
-  let prefix = frontmatter?.[0] ?? (markdown.startsWith('\uFEFF') ? '\uFEFF' : '');
-  if (frontmatter) prefix += markdown.slice(prefix.length).match(/^(?:[\t ]*(?:\r\n|\n|\r))*/)?.[0] ?? '';
-  return { prefix, body: markdown.slice(prefix.length) };
 }
 
 function importEditorMarkdown(value: string, original: string, source: ReturnType<typeof splitEditorMarkdown>, baseline: string) {

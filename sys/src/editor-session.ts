@@ -1,5 +1,12 @@
 import type { Text } from '@codemirror/state';
 
+export function splitEditorMarkdown(markdown: string) {
+  const frontmatter = markdown.match(/^\uFEFF?---[\t ]*(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)---[\t ]*(?:(?:\r\n|\n|\r)|$)/);
+  let prefix = frontmatter?.[0] ?? (markdown.startsWith('\uFEFF') ? '\uFEFF' : '');
+  if (frontmatter) prefix += markdown.slice(prefix.length).match(/^(?:[\t ]*(?:\r\n|\n|\r))*/)?.[0] ?? '';
+  return { prefix, body: markdown.slice(prefix.length) };
+}
+
 export interface ImportContext {
   readonly original: string;
   readonly baseline: string;

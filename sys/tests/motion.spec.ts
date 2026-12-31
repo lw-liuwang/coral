@@ -55,6 +55,12 @@ async function expectCompositedMotion(page: Page, reduced: boolean) {
   }
 }
 
+async function openInlineEditor(page: Page) {
+  const editor = page.locator('#live-markdown-editor [contenteditable="true"]');
+  if (!(await editor.isVisible().catch(() => false))) await page.locator('[data-inline-edit-toggle]').click();
+  await expect(editor).toBeVisible({ timeout: 15000 });
+}
+
 for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as const) for (const reducedMotion of ['no-preference', 'reduce'] as const) {
   test(`motion remains reversible at ${width}px in ${colorScheme} with ${reducedMotion}`, async ({ page, motionApplication }, testInfo) => {
     test.setTimeout(45000);
@@ -112,7 +118,7 @@ for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark'] as 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath('reading-motion.png') });
 
-    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await openInlineEditor(page);
     await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true', { timeout: 15000 });
     await expect(page.locator('#live-markdown-editor [contenteditable="true"]')).toBeVisible();
     await expect(page.locator('button[data-mode], .writing-modes, #preview')).toHaveCount(0);

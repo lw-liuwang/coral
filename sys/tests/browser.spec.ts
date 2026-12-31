@@ -50,6 +50,12 @@ function liveEditor(page: Page) {
   return page.locator('#live-markdown-editor .vditor-ir [contenteditable="true"]');
 }
 
+async function openInlineEditor(page: Page) {
+  const editor = liveEditor(page);
+  if (!(await editor.isVisible().catch(() => false))) await page.locator('[data-inline-edit-toggle]').click();
+  await expect(editor).toBeVisible({ timeout: 15000 });
+}
+
 for (const javaScriptEnabled of [true, false]) {
   test.describe(javaScriptEnabled ? 'brand with JavaScript' : 'brand without JavaScript', () => {
     test.use({ javaScriptEnabled });
@@ -278,12 +284,13 @@ test('generated confirmation traces require fresh approval and preserve cancelle
   await expect(page.getByRole('link', { name: '开发记录', exact: true })).toBeVisible();
 });
 
-test('reading loads no editor and revalidates the cached browser entry', async ({ page, applicationUrl }) => {
+test('document stays readable until the edit icon is selected and revalidates the cached browser entry', async ({ page, applicationUrl }) => {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
   const uri = 'coral://vault/default/项目设计.md';
   await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
-  await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible();
+  await expect(page.locator('[data-inline-edit-trigger]')).toBeVisible();
+  await expect(page.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
   expect(requests.some(url => /\/editor-[^/]+\.js/.test(url))).toBeFalsy();
   await openActions(page, '文档操作');
   await page.getByRole('link', { name: '所在目录', exact: true }).click();
@@ -292,9 +299,87 @@ test('reading loads no editor and revalidates the cached browser entry', async (
     .find(entry => entry.name.endsWith('/static/client.js'))?.toJSON());
   expect(client.transferSize).toBeLessThan(1024);
   await page.locator('.file-list').getByRole('link', { name: '项目设计', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await page.locator('[data-inline-edit-trigger] > p').first().click();
+  await expect(page.locator('[data-inline-edit-form]')).toBeHidden();
+  await page.locator('[data-inline-edit-toggle]').click();
+  await expect(page.locator('.writing-surface')).toHaveAttribute('data-editor-ready', 'true', { timeout: 15000 });
   await expect(liveEditor(page)).toBeVisible();
+  await expect(page.locator('[data-inline-edit-toggle]')).toBeHidden();
+  await expect(page.getByRole('link', { name: '返回阅读', exact: true })).toBeVisible();
   expect(requests.some(url => /\/editor-[^/]+\.js/.test(url))).toBeTruthy();
+});
+
+test('reading mode keeps the document surface inert', async ({ page, applicationUrl }) => {
+  const uri = 'coral://vault/default/项目设计.md';
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  await page.locator('[data-inline-edit-trigger] > p').first().click();
+  await expect(page.locator('[data-inline-edit-form]')).toBeHidden();
+  await expect(page.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: applicationUrl });
+  const copy = page.locator('article .code-block-tools button[data-copy]').first();
+  const source = await copy.getAttribute('data-copy');
+  await copy.focus();
+  await page.keyboard.press('Enter');
+  await expect(copy).toContainText('已复制');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(source);
+  await expect(page.locator('[data-inline-edit-form]')).toBeHidden();
+});
+
+for (const width of [1280, 390]) test(`inline writing keeps the workspace usable without chapter navigation at ${width}px`, async ({ page, applicationUrl }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const uri = 'coral://vault/default/项目设计.md';
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  await expect(page.locator('[data-drawer="chapters"]')).toBeVisible();
+  await openInlineEditor(page);
+  await expect(page.locator('[data-drawer="chapters"]')).toBeHidden();
+  await expect(page.locator('[data-drawer-toggle="chapters"]')).toBeHidden();
+  const workspace = page.locator('.workspace');
+  const bounds = (await workspace.boundingBox())!;
+  expect(bounds.x + bounds.width).toBeCloseTo(width, 0);
+  expect(bounds.width).toBeGreaterThan(width / 2);
+  const header = (await page.locator('.topbar').boundingBox())!;
+  expect(header.height).toBeLessThan(450);
+  await setDocumentProperties(page, '');
+  await page.getByRole('button', { name: '专注模式', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await expect(page.locator('.reading-notes')).toBeHidden();
+  await expect(page.locator('.drawer-controls')).toBeHidden();
+  const focused = (await workspace.boundingBox())!;
+  expect(focused.x).toBe(0);
+  expect(focused.width).toBeCloseTo(width, 0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await expect(page.locator('.reading-notes')).toBeVisible();
+  await expect(page.locator('[data-drawer="chapters"]')).toBeHidden();
+  expect((await workspace.boundingBox())!.width).toBeCloseTo(bounds.width, 0);
+});
+
+test('inline writing suspends reading update notices through save', async ({ page, applicationUrl }) => {
+  const created = await page.request.post(applicationUrl + '/new', {
+    form: { vault: 'default', title: 'Inline save version', content: '# Inline save version\n\nOriginal.' },
+    headers: { Accept: 'application/json' },
+  });
+  expect(created.ok()).toBeTruthy();
+  const uri = (await created.json()).uri as string;
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  await openInlineEditor(page);
+  const editor = liveEditor(page);
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' Updated.');
+  const response = page.waitForResponse(response => response.url().endsWith('/edit') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  const saved = await response;
+  expect(saved.ok()).toBeTruthy();
+  await expect(page.locator('#save-status')).toHaveText('已保存');
+  let checks = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/document/version') checks++; });
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  expect(checks).toBe(0);
+  await expect(page.locator('[data-reading-update]')).toBeHidden();
 });
 
 test('formula batches keep navigation responsive, restore reading position and finish before printing', async ({ page, applicationUrl, applicationDirectory }) => {
@@ -307,17 +392,20 @@ test('formula batches keep navigation responsive, restore reading position and f
   await page.locator('#section-60').scrollIntoViewIfNeeded();
   await page.evaluate(() => scrollBy(0, 80));
   await page.waitForTimeout(100);
-  const position = await page.locator('#section-60').evaluate(el => el.getBoundingClientRect().top);
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await expect.poll(() => page.evaluate(uri => JSON.parse(localStorage.getItem('coral:reading-position:' + uri) ?? 'null')?.heading, 'coral://vault/default/formulas.md')).toBeTruthy();
+  const positionHeading = await page.evaluate(uri => JSON.parse(localStorage.getItem('coral:reading-position:' + uri) ?? 'null')?.heading as string, 'coral://vault/default/formulas.md');
+  const position = await page.locator('#' + positionHeading).evaluate(el => el.getBoundingClientRect().top);
+  await openInlineEditor(page);
   await expect(liveEditor(page)).toBeVisible({ timeout: 15000 });
-  await page.goBack();
+  await page.getByRole('link', { name: '返回阅读', exact: true }).click();
   await expect(page.locator('[data-math-rendered]')).toHaveCount(200);
-  await expect.poll(async () => Math.abs(await page.locator('#section-60').evaluate(el => el.getBoundingClientRect().top) - position)).toBeLessThan(10);
+  await expect(page.locator('article[data-inline-edit-trigger]')).toBeVisible();
+  await expect.poll(async () => Math.abs(await page.locator('#' + positionHeading).evaluate(el => el.getBoundingClientRect().top) - position)).toBeLessThan(10);
   await page.reload();
   await expect(page.locator('[data-math-rendered] .katex').first()).toBeAttached();
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
   await expect(page.locator('[data-math-rendered]')).toHaveCount(200);
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await expect(liveEditor(page)).toBeVisible({ timeout: 15000 });
   const editor = liveEditor(page);
   const replacement = '# Replacement\n\n$z^2$';
@@ -558,7 +646,7 @@ test('workspace navigation switches Vaults and uses one global search form', asy
   await expect(page.locator('.result-item')).toHaveCount(1);
   await page.locator('.result-item').getByRole('link', { name: '研究记录', exact: true }).click();
   await expectSimpleWorkspace(page);
-  await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: '回收站', exact: true })).toHaveAttribute('href', '/trash?vault=research');
   await page.screenshot({ path: testInfo.outputPath('workspace-document.png'), fullPage: true });
 });
@@ -624,7 +712,7 @@ test('navigate a dense directory and return from editing without losing the curr
   }
   await page.locator('.file-list li[data-document-uri$="/10.md"] .page-link').click();
   await expect(page.locator('.page-head h1')).toHaveText('第 10 节 · 长标题中的目录导航与笔记定位');
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await expectSimpleWorkspace(page);
   await expect(page.getByRole('navigation', { name: '目录树', exact: true }).locator('[aria-current="page"]')).toHaveAttribute('href', /directory=/);
   await replaceLiveMarkdown(liveEditor(page), '# 更新后的正文\n\n已修改并保存。');
@@ -840,8 +928,8 @@ test('three direct sidebar buttons restore the three columns and toggle each wit
   await expect(page.getByRole('navigation', { name: '目录树', exact: true })).toBeVisible();
   await expect(page.getByRole('navigation', { name: '文章目录', exact: true })).toBeVisible();
   await controls.getByRole('button', { name: '收起目录', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
-  await expect(controls.getByRole('button')).toHaveCount(1);
+  await openInlineEditor(page);
+  await expect(controls.getByRole('button')).toHaveCount(2);
   await expect(controls.getByRole('button', { name: '展开目录', exact: true })).toBeVisible();
   await controls.getByRole('button', { name: '展开目录', exact: true }).click();
   await expect(page.getByRole('navigation', { name: '目录树', exact: true })).toBeVisible();
@@ -916,11 +1004,29 @@ test('article outline links work without JavaScript', async ({ browser, applicat
     const toc = page.getByRole('navigation', { name: '文章目录', exact: true });
     await toc.getByRole('link', { name: '查询接口', exact: true }).click();
     expect(new URL(page.url()).hash).toBe('#' + encodeURIComponent('查询接口'));
-    await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: '编辑', exact: true })).toHaveCount(0);
     const notes = page.getByRole('navigation', { name: '当前文件夹笔记', exact: true });
     await notes.getByRole('link', { name: '打开笔记：开发记录', exact: true }).click();
     await expect(page.locator('.page-head h1')).toHaveText('开发记录');
     await expect(notes.locator('[aria-current="page"]')).toContainText('开发记录');
+  } finally { await context.close(); }
+});
+
+test('document supports direct native writing without JavaScript', async ({ browser, applicationUrl }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    const uri = 'coral://vault/default/' + encodeURIComponent('项目设计.md');
+    await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+    await expect(page.getByRole('link', { name: '编辑', exact: true })).toHaveCount(0);
+    const editor = page.getByRole('textbox', { name: 'Markdown 正文', exact: true });
+    await expect(editor).toBeVisible();
+    const source = await editor.inputValue();
+    await editor.fill(source + '\n\nNative writing remains available.');
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.locator('article')).toContainText('Native writing remains available.');
+    const saved = await (await page.request.get(applicationUrl + '/api/document?' + new URLSearchParams({ uri }))).json();
+    expect(saved.content).toContain('Native writing remains available.');
   } finally { await context.close(); }
 });
 
@@ -1043,7 +1149,7 @@ test('secondary actions stay discoverable and menus support keyboard dismissal',
   await page.getByRole('heading', { level: 1 }).click();
   await expect(page.locator('.tools-menu[open]')).toHaveCount(0);
   await page.getByRole('link', { name: '项目设计', exact: true }).click();
-  await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '编辑', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '移动', exact: true })).toBeHidden();
   await page.screenshot({ path: testInfo.outputPath('clean-document.png'), fullPage: true });
 });
@@ -1529,7 +1635,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.getByRole('link', { name: '深层文档', exact: true }).click();
     await expect(crumbs.locator('[aria-current="page"]')).toHaveText('深层文档.md');
     await expect(crumbs.getByRole('link')).toHaveText(['全部知识库', 'default', '团队资料-改名', '推理 系统']);
-    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await openInlineEditor(page);
     await expect(crumbs.locator('[aria-current="page"]')).toHaveText('深层文档.md');
     await page.getByRole('link', { name: '返回阅读', exact: true }).click();
     await openActions(page, '文档操作');
@@ -1595,7 +1701,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath('mermaid-document.png'), fullPage: true });
 
-    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await openInlineEditor(page);
     await expect(liveEditor(page).locator('.mermaid-diagram[data-mermaid-state="rendered"]')).toHaveCount(2);
     expect(blockedStyles).toEqual([]);
     const editor = liveEditor(page);
@@ -1660,7 +1766,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await expect(page.locator('.mermaid-diagram[data-mermaid-state="rendered"]')).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 
-    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await openInlineEditor(page);
     await expect(liveEditor(page)).toBeVisible();
     await expect(liveEditor(page).locator('.html-diagram[data-html-state="rendered"]')).toHaveCount(2);
     await liveEditor(page).locator('.html-diagram').first().frameLocator('iframe').getByRole('button', { name: /MCP/ }).click();
@@ -1954,7 +2060,7 @@ $\includegraphics{https://example.com/a.png}$`;
   expect(await page.evaluate(() => (window as any).mathCspViolations)).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.screenshot({ path: testInfo.outputPath(`math-${width}.png`), fullPage: true });
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await expect(liveEditor(page).locator('.katex-display')).toHaveCount(3);
   await expect(liveEditor(page).locator('.katex')).toHaveCount(8);
   await expect(liveEditor(page).locator('math')).toHaveCount(8);
@@ -1980,7 +2086,7 @@ test('CJK bold labels with punctuation render in documents and live previews', a
   await expect(page.locator('article strong')).toHaveText(['参考答案：', '“重点”']);
   await expect(page.locator('article code')).toHaveText('**参考答案：**不能。');
   expect(await page.locator('article strong').first().evaluate(node => Number(getComputedStyle(node).fontWeight))).toBeGreaterThanOrEqual(600);
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await expect(liveEditor(page).locator('strong')).toHaveText(['参考答案：', '“重点”']);
   await replaceLiveMarkdown(liveEditor(page), '**更新答案：**可以。');
   await expect(liveEditor(page).locator('strong')).toHaveText(['更新答案：']);
@@ -2028,7 +2134,7 @@ test('Chinese paragraph indentation is opt-in and matches reading and live previ
   expect(lines.first.x).toBeCloseTo(lines.font * 2, 0);
   expect(lines.second!.x).toBeLessThan(2);
   await page.screenshot({ path: testInfo.outputPath('chinese-paragraph-reading.png'), fullPage: true });
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await assertLayout('#live-markdown-editor .vditor-ir [contenteditable="true"]', true);
   await page.screenshot({ path: testInfo.outputPath('chinese-paragraph-preview.png') });
   await setDocumentProperties(page, 'title: 中文排版\nparagraph_indent: none\n');
@@ -2091,7 +2197,7 @@ test('browse, search, edit preview, download and upload', async ({ page, applica
   await openActions(page, '文档操作');
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: '下载', exact: true }).click()]);
   expect(download.suggestedFilename()).toBe('项目设计.md');
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   const editor = liveEditor(page);
   await expect(liveEditor(page)).toContainText('数据模型');
   await page.screenshot({ path: testInfo.outputPath('markdown-editor.png'), fullPage: true });
@@ -2099,7 +2205,7 @@ test('browse, search, edit preview, download and upload', async ({ page, applica
   await expect(liveEditor(page)).toContainText('实时预览内容');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '已保存' })).toBeVisible();
-  await expect(page).toHaveURL(/\/edit\?/);
+  await expect(page).toHaveURL(/\/document\?/);
   await page.getByRole('link', { name: '返回阅读', exact: true }).click();
   await expect(page.locator('article')).toContainText('实时预览内容。');
   await expect(page.locator('article > h1')).toHaveCount(0);
@@ -2118,7 +2224,7 @@ test('browse, search, edit preview, download and upload', async ({ page, applica
 test('live writing tools, local drafts and conflict protection', async ({ page, applicationUrl }, testInfo) => {
   await page.goto(applicationUrl + '/?vault=default');
   await page.getByRole('link', { name: '项目设计', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   const editor = liveEditor(page);
   await replaceLiveMarkdown(editor, '写作体验验证');
   await editor.press('ControlOrMeta+a');
@@ -2142,6 +2248,7 @@ test('live writing tools, local drafts and conflict protection', async ({ page, 
   await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
+  await openInlineEditor(page);
   await expect(editor).toHaveText('**写作体验验证**');
   await expect(page.locator('.draft-notice')).toContainText('已恢复本地草稿');
   await editor.press('ControlOrMeta+s');
@@ -2150,8 +2257,8 @@ test('live writing tools, local drafts and conflict protection', async ({ page, 
     .every(key => localStorage.getItem('coral:draft-resolved:' + JSON.parse(localStorage.getItem(key)!).id) === '1'))).toBeTruthy();
 
   // Simulate an Obsidian edit while the browser holds an older version.
-  const uri = await page.locator('[name="uri"]').inputValue();
-  const version = await page.locator('[name="version"]').inputValue();
+  const uri = await page.locator('#document-edit-form [name="uri"]').inputValue();
+  const version = await page.locator('#document-edit-form [name="version"]').inputValue();
   const response = await page.request.post(applicationUrl + '/edit', { form: { uri, version, content: 'Obsidian 外部修改' }, headers: { Accept: 'application/json' } });
   expect(response.ok()).toBeTruthy();
   await replaceLiveMarkdown(editor, '浏览器未保存的内容');
@@ -2166,6 +2273,7 @@ test('live writing tools, local drafts and conflict protection', async ({ page, 
   await page.screenshot({ path: testInfo.outputPath('writing-conflict.png'), fullPage: true });
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
+  await openInlineEditor(page);
   await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
   await expect(editor).toHaveText('浏览器未保存的内容');
   await page.getByRole('button', { name: '保存', exact: true }).click();
@@ -2181,7 +2289,7 @@ test('search returns to the same scoped result page after reading and editing', 
   await expect(page.locator('.snippet mark').first()).toContainText('回到');
   await page.locator('.result-item > a').first().click();
   await expect(page.getByRole('link', { name: '返回搜索', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await replaceLiveMarkdown(liveEditor(page), '回到原处的搜索流程，补充阅读记录。');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.locator('#save-status')).toHaveText('已保存');
@@ -2214,7 +2322,7 @@ test('deep folder stays visible and long reading resumes after editing and an MC
   await page.locator('article h2').nth(9).evaluate(element => element.scrollIntoView());
   const position = await page.evaluate(() => scrollY);
   await expect.poll(() => page.evaluate(uri => Boolean(localStorage.getItem('coral:reading-position:' + uri)), uri)).toBeTruthy();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await page.getByRole('link', { name: '返回阅读', exact: true }).click();
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(position - 80);
   const client = new Client({ name: 'reading-update-agent', version: '1' });
@@ -2622,7 +2730,7 @@ for (const copied of [false, true]) for (const saverIndex of [0, 1]) {
 test('typing during a delayed save leaves an accurate pending draft status', async ({ page, applicationUrl }) => {
   await page.goto(applicationUrl + '/?vault=default');
   await page.getByRole('link', { name: '项目设计', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   const editor = liveEditor(page);
   await replaceLiveMarkdown(editor, '这部分已提交');
   let release!: () => void;
@@ -2637,7 +2745,7 @@ test('typing during a delayed save leaves an accurate pending draft status', asy
   await replaceLiveMarkdown(editor, '这部分已提交\n继续输入尚未提交');
   release();
   await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
-  const uri = await page.locator('input[name="uri"]').inputValue();
+  const uri = await page.locator('#document-edit-form input[name="uri"]').inputValue();
   const read = await (await page.request.get(applicationUrl + '/api/document?' + new URLSearchParams({ uri }))).json();
   expect(read.content).not.toContain('继续输入尚未提交');
   await page.getByRole('button', { name: '保存', exact: true }).click();
@@ -2736,13 +2844,44 @@ test('discarding a recovered draft returns to the last acknowledged save', async
   await expect(page.locator('#save-status')).toHaveText('已保存');
 });
 
-test('pending recovery survives typing and discarding can be undone after reload', async ({ page, applicationUrl }) => {
+for (const legacyUrl of [false, true]) test(`inline writing keeps ${legacyUrl ? 'legacy' : 'new'} unsaved drafts reachable from the directory`, async ({ page, applicationUrl }) => {
+  const uri = 'coral://vault/default/' + encodeURIComponent('项目设计.md');
+  await page.goto(applicationUrl + '/document?' + new URLSearchParams({ uri }));
+  await openInlineEditor(page);
+  await replaceLiveMarkdown(liveEditor(page), 'Unsaved work from icon editing');
+  await expect(page.locator('#save-status')).toHaveText('草稿已存于本机');
+  page.once('dialog', dialog => dialog.accept());
+  await page.goto(applicationUrl + '/?vault=default');
+  if (legacyUrl) {
+    await page.evaluate(() => {
+      for (const key of Object.keys(localStorage).filter(key => key.startsWith('coral:draft:v2:'))) {
+        const record = JSON.parse(localStorage.getItem(key)!);
+        const url = new URL(record.url, location.origin);
+        url.pathname = '/document';
+        record.url = url.pathname + url.search;
+        localStorage.setItem(key, JSON.stringify(record));
+      }
+    });
+    await page.reload();
+  }
+  const recovery = page.getByRole('link', { name: '恢复草稿：项目设计', exact: true });
+  await expect(recovery).toBeVisible();
+  await recovery.click();
+  await expect(liveEditor(page)).toHaveText('Unsaved work from icon editing');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.locator('#save-status')).toHaveText('已保存');
+  const saved = await (await page.request.get(applicationUrl + '/api/document?' + new URLSearchParams({ uri }))).json();
+  expect(saved.content).toContain('Unsaved work from icon editing');
+});
+
+for (const pathname of ['/edit', '/document']) test(`pending recovery survives typing and discarding can be undone after reload from ${pathname}`, async ({ page, applicationUrl }) => {
   const uri = 'coral://vault/default/' + encodeURIComponent('项目设计.md');
   await page.goto(applicationUrl + '/?vault=default');
   await page.evaluate(uri => localStorage.setItem('coral:draft:' + uri, JSON.stringify({
     content: 'An older unmerged draft', title: '', directory: '', version: 'stale-version', updated: Date.now(),
   })), uri);
-  await page.goto(applicationUrl + '/edit?' + new URLSearchParams({ uri }));
+  await page.goto(applicationUrl + pathname + '?' + new URLSearchParams({ uri }));
+  if (pathname === '/document') await openInlineEditor(page);
   const editor = liveEditor(page);
   await expect(page.getByRole('button', { name: '恢复草稿', exact: true })).toBeVisible();
   await replaceLiveMarkdown(editor, 'Keep the text typed before recovery');
@@ -2752,6 +2891,7 @@ test('pending recovery survives typing and discarding can be undone after reload
   await expect(page.getByRole('button', { name: '撤销丢弃', exact: true })).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
+  if (pathname === '/document') await openInlineEditor(page);
   await expect(editor).toHaveText('Keep the text typed before recovery');
   await page.getByRole('button', { name: '撤销丢弃', exact: true }).click();
   await expect(editor).toHaveText('Keep the text typed before recovery');
@@ -3273,7 +3413,7 @@ test('bilingual notes add and edit a language while browsing and search show one
   await page.getByRole('link', { name: '切换到英文', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('article')).toHaveAttribute('lang', 'en');
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await expect(liveEditor(page)).toBeVisible();
   await replaceLiveMarkdown(liveEditor(page), '# KV Cache\n\n## Bandwidth\n\nKV Cache bandwidth was updated.');
   await page.getByRole('button', { name: '保存', exact: true }).click();
@@ -3297,7 +3437,7 @@ test('bilingual notes add and edit a language while browsing and search show one
   await page.getByRole('link', { name: '切换到英文', exact: true }).click();
   await expect(page.locator('article')).toHaveAttribute('lang', 'en');
   await page.getByRole('link', { name: '切换到中文', exact: true }).click();
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   await page.getByRole('link', { name: '返回阅读', exact: true }).click();
   await page.getByRole('link', { name: '返回搜索', exact: true }).click();
   expect(new URL(page.url()).searchParams.get('q')).toBe('KV');
@@ -3480,7 +3620,7 @@ test('bilingual new-version preview keeps its own metadata and resolves relative
   expect(await page.locator('article > p').first().evaluate(element => getComputedStyle(element).textIndent)).toBe('40px');
   expect(readFileSync(filename, 'utf8')).toBe(legacy);
   await page.screenshot({ path: testInfo.outputPath('english-paragraph-default.png') });
-  await page.getByRole('link', { name: '编辑', exact: true }).click();
+  await openInlineEditor(page);
   const existingEditor = liveEditor(page);
   await replaceLiveMarkdown(existingEditor, '# Updated English\n\nAn updated English paragraph.');
   await expect.poll(() => liveEditor(page).locator(':scope > p').first().evaluate(element => parseFloat(getComputedStyle(element).textIndent) / parseFloat(getComputedStyle(element).fontSize))).toBe(2);
@@ -3513,7 +3653,7 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(code);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: testInfo.outputPath(`code-copy-${width}.png`) });
-    await page.getByRole('link', { name: '编辑', exact: true }).click();
+    await openInlineEditor(page);
     await replaceLiveMarkdown(liveEditor(page), '```text\npreview <& 中文\n```');
     await expect(liveEditor(page).locator('[data-type="code-block"] > pre > code:not(.vditor-code-rendered)')).toHaveText('preview <& 中文\n');
     await page.getByRole('button', { name: '保存', exact: true }).click();

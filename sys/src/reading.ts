@@ -45,6 +45,7 @@ export function mountReading() {
     let pending = false;
     let checking = false;
     let reloading = false;
+    let positionPreserved = false;
     let saved: ReadingPosition | undefined;
     try {
       const value: unknown = JSON.parse(localStorage.getItem(positionKey) ?? 'null');
@@ -80,10 +81,16 @@ export function mountReading() {
       const top = bounds.top + tocScroll.clientTop, bottomEdge = top + tocScroll.clientHeight;
       if (item.top < top || item.bottom > bottomEdge) tocScroll.scrollTop += (item.top + item.bottom - top - bottomEdge) / 2;
     };
-    const savePosition = (position = readPosition()) => {
-      if (restoring || reloading) return;
+    const savePosition = (position = readPosition(), force = false) => {
+      if ((!force && restoring) || reloading || positionPreserved) return;
       try { localStorage.setItem(positionKey, JSON.stringify(position)); } catch { /* Reading works without storage. */ }
     };
+    document.addEventListener('coral:reading-preserve', () => {
+      savePosition(saved ?? readPosition(), true);
+      positionPreserved = true;
+      show(update, false);
+      show(updateError, false);
+    });
     const restorePosition = () => {
       if (!location.hash) {
         const heading = saved?.heading ? document.getElementById(saved.heading) : null;
@@ -126,12 +133,13 @@ export function mountReading() {
     toc?.closest('details')?.addEventListener('toggle', schedulePosition);
     window.addEventListener('pagehide', () => savePosition());
     const checkVersion = async () => {
-      if (checking || reloading || document.hidden || !article.dataset.readingVersion) return;
+      if (checking || reloading || article.hidden || document.hidden || !article.dataset.readingVersion) return;
       checking = true;
       let errorMessage = '无法检查笔记更新，请重试。';
       try {
         const response = await fetch('/api/document/version?' + new URLSearchParams({ uri }), { cache: 'no-store', headers: { Accept: 'application/json' } });
         const latest = await response.json() as { version?: string; note_version?: string; error?: string };
+        if (article.hidden) return;
         if (!response.ok) {
           if (typeof latest.error === 'string') errorMessage = latest.error;
           throw new Error(errorMessage);
@@ -141,6 +149,7 @@ export function mountReading() {
           || latest.note_version && article.dataset.readingNoteVersion && latest.note_version !== article.dataset.readingNoteVersion;
         show(update, Boolean(changed));
       } catch {
+        if (article.hidden) return;
         show(update, false);
         if (updateError) {
           updateError.textContent = errorMessage;

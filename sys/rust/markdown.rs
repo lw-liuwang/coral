@@ -30,9 +30,6 @@ fn is_escaped(source: &str, index: usize) -> bool {
 pub fn view_url(uri: &str) -> String {
     format!("/document?uri={}", encode_uri(uri))
 }
-pub fn edit_url(uri: &str) -> String {
-    format!("/edit?uri={}", encode_uri(uri))
-}
 pub fn heading_id(value: &str) -> String {
     let mut out = String::new();
     let mut space = false;

@@ -1,7 +1,8 @@
 use crate::{
     Result,
     content::*,
-    markdown::{RenderedHeading, edit_url, escape, strip_extension, view_url},
+    forms::writing_surface,
+    markdown::{RenderedHeading, escape, strip_extension, view_url},
     search::{query_hits, tokens},
     string,
     vault::*,
@@ -844,26 +845,59 @@ impl Registry {
             "将这篇笔记的全部语言版本移入知识库回收站？",
             "删除",
         );
+        let edit_button = format!(
+            r#"<button class="icon-btn" data-inline-edit-toggle hidden type="button" aria-label="编辑" title="编辑">{}</button>"#,
+            icon("pencil")
+        );
+        let save_button = format!(
+            r#"<button class="btn primary" data-inline-save hidden form="document-edit-form" type="submit">{}<span>保存</span></button>"#,
+            icon("save")
+        );
+        let return_button = format!(
+            r#"<a class="btn" data-inline-return hidden href="{}">{}<span>返回阅读</span></a>"#,
+            escape(&with_return(&view_url(&d.uri), return_to)),
+            icon("arrow-left")
+        );
         let header = format!(
-            r#"<div class="page-head"><h1{title_anchor}>{}</h1><div class="btns">{}{language_link}{}{}</div></div>"#,
+            r#"<div class="page-head"><h1{title_anchor}>{}</h1><div class="btns">{}{}{}{}{}{}</div></div>"#,
             escape(&d.title),
             if return_to.is_empty() {
                 String::new()
             } else {
                 button(return_to, "返回搜索", "arrow-left", false)
             },
-            button(
-                &with_return(&edit_url(&d.uri), return_to),
-                "编辑",
-                "pencil",
-                true
-            ),
+            language_link,
+            edit_button,
+            return_button,
+            save_button,
             menu("文档操作", &actions, "", "")
+        );
+        let preview = format!(
+            r#"<input type="hidden" id="preview-vault" value="{}"><input type="hidden" id="preview-uri" value="{}">"#,
+            escape(&d.vault_id),
+            escape(&d.uri)
+        );
+        let edit_form = format!(
+            r#"<form id="document-edit-form" class="writing-form inline-writing-form" action="/edit" method="post" hidden data-inline-edit-form>{}{}{}{}{}{}</form>"#,
+            hidden("uri", &d.uri),
+            hidden("version", &d.version),
+            hidden("return_to", return_to),
+            preview,
+            writing_surface(&d.raw, "Markdown 正文"),
+            format_args!(
+                r#"<div id="conflict-actions" class="btns" hidden><a class="btn" data-latest-document href="{}" target="_blank" rel="noopener">查看最新版本</a><button class="btn" type="button" data-download-draft hidden>下载我的草稿</button></div>"#,
+                escape(&with_return(&view_url(&d.uri), return_to))
+            )
+        );
+        let native_writing = format!(
+            r#"<noscript><style nonce="{}">[data-inline-edit-form][hidden]{{display:block!important}}[data-inline-save][hidden]{{display:inline-flex!important}}</style></noscript>"#,
+            escape(nonce)
         );
         let mut content = self.operation_notice(&d.vault_id, op)
             + &alert(&d.warning)
+            + &native_writing
             + &format!(
-                r#"<div class="update-notice alert" role="alert" data-document-update-error hidden></div><div class="update-notice" data-reading-update hidden role="status"><span>笔记已更新</span><button class="btn" type="button" data-load-update>加载更新</button></div><article class="md-body" lang="{}" data-reading-version="{}" data-reading-note-version="{}" data-reading-note="{}" data-reading-document="{}" data-reading-directory="{}">{}</article>"#,
+                r#"<div class="update-notice alert" role="alert" data-document-update-error hidden></div><div class="update-notice" data-reading-update hidden role="status"><span>笔记已更新</span><button class="btn" type="button" data-load-update>加载更新</button></div><article class="md-body" lang="{}" data-inline-edit-trigger data-reading-version="{}" data-reading-note-version="{}" data-reading-note="{}" data-reading-document="{}" data-reading-directory="{}">{}</article>{edit_form}"#,
                 d.language(),
                 d.version,
                 family.signature(),

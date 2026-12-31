@@ -1,5 +1,15 @@
 (() => {
   const root = document.documentElement;
+  root.dataset.coralClient = 'loading';
+  const clientFailed = () => {
+    if (root.dataset.coralClient !== 'ready') root.dataset.coralClient = 'failed';
+  };
+  addEventListener('error', event => {
+    const target = event.target;
+    if (target instanceof HTMLScriptElement && target.src.endsWith('/static/client.js')
+      || event instanceof ErrorEvent && event.filename.endsWith('/static/client.js')) clientFailed();
+  }, true);
+  addEventListener('unhandledrejection', clientFailed);
   const prefix = 'coral:drawer:v2:';
   const attribute = name => 'data-' + name + '-drawer';
   for (const name of ['folders', 'notes', 'chapters']) {

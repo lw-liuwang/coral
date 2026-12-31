@@ -8,6 +8,7 @@ import { mountMotion, reveal, setBusy } from './motion.js';
 import { mountConfirmations } from './confirmation.js';
 import { copyText, showManualCopy } from './copy.js';
 import { mountTextareaEditor } from './editor-textarea.js';
+import { splitEditorMarkdown } from './editor-session.js';
 
 const icons = { Library, Search, FilePlus, FolderPlus, Upload, Save, ArrowLeft, Pencil, Download, Trash2, Copy, Folder, FolderOpen, FolderInput, FileText, CornerLeftUp, ChevronLeft, ChevronRight, Check, Undo2, Redo2, Heading2, Bold, Italic, Link, List, ListTodo, Quote, Code, Maximize2, Ellipsis, ScanSearch, RotateCcw, TextCursorInput };
 createIcons({ icons });
@@ -114,7 +115,10 @@ document.addEventListener('click', async event => {
 });
 
 const fallbackEditor = document.querySelector<HTMLTextAreaElement>('#editor');
-if (fallbackEditor) {
+let writingEditorMounted = false;
+function mountWritingEditor() {
+  if (!fallbackEditor || writingEditorMounted || fallbackEditor.form?.hidden) return;
+  writingEditorMounted = true;
   const textareaEditor = mountTextareaEditor(fallbackEditor);
   void import('./editor.js').then(async ({ mountEditor }) => {
     await textareaEditor.waitForComposition();
@@ -124,9 +128,43 @@ if (fallbackEditor) {
     if (status) status.textContent = '增强编辑暂不可用，仍可书写和保存';
   });
 }
+const inlineArticle = document.querySelector<HTMLElement>('[data-inline-edit-trigger]');
+const inlineForm = document.querySelector<HTMLFormElement>('[data-inline-edit-form]');
+const editToggle = document.querySelector<HTMLButtonElement>('[data-inline-edit-toggle]');
+if (inlineArticle && inlineForm && fallbackEditor && editToggle) {
+  let active = false;
+  const setControls = (editing: boolean) => {
+    document.body.classList.toggle('inline-writing', editing);
+    editToggle.hidden = editing;
+    document.querySelectorAll<HTMLElement>('[data-inline-save], [data-inline-return]').forEach(control => {
+      control.hidden = !editing;
+    });
+    const chapterDrawer = document.querySelector<HTMLElement>('#chapter-drawer');
+    if (chapterDrawer) chapterDrawer.hidden = editing;
+    const chapterToggle = document.querySelector<HTMLElement>('[data-drawer-toggle="chapters"]');
+    if (chapterToggle) chapterToggle.hidden = editing;
+  };
+  const activate = () => {
+    if (active) return;
+    active = true;
+    const offset = splitEditorMarkdown(fallbackEditor.value).prefix.length;
+    fallbackEditor.setSelectionRange(offset, offset);
+    document.dispatchEvent(new Event('coral:reading-preserve'));
+    inlineArticle.hidden = true;
+    inlineForm.hidden = false;
+    setControls(true);
+    mountWritingEditor();
+    fallbackEditor.focus({ preventScroll: true });
+  };
+  setControls(false);
+  editToggle.addEventListener('click', activate);
+} else {
+  mountWritingEditor();
+}
 mountMotion();
 renderMath();
 mountReading();
 mountDirectoryDrafts();
 renderDiagrams();
 renderHtmlBlocks();
+document.documentElement.dataset.coralClient = 'ready';

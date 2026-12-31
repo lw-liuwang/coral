@@ -170,7 +170,7 @@ test('reading navigation follows natural sibling order and stays within the curr
   assert.match(html, /rel="next" href="[^"]*11\.md&amp;reading=start"/);
   assert.match(html, /aria-label="文末阅读导航"/);
   assert.equal([...html.matchAll(/<nav class="reading-nav/g)].length, 1);
-  assert.match(html, /<\/article><nav class="reading-nav/);
+  assert.match(html, /<\/article><form id="document-edit-form"[^]*<\/form><nav class="reading-nav/);
   assert.doesNotMatch(html.match(/<nav class="reading-nav[^]*?<\/nav>/)?.[0] ?? '', /Nested lesson|design\.md/);
   const link = html.match(/href="([^"]*#doc-[a-f0-9]+)"/)!;
   assert.ok(link);

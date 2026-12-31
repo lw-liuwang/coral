@@ -1,9 +1,9 @@
 import { reveal, show, setBusy } from './motion.js';
-import { DraftStore, draftId, draftFingerprint, draftResolved, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
+import { DraftStore, draftId, draftFingerprint, draftResolved, draftEditorUrl, readDraft, listDrafts, recoveryDrafts, type Draft, type DraftRecord } from './drafts.js';
 import { mountSourceEditor } from './editor-source.js';
 import { mountTextareaEditor } from './editor-textarea.js';
-import { mountVditorEditor, splitEditorMarkdown } from './vditor-editor.js';
-import type { LiveSnapshot, SourceSelection } from './editor-session.js';
+import { mountVditorEditor } from './vditor-editor.js';
+import { splitEditorMarkdown, type LiveSnapshot, type SourceSelection } from './editor-session.js';
 
 export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEditor>) {
   const fallbackTextarea = document.querySelector<HTMLTextAreaElement>('#editor');
@@ -98,20 +98,18 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
     const operation = new URL(form.action).pathname;
     const editor = draftUrl.searchParams.get('draft')!;
     const explicit = readDraft(localStorage, draftUrl.searchParams.get('recover') ?? '');
-    const inherited = listDrafts(localStorage).find(record => record.editor === editor
-      && (!uri || record.resource === uri) && new URL(record.url, location.origin).pathname === operation);
-    const inheritedMatches = inherited?.vault === vault && (!uri || inherited.resource === uri)
-      && new URL(inherited.url, location.origin).pathname === operation;
+    const inherited = listDrafts(localStorage).find(record => record.editor === editor && record.vault === vault
+      && (!uri || record.resource === uri) && draftEditorUrl(record.url, location.origin).pathname === operation);
     const source = new URL(uri || previewContextUri || 'coral://vault/' + vault + '/');
     const folder = source.pathname.split('/').slice(2, -1).map(decodeURIComponent).join('/');
-    const cleanUrl = new URL(location.href); cleanUrl.searchParams.delete('draft'); cleanUrl.searchParams.delete('recover');
-    const resource = uri || (inheritedMatches ? inherited!.resource : `${operation}:${vault}:${draftUrl.searchParams.get('draft')}`);
+    const cleanUrl = draftEditorUrl(location.href, location.origin); cleanUrl.searchParams.delete('draft'); cleanUrl.searchParams.delete('recover');
+    const resource = uri || inherited?.resource || `${operation}:${vault}:${draftUrl.searchParams.get('draft')}`;
     store = new DraftStore(localStorage, { editor, resource, vault, folder, url: cleanUrl.pathname + cleanUrl.search });
     store.migrate(`coral:draft:${uri ?? `new:${vault}:${draftUrl.searchParams.get('draft')}`}`);
     if (!uri && !previewContextUri) store.migrate(`coral:draft:new:${vault}`);
-    if (inheritedMatches && inherited?.undo) undoDiscard = readDraft(localStorage, inherited.undo);
-    if (inheritedMatches && inherited?.state === 'discarded') undoDiscard = inherited;
-    if (inheritedMatches && inherited?.state === 'active') consumed = new Set(inherited.consumed);
+    if (inherited?.undo) undoDiscard = readDraft(localStorage, inherited.undo);
+    if (inherited?.state === 'discarded') undoDiscard = inherited;
+    if (inherited?.state === 'active') consumed = new Set(inherited.consumed);
     const hidden = new Set([...consumed, ...(undoDiscard?.consumed ?? [])]);
     const seen = new Set<string>();
     pending = recoveryDrafts(store.list()).filter(record => {
@@ -121,7 +119,7 @@ export function mountEditor(textareaEditor?: ReturnType<typeof mountTextareaEdit
       if (seen.has(identity)) return false;
       seen.add(identity); return true;
     });
-    if (inheritedMatches && inherited?.state === 'active') {
+    if (inherited?.state === 'active') {
       pending.sort((a, b) => Number(b.id === explicit?.id || b.id === inherited.id) - Number(a.id === explicit?.id || a.id === inherited.id));
     }
   } catch { /* Storage can be disabled by the browser. */ }

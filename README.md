@@ -2,7 +2,7 @@
 
 Coral is a self-hosted knowledge base that reads and writes Markdown files directly on disk. Write in Obsidian, read and edit in the web interface, or let an AI agent search and update documents through MCP. All three use the same files.
 
-The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Click formatted content to edit it. Undo/redo and local browser drafts use the same document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
+The web interface supports vault and folder browsing, Chinese and English keyword search, continuous reading, uploads, editing, downloads, renaming, and trash. Its editor shows Markdown formatting in the same pane as you write. Select the pencil icon in a document header to edit it. Undo/redo and local browser drafts use the same document. Notes can include formulas, Mermaid diagrams, and interactive HTML diagrams.
 
 The web UI currently uses Chinese labels. This guide describes its actions in English. See the [3.4.2 release notes](sys/docs/releases/3.4.2.md) for writing changes, package names, and verification limits.
 
@@ -116,7 +116,9 @@ New notes default to the current directory. Expand the location control to choos
 
 The editor has one writing pane with no view selector. Headings, emphasis, links, lists, and tasks show their format as you write. Click formatted text or a table cell to edit it. Click a code, formula, or diagram preview to edit its Markdown.
 
-The writing pane uses a local [Vditor fork](sys/vendor/vditor/README.md). Live edits can change Markdown spacing. The editor keeps the original Markdown until you edit it. If the engine cannot load, or you start typing before it is ready, the page keeps a text editor so you can continue writing and saving.
+The document page opens in reading mode. Select the pencil icon in the page header to edit the note in the same pane. Select **返回阅读** to leave editing. The writing pane uses a local [Vditor fork](sys/vendor/vditor/README.md). Live edits can change Markdown spacing. The editor keeps the original Markdown until you edit it. If the engine cannot load, the page keeps a text editor so you can continue writing and saving.
+
+If JavaScript is off, a text field appears after the note. Change the text and select **保存** to save it.
 
 Select **文档属性** to edit the YAML frontmatter in a dialog. Select **应用** to keep the change, or **取消** to leave it unchanged. Property changes and format actions have their own undo steps.
 

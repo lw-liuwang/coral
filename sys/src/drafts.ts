@@ -59,6 +59,12 @@ export function listDrafts(storage: Storage): DraftRecord[] {
 
 export interface DraftLocation { editor: string; resource: string; vault: string; folder: string; url: string }
 
+export function draftEditorUrl(value: string, origin: string) {
+  const url = new URL(value, origin);
+  if (url.pathname === '/document') url.pathname = '/edit';
+  return url;
+}
+
 export function recoveryDrafts(records: DraftRecord[]) {
   const consumed = new Map<string, Set<string>>();
   for (const record of records) {
@@ -145,7 +151,7 @@ export function mountDirectoryDrafts() {
       for (const record of records) {
         const identity = record.resource + ':' + draftFingerprint(record) + ':' + record.version;
         if (seen.has(identity)) continue;
-        const target = new URL(record.url, location.origin);
+        const target = draftEditorUrl(record.url, location.origin);
         if (target.origin !== location.origin || !['/edit', '/new', '/languages/new'].includes(target.pathname)) continue;
         seen.add(identity);
         target.searchParams.set('draft', record.editor);
